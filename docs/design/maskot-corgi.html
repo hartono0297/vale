@@ -64,7 +64,7 @@
 <body>
 <main>
   <h1>Maskot corgi</h1>
-  <p class="lead">Calon maskot keempat, digambar dengan aturan yang sama dengan kucing, falk dan gurita: satu siluet warna rata, mata pil yang sama, tanpa garis tepi. Yang bikin dia corgi: telinga besar yang berdiri melebar, garis putih di tengah dahi, pipi putih yang menggembung di sekitar hidung kecil. Versi 2 ini dibuat lebih imut: kepala bulat gembul, ujung telinga membulat, pipi bersemu, dan senyum kecil "w" yang bisa kamu nyalakan atau matikan di bar atas.</p>
+  <p class="lead">Calon maskot keempat, digambar dengan aturan yang sama dengan kucing, falk dan gurita: satu siluet warna rata, mata pil yang sama, tanpa garis tepi. Ini bentuk B "Anak anjing" dengan palet Cerah: satu telinga berdiri, satu lagi terlipat di ujungnya seperti corgi bayi, kepala dengan pipi tembam, garis putih lebar di dahi, pipi putih menggembung, semburat merah, dan senyum kecil "w" yang bisa kamu nyalakan atau matikan di bar atas.</p>
   <div class="bar" role="group" aria-label="Pengaturan lembar">
     <span class="lbl" id="coat-lbl">Warna bulu</span>
     <div class="seg" id="coat-pick" role="group" aria-labelledby="coat-lbl"></div>
@@ -153,108 +153,78 @@
 </script>
 
 <script>
-// ---------- the corgi ----------
+// ---------- the corgi: shape B "Anak anjing" with the "Cerah" palette (owner's pick, 2026-12-01) ----------
 (function () {
   const K = window.KIT, { dot, pill, st, mix } = K;
 
-  // Head: wide cheeks, soft chin. x 8.5..55.5, y 27.5..56.
-  const HEAD = 'M8.5 46Q8.5 28.5 32 27.5Q55.5 28.5 55.5 46Q55.5 56 45 56L19 56Q8.5 56 8.5 46Z';
-  // Big ears, set wide and leaning out: outer base, tip, inner base. Pivots at the ear bases.
-  const EAR_L = [[9.5, 37], [5.5, 5.5], [29, 26]], PIV_L = [19, 31];
-  const EAR_R = EAR_L.map(([x, y]) => [64 - x, y]), PIV_R = [64 - PIV_L[0], PIV_L[1]];
-  const IN_L = [[12, 30.6], [9.8, 14.8], [22.6, 26.1]], IN_R = IN_L.map(([x, y]) => [64 - x, y]);
-  // White blaze: a narrow stripe between the eyes, widening into the muzzle and cheeks.
-  const WHITE = 'M30 26Q32 25 34 26L35.2 35.5Q35.6 45 45 48.6Q52 50 58 51L58 64L6 64L6 51Q12 50 19 48.6Q28.4 45 28.8 35.5Z';
-  const NOSE = 'M29.4 46Q32 45.2 34.6 46Q34.7 47.8 32 49.2Q29.3 47.8 29.4 46Z';
-  const TONGUE = 'M30.7 49.6h2.6v1.7a1.3 1.3 0 0 1 -2.6 0Z';
-  // Jadi muka and peek: the same blaze, its muzzle mound sitting on the notch's lower edge.
-  const FACE_WHITE = 'M30 18L34 18L35.2 35.5Q35.6 45 45 48.2Q54 50 60 58L4 58Q10 50 19 48.2Q28.4 45 28.8 35.5Z';
-
-  // Version 2, cuter: a rounder, chubbier head (a bun, widest low), plumper ears with round tips,
-  // puffy white cheeks around a small round nose, a blush on each cheek and an optional "w" smile.
-  // The eyes stay at the shared places, so every face mark and the peek still line up.
-  const PUFFS = 'M30.3 26Q32 25.2 33.7 26L34.4 40Q33.6 44 32 44Q30.4 44 29.6 40Z';
-  const puffs = (fill, top) => `<g fill="${fill}"><path d="${top ? PUFFS.replace('M30.3 26Q32 25.2 33.7 26', 'M30.3 16Q32 15.2 33.7 16') : PUFFS}"/>` +
-    `<ellipse cx="32" cy="47.4" rx="4.8" ry="4.4"/><circle cx="25.6" cy="52.6" r="7.1"/><circle cx="38.4" cy="52.6" r="7.1"/><ellipse cx="32" cy="58.5" rx="16" ry="4.5"/></g>`;
-  const V1 = {
-    HEAD, EAR_L, PIV_L, IN_L, earW: 5, inW: 2, rimW: 8.2,
-    white: (c, id) => `<path d="${WHITE}" fill="${c.white}" clip-path="url(#${id})"/>`,
-    faceWhite: c => `<path d="${FACE_WHITE}" fill="${c.white}"/>`,
-    nose: c => `<path d="${NOSE}" fill="${c.nose}"/>`, tongue: TONGUE, mouth: () => '', blush: () => '',
-    anchors: { top: [32, 27], tie: [32, 55.5], hp: [8.5, 55.5, 42, 15] },
-  };
-  const V2 = {
-    HEAD: 'M7 45Q7 26.5 32 26.5Q57 26.5 57 45Q57 57.5 32 57.5Q7 57.5 7 45Z',
-    EAR_L: [[9.5, 36], [7, 6.5], [28.5, 27]], PIV_L: [19, 31], IN_L: [[12, 31.7], [10.6, 15.5], [22.4, 26.8]],
-    earW: 7, inW: 3.5, rimW: 10.2,
-    white: (c, id) => `<g clip-path="url(#${id})">${puffs(c.white)}</g>`,
-    faceWhite: c => puffs(c.white, true),
-    nose: c => `<path d="M29.7 46.2Q32 45.1 34.3 46.2Q34.5 48 32 49Q29.5 48 29.7 46.2Z" fill="${c.nose}"/>`,
-    tongue: 'M30.9 51.4Q32 51.1 33.1 51.4Q33.4 54.4 32 54.6Q30.6 54.4 30.9 51.4Z',
-    mouth: c => K.st('M32 48.8V50.4M29.3 50.2Q30.65 52 32 50.4Q33.35 52 34.7 50.2', 1.2, c.nose),
-    blush: c => c.tan ? '' : `<ellipse cx="14.2" cy="49" rx="3.7" ry="2.3" fill="${mix(c.head, '#E8607A', 0.5)}"/><ellipse cx="49.8" cy="49" rx="3.7" ry="2.3" fill="${mix(c.head, '#E8607A', 0.5)}"/>`,
-    anchors: { top: [32, 26.5], tie: [32, 57], hp: [7, 57, 42, 15] },
-  };
-  const opt = { v: 2, mouth: true };
-  const geo = o => ((o && o.v) || opt.v) === 1 ? V1 : V2;
+  // Head: round with full cheeks, widest low. Eyes stay at the shared places (24, 40) / (40, 40).
+  const HEAD = 'M7 44Q7 26.5 32 26.5Q57 26.5 57 44Q57 51 51 55Q44 58.5 32 58.5Q20 58.5 13 55Q7 51 7 44Z';
+  // Left ear stands; the right ear folds at y ~16 and its tip hangs outward (a puppy ear).
+  const EAR_L = 'M10 38C7 28 8 15 12 9.5Q14.5 6.5 17.2 9.2C22.5 14.5 26.5 20 29 28Z';
+  const IN_L = 'M13.6 32.5C11.5 26 11.8 17.5 13.8 14Q15 12.4 16.4 13.8C20 17.5 23 22 24.6 28Z';
+  const EAR_R = 'M54 38C57 28 56.6 21 55.4 16.6L48.6 13.6C44 18 38 22 35 28Z';
+  const FLAP = 'M55.4 16.6L48.6 13.6C52 11.6 57.5 13 61.8 19.8Q63.4 22.6 61 23.4C59 23.4 57.4 20 55.4 16.6Z';
+  const IN_R = 'M50.4 32.5C52.5 26 52.6 21.5 52 18.6L48.6 17C45.6 20.6 41.4 23.6 39.4 28Z';
+  const PIV_L = [19, 31], PIV_R = [45, 31];
+  // White: a wide blaze, a bridge to the nose, two puffy cheeks and the chin.
+  const WHITE = '<path d="M29 26Q32 24.6 35 26L35.4 40Q34 44.6 32 44.6Q30 44.6 28.6 40Z"/><ellipse cx="32" cy="47.6" rx="5" ry="4.5"/><circle cx="25.2" cy="53" r="7.4"/><circle cx="38.8" cy="53" r="7.4"/><ellipse cx="32" cy="59.5" rx="17" ry="4.5"/>';
+  const NOSE = 'M29.7 46.2Q32 45.1 34.3 46.2Q34.5 48 32 49Q29.5 48 29.7 46.2Z';
+  const TONGUE = 'M30.9 51.4Q32 51.1 33.1 51.4Q33.4 54.4 32 54.6Q30.6 54.4 30.9 51.4Z';
+  const MOUTH = 'M32 48.8V50.4M29.3 50.2Q30.65 52 32 50.4Q33.35 52 34.7 50.2';
 
   const COATS = {
-    merah: { label: 'Merah & putih', surf: 'Night', head: '#D8803A', inner: '#F4CFA2', white: '#F8F1E7', eye: K.INK, nose: '#2B2420' },
-    sable: { label: 'Sable', surf: 'Graphite', head: '#BC7A41', cap: '#5A3823', inner: '#E2B98C', white: '#F8F1E7', eye: K.INK, nose: '#2B2420' },
-    tri: { label: 'Tricolor', surf: 'Plum', head: '#2B2529', tan: '#C7884A', inner: '#C7884A', white: '#F6EFE5', eye: '#F2B33D', nose: K.INK, rim: '#8E7CB8' },
-    merle: { label: 'Merle biru', surf: 'Sea', head: '#97A1B0', patch: '#3E4352', inner: '#CFD4DD', white: '#F8F1E7', eye: K.INK, nose: '#2B2420' },
+    jeruk: { label: 'Jeruk', surf: 'Night', head: '#F5873A', inner: '#FFC2A2', white: '#FFFAF3', eye: K.INK, nose: '#33231C' },
+    karamel: { label: 'Karamel', surf: 'Sea', head: '#DB9450', inner: '#F6C99E', white: '#FFF8EE', eye: K.INK, nose: '#33231C' },
+    merle: { label: 'Merle biru', surf: 'Night', head: '#A9B4C6', patch: '#4A5168', inner: '#EFC3C9', white: '#FFFAF3', eye: K.INK, nose: '#33231C' },
+    krem: { label: 'Krem', surf: 'Plum', head: '#EEC68C', inner: '#FFC4B4', white: '#FFFBF4', eye: K.INK, nose: '#33231C' },
   };
-  const ANCHORS = { top: [32, 27], tie: [32, 55.5], hp: [8.5, 55.5, 42, 15] };
+  const ANCHORS = { top: [32, 26.5], tie: [32, 58], hp: [7, 57, 42, 14.5] };
+  const opt = { mouth: true };
 
-  const poly = (pts, up) => pts.map(([x, y], i) => `${x},${i === 1 ? y - up : y}`).join(' ');
-  // Ear pose per face: up raises the tips, rot turns both ears outward (degrees).
-  const EARS = { alert: { up: 4, rot: 0 }, sleep: { up: 0, rot: 26 }, sad: { up: 0, rot: 34 }, happy: { up: 0, rot: 6 } };
+  // Ear pose per face: up stretches the ears from their base, rot turns them outward (degrees).
+  const EARS = { alert: { up: 4, rot: 0 }, sleep: { up: 0, rot: 24 }, sad: { up: 0, rot: 32 }, happy: { up: 0, rot: 6 } };
   const BOB = { alert: -1.5, sleep: 1.5, sad: 1.5 };
 
-  function earsSvg(c, up, rot, rimOnly, G) {
-    const mir = pts => pts.map(([x, y]) => [64 - x, y]);
-    const one = (pts, inner, piv, r, side) => {
-      const outer = side === 'R' && c.patch ? c.patch : (c.cap || c.head);
-      const tr = `rotate(${r} ${piv[0]} ${piv[1]})`;
-      if (rimOnly) return `<polygon transform="${tr}" points="${poly(pts, up)}" fill="${c.rim}" stroke="${c.rim}" stroke-width="${G.rimW}" stroke-linejoin="round"/>`;
-      const innerCol = side === 'R' && c.patch ? '#6A7080' : c.inner;
-      return `<g transform="${tr}"><polygon points="${poly(pts, up)}" fill="${outer}" stroke="${outer}" stroke-width="${G.earW}" stroke-linejoin="round"/>` +
-        `<polygon points="${poly(inner, up * 0.8)}" fill="${innerCol}" stroke="${innerCol}" stroke-width="${G.inW}" stroke-linejoin="round"/></g>`;
-    };
-    return one(G.EAR_L, G.IN_L, G.PIV_L, -rot, 'L') + one(mir(G.EAR_L), mir(G.IN_L), [64 - G.PIV_L[0], G.PIV_L[1]], rot, 'R');
+  function ear(c, side, up, rot, rimOnly) {
+    const piv = side === 'L' ? PIV_L : PIV_R, r = side === 'L' ? -rot : rot;
+    const tr = `rotate(${r} ${piv[0]} ${piv[1]}) translate(0 ${piv[1]}) scale(1 ${1 + up / 26}) translate(0 ${-piv[1]})`;
+    const outer = side === 'R' && c.patch ? c.patch : c.head;
+    if (rimOnly) return `<g transform="${tr}" fill="${c.rim}" stroke="${c.rim}" stroke-width="6" stroke-linejoin="round"><path d="${side === 'L' ? EAR_L : EAR_R}"/>${side === 'R' ? `<path d="${FLAP}"/>` : ''}</g>`;
+    if (side === 'L') {
+      return `<g transform="${tr}"><path d="${EAR_L}" fill="${outer}" stroke="${outer}" stroke-width="2.5" stroke-linejoin="round"/><path d="${IN_L}" fill="${c.inner}"/></g>`;
+    }
+    const innerCol = c.patch ? mix(c.patch, c.inner, 0.45) : c.inner, fold = mix(outer, '#000000', 0.14);
+    return `<g transform="${tr}"><path d="${EAR_R}" fill="${outer}" stroke="${outer}" stroke-width="2.5" stroke-linejoin="round"/><path d="${IN_R}" fill="${innerCol}"/>` +
+      `<path d="${FLAP}" fill="${fold}" stroke="${fold}" stroke-width="2.5" stroke-linejoin="round"/></g>`;
   }
+  const ears = (c, up, rot, rimOnly) => ear(c, 'L', up, rot, rimOnly) + ear(c, 'R', up, rot, rimOnly);
 
   function marks(c, id) {
-    let s = '';
-    if (c.cap) s += `<path d="M6 20H58V31.5Q44 29.5 35 35L32 32L29 35Q20 29.5 6 31.5Z" fill="${c.cap}" clip-path="url(#${id})"/>`;
-    if (c.patch) s += `<g clip-path="url(#${id})"><ellipse cx="17" cy="34" rx="6.5" ry="4.6" transform="rotate(-20 17 34)" fill="${c.patch}"/><ellipse cx="49" cy="37.5" rx="3.6" ry="2.8" fill="${c.patch}"/><ellipse cx="44" cy="30.5" rx="2.4" ry="1.8" fill="${c.patch}"/></g>`;
-    if (c.tan) s += `<g clip-path="url(#${id})"><ellipse cx="13" cy="47" rx="6" ry="4.5" fill="${c.tan}"/><ellipse cx="51" cy="47" rx="6" ry="4.5" fill="${c.tan}"/></g>`;
-    return s;
+    return c.patch ? `<g clip-path="url(#${id})"><ellipse cx="15" cy="33" rx="6.5" ry="4.6" transform="rotate(-20 15 33)" fill="${c.patch}"/><ellipse cx="49" cy="37" rx="3.6" ry="2.8" fill="${c.patch}"/><ellipse cx="44.5" cy="30.5" rx="2.4" ry="1.8" fill="${c.patch}"/></g>` : '';
   }
-  const brows = c => c.tan ? `<ellipse cx="21.8" cy="32.2" rx="2.4" ry="1.9" fill="${c.tan}"/><ellipse cx="42.2" cy="32.2" rx="2.4" ry="1.9" fill="${c.tan}"/>` : '';
+  const blush = c => `<g fill="${mix(c.head, '#E8607A', 0.5)}"><ellipse cx="13.6" cy="49.2" rx="3.8" ry="2.4"/><ellipse cx="50.4" cy="49.2" rx="3.8" ry="2.4"/></g>`;
+  const mouth = c => opt.mouth ? st(MOUTH, 1.2, c.nose) : '';
 
   // One corgi head on the 64 grid.
-  // o: state, look [dx, dy] (grid units, -4..4), flap (extra ear turn, degrees), tongue, acc, tilt, bob, extra.
+  // o: state, look [dx, dy] (grid units, -4..4), flap (extra ear turn, degrees), earUp, tongue, acc, tilt, bob, extra.
   function head(k, o = {}) {
     const c = COATS[k], s = o.state || 'idle', id = K.nid('h');
     const ep = EARS[s] || { up: 0, rot: 0 };
     const up = ep.up + (o.earUp || 0), rot = ep.rot + (o.flap || 0);
     const [lx, ly] = o.look || [0, 0];
     const bob = (BOB[s] || 0) + (o.bob || 0);
-    const eyeState = s === 'music' || s === 'sing' || s === 'wave' ? 'happy' : s === 'typing' ? 'idle' : (o.blink && ['idle', 'focus', 'alert', 'think', 'sad', 'typing'].includes(s) ? 'blink' : s);
+    const eyeState = s === 'music' || s === 'sing' || s === 'wave' ? 'happy' : s === 'typing' ? (o.blink ? 'blink' : 'idle') : (o.blink && ['idle', 'focus', 'alert', 'think', 'sad'].includes(s) ? 'blink' : s);
     const shift = s === 'typing' ? [-3.5, 1] : [0, 0];
     const fx = lx + shift[0], fy = ly + shift[1];
-    const tongue = o.tongue != null ? o.tongue : (s === 'happy');
-    const G = geo(o);
+    const tongue = o.tongue != null ? o.tongue : s === 'happy';
     let g = '';
-    if (c.rim) g += earsSvg(c, up, rot, true, G) + `<path d="${G.HEAD}" transform="translate(${lx * 0.25} 0)" fill="none" stroke="${c.rim}" stroke-width="3.2"/>`;
-    g += `<g transform="translate(${lx * 0.15} 0)">${earsSvg(c, up, rot, false, G)}</g>`;
-    g += `<g transform="translate(${lx * 0.25} 0)"><defs><clipPath id="${id}"><path d="${G.HEAD}"/></clipPath></defs><path d="${G.HEAD}" fill="${c.head}"/></g>`;
-    g += `<g transform="translate(${fx * 0.7} ${fy * 0.5})">${marks(c, id)}${G.blush(c)}${G.white(c, id)}${brows(c)}</g>`;
+    if (c.rim) g += ears(c, up, rot, true) + `<path d="${HEAD}" fill="none" stroke="${c.rim}" stroke-width="3.2"/>`;
+    g += `<g transform="translate(${lx * 0.15} 0)">${ears(c, up, rot)}</g>`;
+    g += `<g transform="translate(${lx * 0.25} 0)"><defs><clipPath id="${id}"><path d="${HEAD}"/></clipPath></defs><path d="${HEAD}" fill="${c.head}"/></g>`;
+    g += `<g transform="translate(${fx * 0.7} ${fy * 0.5})">${marks(c, id)}${blush(c)}<g fill="${c.white}" clip-path="url(#${id})">${WHITE}</g></g>`;
     g += `<g transform="translate(${fx} ${fy})">${K.eyes(eyeState, c.eye)}</g>`;
-    const mouth = opt.mouth || G === V1 ? G.mouth(c) : '';
-    g += `<g transform="translate(${fx * 0.7} ${fy * 0.5})">${tongue ? `<path d="${G.tongue}" fill="${K.PINK}"/>` : ''}${mouth}${G.nose(c)}</g>`;
-    if (o.acc) g += K.accessory(o.acc, G.anchors);
+    g += `<g transform="translate(${fx * 0.7} ${fy * 0.5})">${tongue ? `<path d="${TONGUE}" fill="${K.PINK}"/>` : ''}${mouth(c)}<path d="${NOSE}" fill="${c.nose}"/></g>`;
+    if (o.acc) g += K.accessory(o.acc, ANCHORS);
     // Extras beside the head (they do not tilt with it).
     let x = '';
     if (s === 'sleep') x += K.zz(o.zzA != null ? o.zzA : 0.85);
@@ -265,35 +235,31 @@
     const tilt = o.tilt != null ? o.tilt : (s === 'wave' ? -7 : s === 'typing' ? -4 : 0);
     return `<g transform="translate(0 ${bob})"><g transform="rotate(${tilt} 32 52)">${g}</g>${x}${o.extra || ''}</g>`;
   }
-  const accessoryOn = a => K.accessory(a, ANCHORS);
 
   // Paw with a white sock (corgis have white feet). Centre (x, y), turned by r about its base.
-  const paw = (c, x, y, r = 0) => `<g transform="rotate(${r} ${x} ${y + 6})"><ellipse cx="${x}" cy="${y}" rx="4.6" ry="6.4" fill="${c.tan || c.head}"/><ellipse cx="${x}" cy="${y - 3.2}" rx="4.2" ry="3.2" fill="${c.white}"/></g>`;
+  const paw = (c, x, y, r = 0) => `<g transform="rotate(${r} ${x} ${y + 6})"><ellipse cx="${x}" cy="${y}" rx="4.6" ry="6.4" fill="${c.head}"/><ellipse cx="${x}" cy="${y - 3.2}" rx="4.2" ry="3.2" fill="${c.white}"/></g>`;
   // Laptop at the cat's place (robot.rs LAPTOP_BASE, LID, LID_EDGE, LAPTOP_LOGO).
   const laptop = () => `<rect x="-27" y="53" width="36" height="3.4" rx="1.5" fill="#8F857C"/>` +
     `<polygon points="-23,54 -17.5,54 -20.5,27.5 -25.6,28.2" fill="#4A423C"/><polygon points="-20.5,27.5 -18.4,27.3 -15.3,53.6 -17.5,54" fill="#9CC8E8" opacity="0.55"/>` + K.dot(-21.6, 40.5, 1.5, K.CR, 0.85);
   const typingPaws = (c, lift) => `<ellipse cx="1" cy="${52.6 - lift[0]}" rx="3.8" ry="2.4" fill="${c.white}"/><ellipse cx="9.5" cy="${52.6 - lift[1]}" rx="3.8" ry="2.4" fill="${c.white}"/>`;
 
   // Side-view body for the stories, in the same grid, facing right (rear at negative x).
-  // pose: run (leg phase, radians), sploot (0..1), bow (0..1), wiggle (-1..1), sit (0..1).
+  // pose: run (leg phase, radians), sploot (0..1), bow (0..1), wiggle (-1..1).
   function body(k, pose = {}) {
     const c = COATS[k], id = K.nid('b');
     const sp = pose.sploot || 0, bow = pose.bow || 0, wig = pose.wiggle || 0;
     const ph = pose.run, amp = ph == null ? 0 : (pose.amp != null ? pose.amp : 34);
-    const sw = (off) => ph == null ? 0 : amp * Math.sin(ph + off);
-    const far = mix(c.tan || c.head, '#000000', 0.22), near = c.tan || c.head;
-    // Chubby loaf: a deeper torso, a rounder rump, stubby legs 12 units long.
+    const sw = off => ph == null ? 0 : amp * Math.sin(ph + off);
+    const far = mix(c.head, '#000000', 0.22), near = c.head;
+    // Chubby loaf: a deep torso, a round rump, stubby legs 12 units long.
     const leg = (x, col, base, a) => `<g transform="rotate(${a} ${x + 4} 64)"><rect x="${x}" y="62" width="8" height="${12 - sp * 2}" rx="4" fill="${col}"/><rect x="${x}" y="${68.5 - sp * 2}" width="8" height="5.5" rx="2.75" fill="${base}"/></g>`;
-    const backA = lerp(0, 84, sp), frontA = lerp(0, -78, sp) - 36 * bow;
-    const dy = 6 * sp;
-    // Far legs first (shaded), then torso, then near legs.
-    let g = `<g transform="translate(0 ${dy})">`;
+    const backA = K.lerp(0, 84, sp), frontA = K.lerp(0, -78, sp) - 36 * bow;
+    let g = `<g transform="translate(0 ${6 * sp})">`;
     g += leg(-16, far, mix(c.white, '#000000', 0.12), backA + sw(Math.PI)) + leg(27, far, mix(c.white, '#000000', 0.12), frontA + sw(0));
     g += `<g transform="rotate(${8 * bow} -25 62) translate(${wig * 2} 0)">`;
     g += `<defs><clipPath id="${id}"><rect x="-28" y="40" width="70" height="28" rx="14"/><circle cx="-25" cy="${52 - 8 * bow}" r="15"/></clipPath></defs>`;
     g += `<ellipse cx="-39.5" cy="${44 - 8 * bow}" rx="5" ry="4.2" fill="${c.head}" transform="rotate(${wig * 25} -36 ${45 - 8 * bow})"/>`;
     g += `<circle cx="-25" cy="${52 - 8 * bow}" r="15" fill="${c.head}"/><rect x="-28" y="40" width="70" height="28" rx="14" fill="${c.head}"/>`;
-    if (c.cap) g += `<rect x="-42" y="34" width="80" height="11" fill="${c.cap}" clip-path="url(#${id})"/>`;
     if (c.patch) g += `<g clip-path="url(#${id})"><ellipse cx="-12" cy="45" rx="9" ry="5" fill="${c.patch}"/><ellipse cx="-29" cy="${54 - 8 * bow}" rx="5" ry="4" fill="${c.patch}"/><ellipse cx="11" cy="44" rx="5" ry="3" fill="${c.patch}"/></g>`;
     g += `<ellipse cx="-30" cy="${62 - 6 * bow}" rx="9.5" ry="6.5" fill="${c.white}" clip-path="url(#${id})"/>`;
     g += `<rect x="-22" y="62" width="58" height="7" rx="3.5" fill="${c.white}" clip-path="url(#${id})"/>`;
@@ -304,23 +270,15 @@
     return g;
   }
 
-  // Jadi muka marks (face grid), and the peek marks.
-  function faceMarks(k, id) {
+  // Jadi muka and peek marks (face grid): the blaze runs up to the notch top.
+  function faceMarks(k) {
     const c = COATS[k];
-    let s = '';
-    if (c.cap) s += `<path d="M-40 10H110V29Q44 27 35 33L32 30L29 33Q20 27 -46 29Z" fill="${c.cap}"/>`;
-    if (c.patch) s += `<ellipse cx="13" cy="33" rx="7" ry="5" transform="rotate(-20 13 33)" fill="${c.patch}"/><ellipse cx="51" cy="36" rx="4" ry="3" fill="${c.patch}"/><ellipse cx="-8" cy="45" rx="5" ry="3.6" fill="${c.patch}"/>`;
-    if (c.tan) s += `<ellipse cx="11" cy="47" rx="7" ry="5" fill="${c.tan}"/><ellipse cx="53" cy="47" rx="7" ry="5" fill="${c.tan}"/>`;
-    const G = geo();
-    return s + G.blush(c) + G.faceWhite(c) + brows(c);
+    const s = c.patch ? `<ellipse cx="13" cy="33" rx="7" ry="5" transform="rotate(-20 13 33)" fill="${c.patch}"/><ellipse cx="51" cy="36" rx="4" ry="3" fill="${c.patch}"/><ellipse cx="-8" cy="45" rx="5" ry="3.6" fill="${c.patch}"/>` : '';
+    return s + blush(c) + `<g fill="${c.white}"><rect x="29.2" y="14" width="5.6" height="16"/>${WHITE}</g>`;
   }
-  const faceOver = (k, o = {}) => {
-    const G = geo(), c = COATS[k];
-    return (o.tongue ? `<path d="${G.tongue}" fill="${K.PINK}"/>` : '') + (opt.mouth ? G.mouth(c) : '') + G.nose(c);
-  };
+  const faceOver = (k, o = {}) => { const c = COATS[k]; return (o.tongue ? `<path d="${TONGUE}" fill="${K.PINK}"/>` : '') + mouth(c) + `<path d="${NOSE}" fill="${c.nose}"/>`; };
 
   window.CORGI = { COATS, ANCHORS, head, body, paw, laptop, typingPaws, faceMarks, faceOver, HEAD, opt };
-  const lerp = K.lerp;
 })();
 </script>
 
@@ -360,7 +318,7 @@
   const K = window.KIT, C = window.CORGI, R = window.REF, out = document.getElementById('out');
   const { seg, lerp, clamp, mix, contrast } = K;
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const state = { coat: 'merah', paused: reduce, t0: performance.now() };
+  const state = { coat: 'jeruk', paused: reduce, t0: performance.now() };
   if (reduce) document.getElementById('rm-note').hidden = false;
 
   const views = [];          // { el, draw(t), live }
@@ -459,22 +417,12 @@
       </div>
     </div>
   </div>
-  <h3>Versi 1 dan versi 2</h3>
-  <p class="muted">Mata tetap di tempat yang sama dengan maskot lain. Yang berubah: bentuk kepala, telinga, pipi, hidung, dan semburat merah di pipi (Tricolor tidak pakai semburat, pipinya sudah cokelat).</p>
-  <div class="row">
-    ${cell(view(t => tile(state.coat, { v: 1, blink: blinkAt(t, 4000, 200) })), 'Versi 1', 'lembar sebelumnya')}
-    ${cell(view(t => tile(state.coat, { blink: blinkAt(t, 4000, 200) }), true), 'Versi 2', 'lebih imut')}
-    ${cell(view(t => tile(state.coat, { state: 'happy', v: 1 })), 'Versi 1, senang')}
-    ${cell(view(t => tile(state.coat, { state: 'happy' })), 'Versi 2, senang')}
-    ${cell(`<div class="shelf">${view(() => idleNotch(state.coat, { v: 1 }, 'n1'))}</div>`, 'Versi 1 di notch')}
-    ${cell(`<div class="shelf">${view(() => idleNotch(state.coat, {}, 'n1'))}</div>`, 'Versi 2 di notch')}
-  </div>
   <h3>Ukuran asli di layar</h3>
   <div class="row">${cell(`<div class="shelf">${view(t => idleNotch(state.coat, { blink: blinkAt(t, 4000, 1700) }, 'n1'), true)}</div>`, 'Corgi')}${R.map(m => cell(`<div class="shelf">${refNotch(m, 'n1')}</div>`, m.label)).join('')}</div>`;
 
   // ---------- 2. coats ----------
   html += `<h2>Warna bulu</h2>
-  <p class="muted">Empat warna corgi asli. Latar notch ikut otomatis (Auto). Tricolor dapat tepi ungu dan mata kuning, sama seperti kucing Hitam, supaya tetap kelihatan di latar gelap. Merle biru punya satu telinga gelap.</p>
+  <p class="muted">Palet Cerah, dengan Krem menggantikan Hitam & jeruk. Latar notch ikut otomatis (Auto): Jeruk dan Merle biru di Night, Karamel di Sea, Krem di Plum. Merle biru punya satu telinga gelap.</p>
   <div class="row">${Object.entries(C.COATS).map(([k, c]) => cell(view(t => tile(k, { blink: blinkAt(t, 4000, 400 * k.length) })), c.label, 'latar ' + c.surf)).join('')}</div>
   <div class="grid2" style="margin-top:12px">${Object.entries(C.COATS).map(([k, c]) => cell(`<div class="shelf">${view(() => idleNotch(k))}</div>`, c.label + ', Polos')).join('')}</div>`;
 
@@ -581,11 +529,11 @@
   html += `<h2>Yang perlu kamu putuskan</h2>
   <ul class="ask">
     <li><b>Corgi sebagai pengganti husky, pomeranian dan shiba</b>, atau di samping salah satunya.</li>
-    <li><b>Warna bulu:</b> empat ini (Merah & putih, Sable, Tricolor, Merle biru), atau dikurangi.</li>
+    <li><b>Warna bulu:</b> empat ini (Jeruk, Karamel, Merle biru, Krem), atau dikurangi.</li>
     <li><b>Telinga bagian dalam</b> yang lebih terang: maskot lain tidak punya, tapi telinga besar adalah ciri corgi. Tetap atau dibuang.</li>
     <li><b>Hidung kecil dan senyum "w":</b> maskot lain tidak punya mulut. Hidung tetap (dianjurkan); senyumnya dipakai atau tidak.</li>
     <li><b>Semburat merah di pipi:</b> tetap atau dibuang.</li>
-    <li><b>Kibas telinga</b> sebagai gerakan khusus, dan <b>Bandana</b> sebagai aksesori baru untuk semua maskot.</li>
+    <li><b>Kibas telinga</b> sebagai gerakan khusus. (Bandana sudah kamu setujui: jadi aksesori baru untuk semua maskot.)</li>
     <li><b>Tiga cerita:</b> Zoomies, Ambil angka, Pantat di lubang. Ambil semua, ganti, atau kurangi.</li>
     <li><b>Landing page:</b> ikut masuk ke pemilih maskot di hero atau belum.</li>
   </ul>`;
