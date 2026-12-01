@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Corgi baru</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&display=swap" rel="stylesheet">
+<style>
+  /* Same paper and ink as the other mascot sheets. */
+  :root { --paper: #F4EDE4; --card: #FFFBF5; --ink: #231C18; --ink-2: #5E5045; --line: #D9CBBB; --focus: #2F4A7A; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 "DM Sans", "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 72px; }
+  h1 { font-size: 36px; line-height: 1.08; margin: 0 0 10px; letter-spacing: -0.015em; }
+  h2 { font-size: 24px; line-height: 1.2; margin: 44px 0 6px; }
+  h3 { font-size: 16px; margin: 22px 0 8px; }
+  p { margin: 0 0 10px; max-width: 70ch; }
+  .lead { font-size: 17px; color: var(--ink-2); }
+  .muted { color: var(--ink-2); }
+  .bar { position: sticky; top: 0; z-index: 5; background: var(--paper); border-bottom: 1px solid var(--line); padding: 10px 0; margin: 18px 0 8px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+  .bar .lbl { font-weight: 500; }
+  .seg { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  button { font: inherit; color: var(--ink); background: var(--card); border: 1px solid #8C7B6C; border-radius: 8px; min-height: 36px; padding: 4px 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .chip { width: 16px; height: 16px; border-radius: 50%; display: inline-block; border: 1px solid #8C7B6C; }
+  .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+  .cell { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+  .cap { font-size: 13px; font-weight: 500; text-align: center; }
+  .sub { font-size: 12px; color: var(--ink-2); text-align: center; max-width: 24ch; }
+  .tile { width: 96px; height: 96px; border-radius: 14px; display: grid; place-items: center; }
+  .tile svg { width: 82px; height: 82px; overflow: visible; }
+  .tile.big { width: 220px; height: 220px; border-radius: 24px; }
+  .tile.big svg { width: 186px; height: 186px; }
+  .shelf { background: #D9CFC2; border-radius: 10px; padding: 8px 10px 10px; max-width: 100%; }
+  .shelf svg { display: block; max-width: 100%; height: auto; }
+  svg.n15 { width: 321px; } svg.n1 { width: 214px; } svg.peek3 { width: 120px; }
+  .hero { display: grid; grid-template-columns: auto 1fr; gap: 24px; align-items: start; margin-top: 8px; }
+  .matrix { display: grid; grid-template-columns: auto repeat(3, minmax(0, 1fr)); gap: 10px 14px; align-items: center; }
+  .matrix .h { font-weight: 500; font-size: 14px; }
+  .matrix .rh { font-weight: 500; font-size: 14px; max-width: 16ch; }
+  .matrix .rh span { display: block; font-weight: 400; font-size: 12px; color: var(--ink-2); }
+  .pickbtn { padding: 6px; border-radius: 16px; background: transparent; border: 2px solid transparent; flex-direction: column; justify-self: center; }
+  .pickbtn[aria-pressed="true"] { background: transparent; color: var(--ink); border-color: var(--ink); }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+  ul.ask { padding-left: 20px; } ul.ask li { margin: 0 0 8px; max-width: 72ch; }
+  @media (max-width: 640px) {
+    h1 { font-size: 29px; } .hero { grid-template-columns: 1fr; }
+    .tile.big { width: 170px; height: 170px; } .tile.big svg { width: 142px; height: 142px; }
+    svg.n15 { width: 100%; }
+    .matrix { grid-template-columns: repeat(3, minmax(0, 1fr)); } .matrix .corner, .matrix .rh { display: none; }
+    .matrix .tile { width: 84px; height: 84px; } .matrix .tile svg { width: 72px; height: 72px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Corgi baru: tiga bentuk, tiga palet</h1>
+  <p class="lead">Desain ulang dari nol: telinga, kepala, tanda putih dan warna semuanya baru. Mata tetap di tempat yang sama dengan kucing, falk dan gurita, supaya semua gerakan dan Jadi muka tetap jalan. Bandana dipakai di semua contoh.</p>
+  <div class="bar" role="group" aria-label="Pilihan">
+    <span class="lbl" id="shape-lbl">Bentuk</span><div class="seg" id="shape-pick" role="group" aria-labelledby="shape-lbl"></div>
+    <span class="lbl" id="pal-lbl">Palet</span><div class="seg" id="pal-pick" role="group" aria-labelledby="pal-lbl"></div>
+    <button type="button" id="mouth" aria-pressed="true">Senyum "w"</button>
+    <button type="button" id="band" aria-pressed="true">Bandana</button>
+  </div>
+  <div id="out"></div>
+</main>
+
+<script>
+// ---------- drawing kit: the app's 64-unit mascot grid ----------
+(function () {
+  const INK = '#17120F', CR = '#F4EDE4', NAVY = '#2F4A7A', PINK = '#E8818F';
+  const SURF = { Espresso: '#17120F', Graphite: '#221B17', Sea: '#132321', Night: '#151C2E', Plum: '#2A2140' };
+  let uid = 0; const nid = p => (p || 'k') + (++uid);
+  const pill = (x, y, w, h, c) => `<rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="${Math.min(w, h) / 2}" fill="${c}"/>`;
+  const dot = (x, y, r, c, o) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${c}"${o != null ? ` opacity="${o}"` : ''}/>`;
+  const st = (d, w, c, o = 1) => `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" opacity="${o}"/>`;
+  const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const mix = (a, b, t) => { const A = hex(a), B = hex(b); return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join(''); };
+  const lum = h => { const [r, g, b] = hex(h).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const ease = p => p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+  const seg = (t, a, b) => ease(clamp((t - a) / (b - a)));
+  const lerp = (a, b, p) => a + (b - a) * p;
+
+  // Eyes at the cat's places: L (24, 40), R (40, 40).
+  function eyes(state, ink) {
+    switch (state) {
+      case 'blink': return st('M20.6 40.8h6.8M36.6 40.8h6.8', 2.4, ink);
+      case 'happy': return st('M20.2 41.8Q24 36.4 27.8 41.8M36.2 41.8Q40 36.4 43.8 41.8', 2.4, ink);
+      case 'sleep': return st('M20.4 40Q24 43.4 27.6 40M36.4 40Q40 43.4 43.6 40', 2.2, ink);
+      case 'alert': return dot(24, 40, 4.6, ink) + dot(40, 40, 4.6, ink);
+      case 'sad': return pill(24, 42.5, 5.6, 5, ink) + pill(40, 42.5, 5.6, 5, ink);
+      case 'focus': return pill(24, 41, 6, 4, ink) + pill(40, 41, 6, 4, ink);
+      case 'think': return pill(26, 37.5, 5.6, 9, ink) + pill(42, 37.5, 5.6, 9, ink);
+      default: return pill(24, 40, 5.6, 10, ink) + pill(40, 40, 5.6, 10, ink);
+    }
+  }
+  const zz = (o = 0.85) => st('M55 3h5l-5 5.5h5M62 -4h3.6l-3.6 4h3.6', 1.5, CR, o);
+  const note = (x, y, o = 1) => `<g opacity="${o}">${st(`M${x} ${y}v-8l5 -1.5v8`, 1.6, CR)}${dot(x - 1.6, y, 1.9, CR)}${dot(x + 3.4, y - 1.5, 1.9, CR)}</g>`;
+  const heart = (x, y) => `<path d="M${x} ${y + 1.2}C${x - 1.4} ${y - 1} ${x - 4.6} ${y - 0.4} ${x - 4.4} ${y + 2.4}C${x - 4.2} ${y + 4.8} ${x - 1.4} ${y + 6.4} ${x} ${y + 7.8}C${x + 1.4} ${y + 6.4} ${x + 4.2} ${y + 4.8} ${x + 4.4} ${y + 2.4}C${x + 4.6} ${y - 0.4} ${x + 1.4} ${y - 1} ${x} ${y + 1.2}Z" fill="${CR}"/>`;
+  const thinkDots = () => dot(58, 6, 1.4, CR) + dot(62, 3, 1.8, CR) + dot(66, 0, 2.2, CR);
+
+  // Accessories, placed through the mascot's anchors (same pieces as maskot-anjing.html).
+  function accessory(name, a) {
+    if (name === 'bowtie') {
+      const [x, y] = a.tie;
+      return `<g fill="${NAVY}" stroke="${NAVY}" stroke-width="1.2" stroke-linejoin="round"><path d="M${x} ${y}L${x - 6} ${y - 3.6}L${x - 6} ${y + 3.6}Z"/><path d="M${x} ${y}L${x + 6} ${y - 3.6}L${x + 6} ${y + 3.6}Z"/></g>${dot(x, y, 1.6, '#5878AE')}`;
+    }
+    if (name === 'headphone') {
+      const [x0, x1, y, top] = a.hp;
+      return st(`M${x0 + 1} ${y - 3}C${x0} ${top} ${x1} ${top} ${x1 - 1} ${y - 3}`, 2.6, CR) +
+        `<rect x="${x0 - 3}" y="${y - 6}" width="7" height="12" rx="3" fill="${CR}"/><rect x="${x0 - 1.4}" y="${y - 3.5}" width="3.8" height="7" rx="1.6" fill="${NAVY}"/>` +
+        `<rect x="${x1 - 4}" y="${y - 6}" width="7" height="12" rx="3" fill="${CR}"/><rect x="${x1 - 2.4}" y="${y - 3.5}" width="3.8" height="7" rx="1.6" fill="${NAVY}"/>`;
+    }
+    if (name === 'sailor') {
+      const [tx, ty] = a.top;
+      return `<path d="M${tx - 11} ${ty + 1.5}Q${tx - 12} ${ty - 8} ${tx} ${ty - 9}Q${tx + 12} ${ty - 8} ${tx + 11} ${ty + 1.5}Z" fill="#F6F1EA"/>` +
+        `<rect x="${tx - 11.2}" y="${ty - 2.4}" width="22.4" height="3.6" fill="${NAVY}"/><rect x="${tx - 13}" y="${ty + 0.6}" width="26" height="2.4" rx="1.2" fill="${NAVY}"/>`;
+    }
+    if (name === 'bandana') {
+      const [x, y] = a.tie;
+      return `<path d="M${x - 15} ${y - 2.5}Q${x} ${y + 1.5} ${x + 15} ${y - 2.5}L${x + 2} ${y + 8.5}Q${x} ${y + 10} ${x - 2} ${y + 8.5}Z" fill="#D23F6A" stroke="#D23F6A" stroke-width="1.4" stroke-linejoin="round"/>` +
+        dot(x - 5, y + 1.5, 0.9, '#F07A9A') + dot(x + 4, y + 2.5, 0.9, '#F07A9A') + dot(x, y + 5.5, 0.9, '#F07A9A');
+    }
+    return '';
+  }
+
+  // Notch outline (Notch style): from x L to R, h tall, 12 shoulders, 16 bottom radius.
+  // bump = [x, depth] pushes the bottom edge down around x (a story's dent).
+  function notchPath(L, R, h, bump) {
+    let bottom = `L${R - 16} ${h}`;
+    if (bump && Math.abs(bump[1]) > 0.01) {
+      const [bx, d] = bump, w = 15;
+      bottom = `L${bx - w} ${h}Q${bx} ${h + 2 * d} ${bx + w} ${h}L${R - 16} ${h}`;
+    }
+    return `M${L - 12} 0A12 12 0 0 1 ${L} 12L${L} ${h - 16}A16 16 0 0 0 ${L + 16} ${h}${bottom}A16 16 0 0 0 ${R} ${h - 16}L${R} 12A12 12 0 0 1 ${R + 12} 0Z`;
+  }
+  const clockText = (x, c, y = 22.5, s = '09.41') => `<text x="${x}" y="${y}" text-anchor="middle" font-family="DM Sans, Segoe UI, sans-serif" font-weight="600" font-size="16" fill="${c}">${s}</text>`;
+
+  window.KIT = { INK, CR, NAVY, PINK, SURF, nid, pill, dot, st, mix, contrast, clamp, ease, seg, lerp, eyes, zz, note, heart, thinkDots, accessory, notchPath, clockText };
+})();
+</script>
+
+<script>
+// ---------- corgi v3: three shapes x three palettes ----------
+(function () {
+  const K = window.KIT, { dot, st, mix } = K;
+
+  // Shapes. Ears are curved paths (left ear; the right one is mirrored unless the shape says otherwise).
+  // Each ear: outer path, inner path, pivot. The head path, the white marks, and the accessory anchors.
+  const SHAPES = {
+    mochi: {
+      label: 'A. Mochi', blurb: 'Kepala bulat seperti mochi, telinga besar berbentuk kelopak dengan ujung bulat, pipi putih menggembung.',
+      head: 'M6.5 45Q6.5 26 32 26Q57.5 26 57.5 45Q57.5 58 32 58Q6.5 58 6.5 45Z',
+      ear: 'M8 39C3 27.5 4 13 8.5 8Q11 5.5 14 7.5C21 12 27 19 30 27Z',
+      inner: 'M12.2 32.5C9.2 25 9.5 16.5 11.6 13Q12.9 11.4 14.4 12.6C19 16.2 23.5 21.2 25.4 27Z',
+      piv: [19, 31],
+      white: c => `<path d="M30.6 26Q32 25.3 33.4 26L34.2 40Q33.4 44 32 44Q30.6 44 29.8 40Z"/><ellipse cx="32" cy="47.4" rx="4.8" ry="4.4"/><circle cx="25.4" cy="52.8" r="7.3"/><circle cx="38.6" cy="52.8" r="7.3"/><ellipse cx="32" cy="59" rx="17" ry="4.5"/>`,
+      anchors: { top: [32, 26], tie: [32, 57.5], hp: [6.5, 57.5, 42, 14] },
+    },
+    puppy: {
+      label: 'B. Anak anjing', blurb: 'Satu telinga terlipat di ujungnya seperti corgi bayi, kepala dengan pipi tembam, garis putih lebih lebar.',
+      head: 'M7 44Q7 26.5 32 26.5Q57 26.5 57 44Q57 51 51 55Q44 58.5 32 58.5Q20 58.5 13 55Q7 51 7 44Z',
+      ear: 'M10 38C7 28 8 15 12 9.5Q14.5 6.5 17.2 9.2C22.5 14.5 26.5 20 29 28Z',
+      inner: 'M13.6 32.5C11.5 26 11.8 17.5 13.8 14Q15 12.4 16.4 13.8C20 17.5 23 22 24.6 28Z',
+      // Right ear folds at y ~16: the lower part stands, the tip hangs outward.
+      earR: 'M54 38C57 28 56.6 21 55.4 16.6L48.6 13.6C44 18 38 22 35 28Z',
+      flap: 'M55.4 16.6L48.6 13.6C52 11.6 57.5 13 61.8 19.8Q63.4 22.6 61 23.4C59 23.4 57.4 20 55.4 16.6Z',
+      innerR: 'M50.4 32.5C52.5 26 52.6 21.5 52 18.6L48.6 17C45.6 20.6 41.4 23.6 39.4 28Z',
+      piv: [19, 31],
+      white: c => `<path d="M29 26Q32 24.6 35 26L35.4 40Q34 44.6 32 44.6Q30 44.6 28.6 40Z"/><ellipse cx="32" cy="47.6" rx="5" ry="4.5"/><circle cx="25.2" cy="53" r="7.4"/><circle cx="38.8" cy="53" r="7.4"/><ellipse cx="32" cy="59.5" rx="17" ry="4.5"/>`,
+      anchors: { top: [32, 26.5], tie: [32, 58], hp: [7, 57, 42, 14.5] },
+    },
+    lebar: {
+      label: 'C. Telinga lebar', blurb: 'Telinga sangat besar yang membuka ke samping membentuk huruf V, ciri corgi dewasa, dengan wajah bulat dan topeng putih yang naik ke pipi.',
+      head: 'M6 46Q6 27 32 27Q58 27 58 46Q58 58 32 58Q6 58 6 46Z',
+      ear: 'M11.5 36.5C5.5 29 1.5 18 2.6 10Q3.6 6.2 7.4 7.2C16.5 10.4 24.5 18.5 29 27.5Z',
+      inner: 'M14.2 31.6C10 26 7.4 18.5 7.8 13.4Q8.3 11.4 10.3 12C16.2 14.6 21.4 19.8 24.4 27Z',
+      piv: [20, 31],
+      white: c => `<path d="M30.4 27Q32 26.2 33.6 27L34.6 38Q35.6 44.5 43 47.5Q52 50 60 50L60 64L4 64L4 50Q12 50 21 47.5Q28.4 44.5 29.4 38Z"/><circle cx="25.4" cy="52.6" r="7"/><circle cx="38.6" cy="52.6" r="7"/>`,
+      anchors: { top: [32, 27], tie: [32, 57.5], hp: [6, 58, 42, 15] },
+    },
+  };
+
+  // Palettes. Each coat: head, inner ear, white, nose, eyes, Auto surface, optional cap / patch / tan / rim.
+  const PALETTES = {
+    lembut: {
+      label: '1. Lembut', blurb: 'Pastel hangat: aprikot, madu, kayu manis, arang. Paling kalem di notch.',
+      coats: {
+        a: { label: 'Aprikot', head: '#F2A462', inner: '#F8C6AE', white: '#FFF7EE', nose: '#3B2A22', eye: '#17120F', surf: 'Night' },
+        b: { label: 'Madu', head: '#E9BF78', inner: '#F6D7B6', white: '#FFF8EE', nose: '#3B2A22', eye: '#17120F', surf: 'Plum' },
+        c: { label: 'Kayu manis', head: '#B9784E', inner: '#E9B99C', white: '#FFF4E8', nose: '#2E201A', eye: '#17120F', surf: 'Sea' },
+        d: { label: 'Arang', head: '#3D3742', tan: '#E2A66C', inner: '#E2A66C', white: '#FFF6EC', nose: '#17120F', eye: '#F6C251', surf: 'Plum', rim: '#A08FCB' },
+      },
+    },
+    cerah: {
+      label: '2. Cerah', blurb: 'Lebih berani: jeruk, karamel, merle biru dengan telinga pink, hitam & jeruk.',
+      coats: {
+        a: { label: 'Jeruk', head: '#F5873A', inner: '#FFC2A2', white: '#FFFAF3', nose: '#33231C', eye: '#17120F', surf: 'Night' },
+        b: { label: 'Karamel', head: '#DB9450', inner: '#F6C99E', white: '#FFF8EE', nose: '#33231C', eye: '#17120F', surf: 'Sea' },
+        c: { label: 'Merle biru', head: '#A9B4C6', patch: '#4A5168', inner: '#EFC3C9', white: '#FFFAF3', nose: '#33231C', eye: '#17120F', surf: 'Night' },
+        d: { label: 'Hitam & jeruk', head: '#2B2830', tan: '#F09A4E', inner: '#F09A4E', white: '#FFFAF3', nose: '#17120F', eye: '#F6C251', surf: 'Plum', rim: '#A08FCB' },
+      },
+    },
+    hangat: {
+      label: '3. Hangat', blurb: 'Warna tanah yang dekat dengan kucing Terracotta: bata, sable, fawn, tricolor.',
+      coats: {
+        a: { label: 'Bata', head: '#D9733F', inner: '#F2B793', white: '#FBF1E4', nose: '#2B1D17', eye: '#17120F', surf: 'Espresso' },
+        b: { label: 'Sable', head: '#B97A45', cap: '#6B4226', inner: '#E8BC90', white: '#FBF1E4', nose: '#2B1D17', eye: '#17120F', surf: 'Graphite' },
+        c: { label: 'Fawn', head: '#E3B07A', inner: '#F5D2B0', white: '#FDF6EC', nose: '#2B1D17', eye: '#17120F', surf: 'Night' },
+        d: { label: 'Tricolor', head: '#2F2A2E', tan: '#C98A4E', inner: '#C98A4E', white: '#FBF1E4', nose: '#17120F', eye: '#F2B33D', surf: 'Plum', rim: '#8E7CB8' },
+      },
+    },
+  };
+
+  const opt = { mouth: true };
+  const EARS = { alert: { up: 4, rot: 0 }, sleep: { up: 0, rot: 24 }, sad: { up: 0, rot: 32 }, happy: { up: 0, rot: 6 } };
+  const BOB = { alert: -1.5, sleep: 1.5, sad: 1.5 };
+  const MIR = 'translate(64 0) scale(-1 1)';
+
+  // One ear group. side 'L' or 'R'; up stretches the ear upward from its base; rot turns it outward.
+  function ear(S, c, side, up, rot, rimOnly) {
+    const piv = side === 'L' ? S.piv : [64 - S.piv[0], S.piv[1]];
+    const r = side === 'L' ? -rot : rot;
+    const stretch = `translate(0 ${piv[1]}) scale(1 ${1 + up / 26}) translate(0 ${-piv[1]})`;
+    const outer = side === 'R' && c.patch ? c.patch : (c.cap || c.head);
+    const innerCol = side === 'R' && c.patch ? mix(c.patch, '#EFC3C9', 0.45) : c.inner;
+    let shape, inner, flap = '';
+    if (side === 'R' && S.earR) {
+      shape = `<path d="${S.earR}"/>`; inner = `<path d="${S.innerR}"/>`;
+      flap = `<path d="${S.flap}" fill="${mix(outer, '#000000', 0.14)}" stroke="${mix(outer, '#000000', 0.14)}" stroke-width="2.5" stroke-linejoin="round"/>`;
+    } else {
+      const m = side === 'R' ? ` transform="${MIR}"` : '';
+      shape = `<path d="${S.ear}"${m}/>`; inner = `<path d="${S.inner}"${m}/>`;
+    }
+    const tr = `rotate(${r} ${piv[0]} ${piv[1]}) ${stretch}`;
+    if (rimOnly) {
+      const fl = side === 'R' && S.flap ? `<path d="${S.flap}"/>` : '';
+      return `<g transform="${tr}" fill="${c.rim}" stroke="${c.rim}" stroke-width="6" stroke-linejoin="round">${shape}${fl}</g>`;
+    }
+    return `<g transform="${tr}"><g fill="${outer}" stroke="${outer}" stroke-width="2.5" stroke-linejoin="round">${shape}</g>` +
+      `<g fill="${innerCol}">${inner}</g>${flap}</g>`;
+  }
+
+  function marks(c, id) {
+    let s = '';
+    if (c.cap) s += `<path d="M4 18H60V31.5Q44 29.5 35 35L32 32L29 35Q20 29.5 4 31.5Z" fill="${c.cap}" clip-path="url(#${id})"/>`;
+    if (c.patch) s += `<g clip-path="url(#${id})"><ellipse cx="15" cy="33" rx="6.5" ry="4.6" transform="rotate(-20 15 33)" fill="${c.patch}"/><ellipse cx="49" cy="37" rx="3.6" ry="2.8" fill="${c.patch}"/><ellipse cx="44.5" cy="30.5" rx="2.4" ry="1.8" fill="${c.patch}"/></g>`;
+    if (c.tan) s += `<g clip-path="url(#${id})"><ellipse cx="12.5" cy="47" rx="6.5" ry="4.8" fill="${c.tan}"/><ellipse cx="51.5" cy="47" rx="6.5" ry="4.8" fill="${c.tan}"/></g>`;
+    return s;
+  }
+  const brows = c => c.tan ? `<ellipse cx="21.8" cy="32.2" rx="2.4" ry="1.9" fill="${c.tan}"/><ellipse cx="42.2" cy="32.2" rx="2.4" ry="1.9" fill="${c.tan}"/>` : '';
+  const blush = c => c.tan ? '' : `<g fill="${mix(c.head, '#E8607A', 0.5)}"><ellipse cx="13.6" cy="49.2" rx="3.8" ry="2.4"/><ellipse cx="50.4" cy="49.2" rx="3.8" ry="2.4"/></g>`;
+  const NOSE = 'M29.7 46.2Q32 45.1 34.3 46.2Q34.5 48 32 49Q29.5 48 29.7 46.2Z';
+  const TONGUE = 'M30.9 51.4Q32 51.1 33.1 51.4Q33.4 54.4 32 54.6Q30.6 54.4 30.9 51.4Z';
+  const mouth = c => opt.mouth ? st('M32 48.8V50.4M29.3 50.2Q30.65 52 32 50.4Q33.35 52 34.7 50.2', 1.2, c.nose) : '';
+
+  function head(sk, pk, ck, o = {}) {
+    const S = SHAPES[sk], c = PALETTES[pk].coats[ck], s = o.state || 'idle', id = K.nid('h');
+    const ep = EARS[s] || { up: 0, rot: 0 };
+    const up = ep.up + (o.earUp || 0), rot = ep.rot + (o.flap || 0);
+    const [lx, ly] = o.look || [0, 0];
+    const bob = (BOB[s] || 0) + (o.bob || 0);
+    const eyeState = s === 'wave' ? 'happy' : (o.blink && ['idle', 'alert', 'sad'].includes(s) ? 'blink' : s);
+    const tongue = o.tongue != null ? o.tongue : s === 'happy';
+    let g = '';
+    if (c.rim) g += ear(S, c, 'L', up, rot, true) + ear(S, c, 'R', up, rot, true) + `<path d="${S.head}" fill="none" stroke="${c.rim}" stroke-width="3.2"/>`;
+    g += `<g transform="translate(${lx * 0.15} 0)">${ear(S, c, 'L', up, rot)}${ear(S, c, 'R', up, rot)}</g>`;
+    g += `<g transform="translate(${lx * 0.25} 0)"><defs><clipPath id="${id}"><path d="${S.head}"/></clipPath></defs><path d="${S.head}" fill="${c.head}"/></g>`;
+    g += `<g transform="translate(${lx * 0.7} ${ly * 0.5})">${marks(c, id)}${blush(c)}<g fill="${c.white}" clip-path="url(#${id})">${S.white(c)}</g>${brows(c)}</g>`;
+    g += `<g transform="translate(${lx} ${ly})">${K.eyes(eyeState, c.eye)}</g>`;
+    g += `<g transform="translate(${lx * 0.7} ${ly * 0.5})">${tongue ? `<path d="${TONGUE}" fill="${K.PINK}"/>` : ''}${mouth(c)}<path d="${NOSE}" fill="${c.nose}"/></g>`;
+    if (o.acc) g += K.accessory(o.acc, S.anchors);
+    let x = '';
+    if (s === 'sleep') x += K.zz();
+    if (s === 'wave') x += K.heart(4, 1);
+    const tilt = s === 'wave' ? -7 : 0;
+    return `<g transform="translate(0 ${bob})"><g transform="rotate(${tilt} 32 52)">${g}</g>${x}</g>`;
+  }
+
+  // Jadi muka and peek marks: the shape's white marks lifted so the blaze reaches the notch top.
+  function faceMarks(sk, pk, ck) {
+    const S = SHAPES[sk], c = PALETTES[pk].coats[ck];
+    let s = '';
+    if (c.cap) s += `<path d="M-40 10H110V29Q44 27 35 33L32 30L29 33Q20 27 -46 29Z" fill="${c.cap}"/>`;
+    if (c.patch) s += `<ellipse cx="13" cy="33" rx="7" ry="5" transform="rotate(-20 13 33)" fill="${c.patch}"/><ellipse cx="51" cy="36" rx="4" ry="3" fill="${c.patch}"/><ellipse cx="-8" cy="45" rx="5" ry="3.6" fill="${c.patch}"/>`;
+    if (c.tan) s += `<ellipse cx="11" cy="47" rx="7" ry="5" fill="${c.tan}"/><ellipse cx="53" cy="47" rx="7" ry="5" fill="${c.tan}"/>`;
+    return s + blush(c) + `<g fill="${c.white}"><rect x="30.4" y="14" width="3.2" height="16"/>${S.white(c)}</g>` + brows(c);
+  }
+  const faceOver = (pk, ck, o = {}) => { const c = PALETTES[pk].coats[ck]; return (o.tongue ? `<path d="${TONGUE}" fill="${K.PINK}"/>` : '') + mouth(c) + `<path d="${NOSE}" fill="${c.nose}"/>`; };
+
+  window.CORGI3 = { SHAPES, PALETTES, head, faceMarks, faceOver, opt };
+})();
+</script>
+
+<script>
+// ---------- reference mascots (cat, falk, octopus), copied from maskot-anjing.html ----------
+(function () {
+  const K = window.KIT, { dot, st, mix } = K;
+  const CAT_HEAD = 'M7 50L7 41Q7 24 32 24Q57 24 57 41L57 50Q57 54 53 54L11 54Q7 54 7 50Z';
+  const FALK = 'M9 43Q9 22 32 22Q55 22 55 43Q55 57 32 57Q9 57 9 43Z';
+  const CREST = ['M28 27Q26.80 19.04 27 11Q21.21 19.39 28 27Z', 'M30.5 26Q30.98 14.15 35 3Q24.70 12.93 30.5 26Z', 'M33 26Q35.86 15.26 42 6Q30.02 12.64 33 26Z', 'M35.5 27Q40.05 19.93 46 14Q36.00 16.67 35.5 27Z'];
+  const MANTLE = 'M32 9C50 9 55 25 50 37Q47 45 40 46L24 46Q17 45 14 37C9 25 14 9 32 9Z';
+  window.REF = [
+    { label: 'Kucing', surf: 'Espresso', head: () => `<g fill="#E2683C" stroke="#E2683C" stroke-width="5" stroke-linejoin="round"><polygon points="9,37 12,10 27,26"/><polygon points="55,37 52,10 37,26"/></g><path d="${CAT_HEAD}" fill="#E2683C"/>` + K.eyes('idle', K.INK) },
+    { label: 'Falk', surf: 'Espresso', head: () => {
+      const id = K.nid('f');
+      return `<g transform="rotate(10 32 27)" fill="#F6D04A"><ellipse cx="32" cy="26" rx="5.5" ry="4"/>${CREST.map(d => `<path d="${d}"/>`).join('')}</g>` +
+        `<defs><clipPath id="${id}"><path d="${FALK}"/></clipPath></defs><path d="${FALK}" fill="#F1E4A2"/><ellipse cx="32" cy="33" rx="22" ry="17" fill="#F6D04A" clip-path="url(#${id})"/>` +
+        dot(15.5, 44.5, 4.4, '#EC6B3A') + dot(48.5, 44.5, 4.4, '#EC6B3A') + K.eyes('idle', K.INK) + '<path d="M29.4 44.2Q32 42.4 34.6 44.2Q34.4 48.4 32 49.8Q29.6 48.4 29.4 44.2Z" fill="#D9978F"/>';
+    } },
+    { label: 'Gurita', surf: 'Espresso', head: () => {
+      const col = '#E87C8E', shade = mix(col, '#000000', 0.18);
+      const L = [[19, 42, 8, 51, 3, 54, -1], [24, 45, 15, 57, 9.5, 57.5, -1], [29, 46, 27, 58, 21, 58.5, 1]];
+      let arms = '';
+      [-1, 1].forEach(side => L.forEach(([sx, sy, cx, cy, ex, ey, o]) => {
+        const X = v => side < 0 ? v : 64 - v, d = side < 0 ? o : -o, e = X(ex), mx = e + d * 3.2, my = ey - 3.2;
+        arms += st(`M${X(sx)} ${sy}Q${X(cx)} ${cy} ${e} ${ey}Q${e + d * 3.4} ${ey + 0.2} ${mx} ${my}Q${mx - 0.2} ${my - 2.4} ${mx - d * 2.4} ${my - 2.2}`, 5, col);
+      }));
+      return arms + `<path d="${MANTLE}" fill="${col}"/>` + dot(22, 20, 2.2, shade) + dot(40, 15, 1.6, shade) + dot(45, 24, 1.3, shade) + `<g transform="translate(0 -3)">${K.eyes('idle', K.INK)}</g>`;
+    } },
+  ];
+})();
+</script>
+
+<script>
+(function () {
+  const K = window.KIT, C = window.CORGI3, R = window.REF, out = document.getElementById('out');
+  const state = { shape: 'mochi', pal: 'lembut', clock: 0 };
+  const views = [];
+  const view = (draw, live = false) => { const id = 'v' + views.length; views.push({ id, draw, live }); return `<span id="${id}"></span>`; };
+  const cell = (inner, cap, sub = '') => `<div class="cell">${inner}<div class="cap">${cap}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+  const svg = (vb, inner, label, cls = '') => `<svg class="${cls}" viewBox="${vb}" role="img" aria-label="${label}">${inner}</svg>`;
+  const coats = (pk = state.pal) => C.PALETTES[pk].coats;
+  const surf = (ck, pk = state.pal) => K.SURF[coats(pk)[ck].surf];
+  const acc = () => document.getElementById('band').getAttribute('aria-pressed') === 'true' ? 'bandana' : null;
+  const look = { x: 0, y: 0, tx: 0, ty: 0 };
+  window.addEventListener('pointermove', e => { look.tx = K.clamp(e.clientX / innerWidth * 2 - 1, -1, 1); look.ty = K.clamp(e.clientY / innerHeight * 2 - 1, -1, 1); });
+  const blinkAt = (t, period = 4000, off = 0) => ((t + off) % period) > period - 150;
+  const twitch = (t, period = 4000, off = 0) => { const p = ((t + off) % period) - (period - 380); return p > 0 ? Math.sin(p / 380 * Math.PI) * 14 : 0; };
+
+  const tile = (sk, pk, ck, o = {}, cls = 'tile') => `<span class="${cls}" style="background:${surf(ck, pk)}">${svg('-6 -10 76 78', C.head(sk, pk, ck, o), 'Corgi')}</span>`;
+  const NP = K.notchPath(12, 202, 34);
+  const notch = (ck, o = {}, cls = 'n15') => svg('0 0 214 34', `<path d="${NP}" fill="${surf(ck)}"/><g transform="translate(68 4) scale(0.40625)">${C.head(state.shape, state.pal, ck, o)}</g>${K.clockText(124, K.CR)}`, 'Corgi di notch', cls);
+  const refNotch = (m, cls) => svg('0 0 214 34', `<path d="${NP}" fill="${K.SURF[m.surf]}"/><g transform="translate(68 4) scale(0.40625)">${m.head()}</g>${K.clockText(124, K.CR)}`, m.label + ' di notch', cls);
+  function faceNotch(ck, o = {}) {
+    const c = coats()[ck], id = K.nid('f'), s = o.state || 'idle';
+    const ink = K.contrast(K.INK, c.head) >= 4.5 ? K.INK : K.CR;
+    const T = 'translate(81 17) scale(1.28) translate(-32 -40)';
+    const edge = c.rim ? `<path d="${NP}" fill="none" stroke="${c.rim}" stroke-width="3" clip-path="url(#${id})"/>` : '';
+    const z = s === 'sleep' ? `<g transform="${T}">${K.st('M50 32h4l-4 4.4h4M55.5 27h3l-3 3.2h3', 1.3, ink, 0.85)}</g>` : '';
+    return svg('0 0 214 34', `<defs><clipPath id="${id}"><path d="${NP}"/></clipPath></defs><path d="${NP}" fill="${c.head}"/>` +
+      `<g clip-path="url(#${id})"><g transform="${T}">${C.faceMarks(state.shape, state.pal, ck)}${K.eyes(o.blink && s === 'idle' ? 'blink' : s, c.eye)}${C.faceOver(state.pal, ck, { tongue: s === 'happy' })}</g></g>` +
+      edge + z + K.clockText(142.6, ink), 'Corgi jadi muka', 'n15');
+  }
+  function peek(ck, o = {}) {
+    const c = coats()[ck], id = K.nid('p'), T = 'translate(17 7) scale(0.8) translate(-32 -40)';
+    const edge = c.rim ? `<rect x="0" y="0" width="34" height="14" rx="7" fill="none" stroke="${c.rim}" stroke-width="2.4" clip-path="url(#${id})"/>` : '';
+    return svg('-3 -3 40 20', `<defs><clipPath id="${id}"><rect x="0" y="0" width="34" height="14" rx="7"/></clipPath></defs><rect x="0" y="0" width="34" height="14" rx="7" fill="${c.head}"/>` +
+      `<g clip-path="url(#${id})"><g transform="${T}">${C.faceMarks(state.shape, state.pal, ck)}${K.eyes(o.blink ? 'blink' : 'idle', c.eye)}${C.faceOver(state.pal, ck)}</g></g>` + edge, c.label + ' mengecil', 'peek3');
+  }
+
+  // Controls.
+  const seg = (el, items, key) => {
+    el.innerHTML = Object.entries(items).map(([k, v]) => `<button type="button" data-k="${k}" aria-pressed="${state[key] === k}">${v.label}</button>`).join('');
+    el.addEventListener('click', e => { const b = e.target.closest('button[data-k]'); if (!b) return; state[key] = b.dataset.k; sync(); });
+  };
+  seg(document.getElementById('shape-pick'), C.SHAPES, 'shape');
+  seg(document.getElementById('pal-pick'), C.PALETTES, 'pal');
+  const toggle = (id, fn) => { const b = document.getElementById(id); b.addEventListener('click', () => { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); fn && fn(b.getAttribute('aria-pressed') === 'true'); draw(true); }); };
+  toggle('mouth', v => { C.opt.mouth = v; });
+  toggle('band');
+  function sync() {
+    document.querySelectorAll('#shape-pick button').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === state.shape));
+    document.querySelectorAll('#pal-pick button').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === state.pal));
+    document.querySelectorAll('.pickbtn').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === state.shape && b.dataset.p === state.pal));
+    document.getElementById('sel-name').textContent = `${C.SHAPES[state.shape].label} dengan palet ${C.PALETTES[state.pal].label}`;
+    document.getElementById('sel-blurb').textContent = `${C.SHAPES[state.shape].blurb} ${C.PALETTES[state.pal].blurb}`;
+    draw(true);
+  }
+
+  let html = '';
+  // ---------- matrix ----------
+  html += `<h2>Sembilan kombinasi</h2>
+  <p class="muted">Baris: bentuk. Kolom: palet. Tiap kotak memakai warna pertama paletnya. Klik satu kotak untuk melihatnya lebih lengkap di bawah.</p>
+  <div class="matrix"><div class="corner"></div>${Object.values(C.PALETTES).map(p => `<div class="h">${p.label}</div>`).join('')}
+  ${Object.entries(C.SHAPES).map(([sk, S]) => `<div class="rh">${S.label}<span>${S.blurb}</span></div>` + Object.entries(C.PALETTES).map(([pk, P]) =>
+    `<button type="button" class="pickbtn" data-s="${sk}" data-p="${pk}" aria-pressed="false" aria-label="${S.label}, palet ${P.label}">${view(t => tile(sk, pk, 'a', { acc: acc(), blink: blinkAt(t, 4000, 300 * sk.length + 500 * pk.length), flap: twitch(t, 4000, 300 * sk.length + 500 * pk.length) }), true)}</button>`).join('')).join('')}
+  </div>`;
+
+  // ---------- selected ----------
+  html += `<h2 id="sel-name"></h2><p class="muted" id="sel-blurb"></p>
+  <div class="hero">${view(t => tile(state.shape, state.pal, 'a', { acc: acc(), look: [look.x * 4, look.y * 2], blink: blinkAt(t), flap: twitch(t) }, 'tile big'), true)}
+    <div>
+      <h3>Di notch, dibanding maskot yang sudah ada (diperbesar 1,5x)</h3>
+      <div class="row">${cell(`<div class="shelf">${view(t => notch('a', { acc: acc(), look: [look.x * 4, look.y * 2], blink: blinkAt(t, 4000, 900) }), true)}</div>`, 'Corgi')}
+        ${R.map(m => cell(`<div class="shelf">${refNotch(m, 'n15')}</div>`, m.label, 'sudah ada')).join('')}</div>
+    </div>
+  </div>
+  <h3>Ukuran asli di layar</h3>
+  <div class="row">${cell(`<div class="shelf">${view(() => notch('a', { acc: acc() }, 'n1'))}</div>`, 'Corgi')}${R.map(m => cell(`<div class="shelf">${refNotch(m, 'n1')}</div>`, m.label)).join('')}</div>
+  <h3>Empat warna bulu</h3>
+  <div class="row">${['a', 'b', 'c', 'd'].map(ck => cell(view(t => tile(state.shape, state.pal, ck, { acc: acc(), blink: blinkAt(t, 4000, 700 * ck.charCodeAt(0)) }), true), `<span data-coat="${ck}"></span>`)).join('')}</div>
+  <div class="grid2" style="margin-top:12px">${['a', 'b', 'c', 'd'].map(ck => cell(`<div class="shelf">${view(() => notch(ck, { acc: acc() }))}</div>`, '')).join('')}</div>
+  <h3>Ekspresi</h3>
+  <div class="row">${[['idle', 'Diam'], ['happy', 'Senang'], ['alert', 'Kaget'], ['sleep', 'Tidur'], ['sad', 'Lesu'], ['wave', 'Menyapa']].map(([s, l]) => cell(view(t => tile(state.shape, state.pal, 'a', { state: s, acc: acc(), blink: blinkAt(t, 3600, 400) }), true), l)).join('')}</div>
+  <h3>Jadi muka</h3>
+  <div class="grid2">${['a', 'b', 'c', 'd'].map(ck => cell(`<div class="shelf">${view(() => faceNotch(ck))}</div>`, '')).join('')}</div>
+  <h3>Mengecil jadi mata (diperbesar 3x)</h3>
+  <div class="row">${['a', 'b', 'c', 'd'].map(ck => cell(`<div class="shelf">${view(t => peek(ck, { blink: blinkAt(t, 4000, 900 * ck.charCodeAt(0)) }), true)}</div>`, '')).join('')}</div>
+  <h2>Setelah kamu pilih</h2>
+  <p class="muted">Kombinasi yang kamu pilih dipasang ke lembar lengkap (maskot-corgi.html): semua ekspresi bergerak, kibas telinga, joget, mengetik, mengecil, Jadi muka, aksesori dan tiga cerita. Kamu juga boleh campur, misalnya telinga dari B dengan warna dari palet 2.</p>`;
+  out.innerHTML = html;
+  document.querySelectorAll('.pickbtn').forEach(b => b.addEventListener('click', () => { state.shape = b.dataset.s; state.pal = b.dataset.p; sync(); }));
+
+  function draw(force) {
+    look.x += (look.tx - look.x) * 0.18; look.y += (look.ty - look.y) * 0.18;
+    views.forEach(v => { if (force || v.live) { const el = document.getElementById(v.id); if (el) el.innerHTML = v.draw(state.clock); } });
+    document.querySelectorAll('[data-coat]').forEach(el => { el.textContent = coats()[el.dataset.coat].label; });
+    const caps = document.querySelectorAll('.grid2 .cap');
+    caps.forEach((el, i) => { const ck = ['a', 'b', 'c', 'd'][i % 4]; el.textContent = coats()[ck].label + (i < 4 ? ', Polos' : ', Jadi muka'); });
+    document.querySelectorAll('.row .shelf svg.peek3').forEach((s, i) => { const cap = s.closest('.cell').querySelector('.cap'); if (cap) cap.textContent = coats()[['a', 'b', 'c', 'd'][i]].label; });
+  }
+  sync();
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let last = performance.now(), accT = 0;
+  function frame(now) {
+    const dt = Math.min(now - last, 100); last = now; accT += dt;
+    if (accT >= 33) { if (!reduce) state.clock += accT; draw(false); accT = 0; }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
