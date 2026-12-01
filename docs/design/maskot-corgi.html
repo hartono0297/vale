@@ -301,14 +301,15 @@
     // Far legs (shaded), behind the torso.
     g += leg(-15, yR, rearA(frA), rearB(frB), far, farSock) + leg(33, yF, frontA(ffA), ffB * (1 - r.fP), far, farSock);
     // Torso: a soft bean with a round rump and a fluffy tail stub, tilted by the poses, breathing.
-    const TORSO = 'M38 41C22 37 -6 37 -20 40C-30 42 -34 50 -32 58C-30 65 -22 67 -14 67C0 68 18 68 30 67C42 66 50 59 47 50C45 44 42 42 38 41Z';
+    // The chest stays tucked under the chin (x <= 45), so nothing sticks out past the head.
+    const TORSO = 'M38 41C22 37 -6 37 -20 40C-30 42 -34 50 -32 58C-30 65 -22 67 -14 67C0 68 18 68 30 67C39 66 45 61 45 53C45 47 42 43 38 41Z';
     g += `<g transform="translate(0 ${r.bob + (r.frontDrop + r.rearDrop) / 2 - 3}) rotate(${tilt} 8 56) translate(8 62) scale(1 ${1 + breath}) translate(-8 -62)">`;
     g += `<defs><clipPath id="${id}"><path d="${TORSO}"/><circle cx="-24" cy="52" r="14"/></clipPath></defs>`;
     g += `<g transform="rotate(${wig * 7} -14 60)"><ellipse cx="-39" cy="43.5" rx="5.6" ry="4.6" fill="${c.head}" transform="rotate(${wag} -35 46)"/><circle cx="-24" cy="52" r="14" fill="${c.head}"/></g>`;
     g += `<path d="${TORSO}" fill="${c.head}"/>`;
     if (c.patch) g += `<g clip-path="url(#${id})"><ellipse cx="-10" cy="44" rx="9" ry="5" fill="${c.patch}"/><ellipse cx="-28" cy="53" rx="5" ry="4" fill="${c.patch}"/><ellipse cx="13" cy="43" rx="5" ry="3" fill="${c.patch}"/></g>`;
-    g += `<g clip-path="url(#${id})" fill="${c.white}"><ellipse cx="-29" cy="61" rx="8.5" ry="6.5"/><ellipse cx="8" cy="67" rx="24" ry="4"/></g>`;
-    g += `<ellipse cx="40" cy="57.5" rx="12.5" ry="10" fill="${c.white}"/>`;
+    // White trousers, belly and chest, all cut to the body's own outline.
+    g += `<g clip-path="url(#${id})" fill="${c.white}"><ellipse cx="-29" cy="61" rx="8.5" ry="6.5"/><ellipse cx="8" cy="67" rx="24" ry="4"/><ellipse cx="38" cy="58" rx="10" ry="9"/></g>`;
     g += `</g>`;
     // Near legs, over the torso.
     g += leg(-23, yR, rearA(nrA), rearB(nrB), c.head, c.white) + leg(25, yF, frontA(nfA), nfB * (1 - r.fP), c.head, c.white);
