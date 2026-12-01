@@ -34,6 +34,7 @@
   .tile.big svg { width: 168px; height: 168px; }
   .shelf { background: #D9CFC2; border-radius: 10px; padding: 8px 10px 10px; max-width: 100%; }
   .shelf svg { display: block; max-width: 100%; height: auto; }
+  svg.gait { width: 300px; max-width: 100%; height: auto; display: block; }
   svg.n15 { width: 321px; } svg.n1 { width: 214px; } svg.wide { width: 450px; } svg.peek3 { width: 120px; }
   .hero { display: grid; grid-template-columns: auto 1fr; gap: 24px; align-items: start; margin-top: 8px; }
   .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
@@ -243,30 +244,74 @@
     `<polygon points="-23,54 -17.5,54 -20.5,27.5 -25.6,28.2" fill="#4A423C"/><polygon points="-20.5,27.5 -18.4,27.3 -15.3,53.6 -17.5,54" fill="#9CC8E8" opacity="0.55"/>` + K.dot(-21.6, 40.5, 1.5, K.CR, 0.85);
   const typingPaws = (c, lift) => `<ellipse cx="1" cy="${52.6 - lift[0]}" rx="3.8" ry="2.4" fill="${c.white}"/><ellipse cx="9.5" cy="${52.6 - lift[1]}" rx="3.8" ry="2.4" fill="${c.white}"/>`;
 
-  // Side-view body for the stories, in the same grid, facing right (rear at negative x).
-  // pose: run (leg phase, radians), sploot (0..1), bow (0..1), wiggle (-1..1).
-  function body(k, pose = {}) {
-    const c = COATS[k], id = K.nid('b');
-    const sp = pose.sploot || 0, bow = pose.bow || 0, wig = pose.wiggle || 0;
-    const ph = pose.run, amp = ph == null ? 0 : (pose.amp != null ? pose.amp : 34);
-    const sw = off => ph == null ? 0 : amp * Math.sin(ph + off);
-    const far = mix(c.head, '#000000', 0.22), near = c.head;
-    // Chubby loaf: a deep torso, a round rump, stubby legs 12 units long.
-    const leg = (x, col, base, a) => `<g transform="rotate(${a} ${x + 4} 64)"><rect x="${x}" y="62" width="8" height="${12 - sp * 2}" rx="4" fill="${col}"/><rect x="${x}" y="${68.5 - sp * 2}" width="8" height="5.5" rx="2.75" fill="${base}"/></g>`;
-    const backA = K.lerp(0, 84, sp), frontA = K.lerp(0, -78, sp) - 36 * bow;
-    let g = `<g transform="translate(0 ${6 * sp})">`;
-    g += leg(-16, far, mix(c.white, '#000000', 0.12), backA + sw(Math.PI)) + leg(27, far, mix(c.white, '#000000', 0.12), frontA + sw(0));
-    g += `<g transform="rotate(${8 * bow} -25 62) translate(${wig * 2} 0)">`;
-    g += `<defs><clipPath id="${id}"><rect x="-28" y="40" width="70" height="28" rx="14"/><circle cx="-25" cy="${52 - 8 * bow}" r="15"/></clipPath></defs>`;
-    g += `<ellipse cx="-39.5" cy="${44 - 8 * bow}" rx="5" ry="4.2" fill="${c.head}" transform="rotate(${wig * 25} -36 ${45 - 8 * bow})"/>`;
-    g += `<circle cx="-25" cy="${52 - 8 * bow}" r="15" fill="${c.head}"/><rect x="-28" y="40" width="70" height="28" rx="14" fill="${c.head}"/>`;
-    if (c.patch) g += `<g clip-path="url(#${id})"><ellipse cx="-12" cy="45" rx="9" ry="5" fill="${c.patch}"/><ellipse cx="-29" cy="${54 - 8 * bow}" rx="5" ry="4" fill="${c.patch}"/><ellipse cx="11" cy="44" rx="5" ry="3" fill="${c.patch}"/></g>`;
-    g += `<ellipse cx="-30" cy="${62 - 6 * bow}" rx="9.5" ry="6.5" fill="${c.white}" clip-path="url(#${id})"/>`;
-    g += `<rect x="-22" y="62" width="58" height="7" rx="3.5" fill="${c.white}" clip-path="url(#${id})"/>`;
+  // Side-view body for the stories, in the same grid as the head, facing right (rear at negative x).
+  // Feet rest on y 74 (the island floor). Legs are two segments that bend while they swing forward.
+  // pose: phase (gait phase in radians, null when standing), speed (0 walk .. 1 run), sploot, bow, sit,
+  //       wiggle (-1..1, rump), wag (tail on), t (ms, for breathing and the tail).
+  const clamp = K.clamp;
+  function rig(p = {}) {
+    const t = p.t || 0, moving = p.phase != null, ph = p.phase || 0, spd = p.speed != null ? p.speed : 0.6;
+    const sp = p.sploot || 0, bow = p.bow || 0, sit = p.sit || 0;
+    const fP = clamp(sp / 0.6), rP = clamp((sp - 0.35) / 0.65);
+    // Two bounces per stride while moving; slow breathing while still.
+    const bob = moving ? -(0.6 + 1.1 * spd) * Math.abs(Math.sin(ph)) : 0.35 * Math.sin(t / 700);
+    const frontDrop = 7 * fP + 7 * bow, rearDrop = 6 * rP + 6 * sit - 3 * bow;
+    return { t, moving, ph, spd, sp, bow, sit, fP, rP, bob, frontDrop, rearDrop };
+  }
+  // Where the head goes with the body: down with the chest, a small counter-bob and an ear bounce.
+  function headFollow(p = {}) {
+    const r = rig(p);
+    const dy = r.frontDrop * 0.85 + (r.moving ? 0.55 * r.bob + 0.6 * Math.sin(2 * r.ph - 0.8) : r.bob * 0.5);
+    const flap = r.moving ? (4 + 6 * r.spd) * Math.sin(2 * r.ph + 0.4) : 0;
+    return { dy, flap };
+  }
+  function body(k, p = {}) {
+    const c = COATS[k], id = K.nid('b'), r = rig(p);
+    const far = mix(c.head, '#000000', 0.2), farSock = mix(c.white, '#000000', 0.12);
+    const A = 16 + 18 * r.spd, B = 30 + 30 * r.spd;
+    // One leg from its hip (x0, y0): thigh angle a (degrees from straight down, positive toward the rear),
+    // knee bend b (the shin folds back). 6 + 6 units long, round ends, white sock on the last part.
+    const leg = (x0, y0, a, b, col, sock) => {
+      const ra = a * Math.PI / 180, rb = (a + b) * Math.PI / 180;
+      const kx = x0 - 7.5 * Math.sin(ra), ky = y0 + 7.5 * Math.cos(ra);
+      const fx = kx - 7.5 * Math.sin(rb), fy = ky + 7.5 * Math.cos(rb);
+      const sx = kx + (fx - kx) * 0.5, sy = ky + (fy - ky) * 0.5;
+      return `<path d="M${x0} ${y0}L${kx} ${ky}L${sx} ${sy}" fill="none" stroke="${col}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `<path d="M${sx} ${sy}L${fx} ${fy}" stroke="${sock}" stroke-width="8" stroke-linecap="round"/>`;
+    };
+    // Gait: a trot, diagonal pairs (near front with far rear). A leg swinging forward bends its knee.
+    const gait = (off) => {
+      if (!r.moving) return [0, 0];
+      const q = r.ph + off;
+      return [A * Math.sin(q), B * Math.max(0, -Math.cos(q))];
+    };
+    const [nfA, nfB] = gait(0), [ffA, ffB] = gait(Math.PI), [nrA, nrB] = gait(Math.PI), [frA, frB] = gait(0);
+    // Poses on top of the gait.
+    const frontA = a => a - 80 * r.fP - 42 * r.bow;
+    const rearA = a => a + 88 * r.rP - 58 * r.sit;
+    const rearB = b => b * (1 - r.rP) + 118 * r.sit;
+    // Hips sit 55 units down: with 7.5 + 7.5 legs and round ends the feet rest on y 74, and about
+    // 10 units of leg show under the belly.
+    const yF = 55 + r.bob + r.frontDrop, yR = 55 + r.bob + r.rearDrop;
+    const tilt = Math.atan2(r.frontDrop - r.rearDrop, 62) * 180 / Math.PI;
+    const breath = r.moving ? 0 : 0.012 * Math.sin(r.t / 650);
+    const wig = p.wiggle || 0;
+    const wag = (p.wag || r.moving) ? 22 * Math.sin(r.t / 85) : 6 * Math.sin(r.t / 400);
+    let g = '';
+    // Far legs (shaded), behind the torso.
+    g += leg(-15, yR, rearA(frA), rearB(frB), far, farSock) + leg(33, yF, frontA(ffA), ffB * (1 - r.fP), far, farSock);
+    // Torso: a soft bean with a round rump and a fluffy tail stub, tilted by the poses, breathing.
+    const TORSO = 'M38 41C22 37 -6 37 -20 40C-30 42 -34 50 -32 58C-30 65 -22 67 -14 67C0 68 18 68 30 67C42 66 50 59 47 50C45 44 42 42 38 41Z';
+    g += `<g transform="translate(0 ${r.bob + (r.frontDrop + r.rearDrop) / 2 - 3}) rotate(${tilt} 8 56) translate(8 62) scale(1 ${1 + breath}) translate(-8 -62)">`;
+    g += `<defs><clipPath id="${id}"><path d="${TORSO}"/><circle cx="-24" cy="52" r="14"/></clipPath></defs>`;
+    g += `<g transform="rotate(${wig * 7} -14 60)"><ellipse cx="-39" cy="43.5" rx="5.6" ry="4.6" fill="${c.head}" transform="rotate(${wag} -35 46)"/><circle cx="-24" cy="52" r="14" fill="${c.head}"/></g>`;
+    g += `<path d="${TORSO}" fill="${c.head}"/>`;
+    if (c.patch) g += `<g clip-path="url(#${id})"><ellipse cx="-10" cy="44" rx="9" ry="5" fill="${c.patch}"/><ellipse cx="-28" cy="53" rx="5" ry="4" fill="${c.patch}"/><ellipse cx="13" cy="43" rx="5" ry="3" fill="${c.patch}"/></g>`;
+    g += `<g clip-path="url(#${id})" fill="${c.white}"><ellipse cx="-29" cy="61" rx="8.5" ry="6.5"/><ellipse cx="8" cy="67" rx="24" ry="4"/></g>`;
+    g += `<ellipse cx="40" cy="57.5" rx="12.5" ry="10" fill="${c.white}"/>`;
     g += `</g>`;
-    g += leg(-24, near, c.white, backA + sw(0)) + leg(19, near, c.white, frontA + sw(Math.PI));
-    g += `<ellipse cx="40" cy="${59 + 2 * bow}" rx="13" ry="10.5" fill="${c.white}"/>`;
-    g += `</g>`;
+    // Near legs, over the torso.
+    g += leg(-23, yR, rearA(nrA), rearB(nrB), c.head, c.white) + leg(25, yF, frontA(nfA), nfB * (1 - r.fP), c.head, c.white);
     return g;
   }
 
@@ -278,7 +323,7 @@
   }
   const faceOver = (k, o = {}) => { const c = COATS[k]; return (o.tongue ? `<path d="${TONGUE}" fill="${K.PINK}"/>` : '') + mouth(c) + `<path d="${NOSE}" fill="${c.nose}"/>`; };
 
-  window.CORGI = { COATS, ANCHORS, head, body, paw, laptop, typingPaws, faceMarks, faceOver, HEAD, opt };
+  window.CORGI = { COATS, ANCHORS, head, body, headFollow, paw, laptop, typingPaws, faceMarks, faceOver, HEAD, opt };
 })();
 </script>
 
@@ -520,6 +565,33 @@
   <div class="row">${ACC.map(([a, l]) => cell(view(t => tile(state.coat, { acc: a, blink: blinkAt(t, 4200, 300 * a.length) }), true), l)).join('')}
     ${cell(`<div class="shelf">${view(() => faceNotch(state.coat, { acc: 'headphone' }))}</div>`, 'Jadi muka + Headphone')}</div>`;
 
+  // ---------- 7b. body motion ----------
+  // One figure in grid units on a strip of island floor (feet on y 74), drawn like the story stage.
+  function figure(k, g, t) {
+    const fc = g.face != null ? g.face : 1, sg = fc < 0 ? -1 : 1, grow = g.grow != null ? g.grow : 1;
+    const pose = Object.assign({ t }, g.pose || {}), hf = C.headFollow(pose);
+    const o = Object.assign({}, g.o || {});
+    o.flap = (o.flap || 0) + hf.flap;
+    o.look = [2.5 * sg, 0];
+    const gs = grow >= 1 ? 1 : 0.35 + 0.65 * (1 + 2.2 * Math.pow(grow - 1, 3) + 1.2 * Math.pow(grow - 1, 2));
+    return `<g transform="translate(32 0) scale(${fc} 1) translate(-32 0)"><g opacity="${clamp(grow * 2)}" transform="translate(34 60) scale(${gs}) translate(-34 -60)">${C.body(k, pose)}</g></g>` +
+      `<g transform="translate(${4 * fc} ${hf.dy})">${C.head(k, o)}</g>`;
+  }
+  const floor = (k, inner, label) => svg('-58 -4 182 82', `<rect x="-58" y="-4" width="182" height="78" rx="6" fill="${surfOf(k)}"/><rect x="-58" y="73.5" width="182" height="4.5" fill="${mix(surfOf(k), '#FFFFFF', 0.08)}"/>${inner}`, label, 'gait');
+  const cycle = (t, len) => (t % len) / len;
+  const MOVES = [
+    ['Jalan', 'Langkah diagonal, kaki menekuk waktu maju, badan naik-turun pelan.', (k, t) => figure(k, { pose: { phase: t / 520 * 2 * Math.PI, speed: 0.2 }, o: {} }, t)],
+    ['Lari', 'Kaki pendek berputar cepat, pantat memantul, telinga ikut terayun, ekor kibas.', (k, t) => figure(k, { pose: { phase: t / 240 * 2 * Math.PI, speed: 1, wag: true }, o: { state: 'happy', tongue: true } }, t)],
+    ['Berbalik', 'Badan berputar di bawah kepala, kepala tetap menghadap kamu.', (k, t) => { const p = cycle(t, 2400); const f = p < 0.4 ? 1 : p < 0.5 ? Math.cos(Math.PI * (p - 0.4) / 0.1) : p < 0.9 ? -1 : -Math.cos(Math.PI * (p - 0.9) / 0.1); return figure(k, { face: f, pose: {}, o: { blink: blinkAt(t, 2400, 600) } }, t); }],
+    ['Duduk', 'Pantat turun, kaki belakang terlipat, ekor menyapu lantai.', (k, t) => { const p = cycle(t, 3200); const s = Math.min(seg(p, 0.05, 0.25), 1 - seg(p, 0.75, 0.95)); return figure(k, { pose: { sit: s, wag: s > 0.8 } , o: { state: s > 0.8 ? 'happy' : 'idle' } }, t); }],
+    ['Sploot', 'Dada turun dulu, lalu pantat menyusul dengan kaki belakang lurus ke belakang.', (k, t) => { const p = cycle(t, 3600); const s = Math.min(seg(p, 0.08, 0.38), 1 - seg(p, 0.78, 0.95)); return figure(k, { pose: { sploot: s }, o: { state: s > 0.9 ? 'happy' : 'idle', tongue: s > 0.9 && Math.floor(t / 150) % 2 === 0 } }, t); }],
+    ['Play bow', 'Depan merunduk, pantat naik dan bergoyang, siap main.', (k, t) => { const p = cycle(t, 2600); const b = Math.min(seg(p, 0.05, 0.2), 1 - seg(p, 0.8, 0.95)); return figure(k, { pose: { bow: b, wiggle: b > 0.6 ? Math.sin(t / 60) : 0, wag: b > 0.6 }, o: { state: b > 0.6 ? 'happy' : 'idle' } }, t); }],
+    ['Muncul dari wajah', 'Badan tumbuh dari bawah dagu dengan sedikit pantulan, lalu kembali jadi wajah.', (k, t) => { const p = cycle(t, 2800); const gr = Math.min(seg(p, 0.15, 0.32), 1 - seg(p, 0.75, 0.9)); return figure(k, { grow: gr, pose: {}, o: {} }, t); }],
+  ];
+  html += `<h2>Gerak badan</h2>
+  <p class="muted">Badan untuk cerita, dilihat sendiri-sendiri. Kakinya dua ruas dan menekuk waktu melangkah, langkahnya diagonal seperti anjing asli (kaki depan kiri bareng kaki belakang kanan), badan memantul dua kali tiap langkah, kepala dan telinga ikut terayun sedikit telat. Diperbesar sekitar 5x.</p>
+  <div class="row">${MOVES.map(([l, d, f]) => cell(`<div class="shelf">${view(t => floor(state.coat, f(state.coat, t), 'Corgi ' + l.toLowerCase()), true)}</div>`, l, d)).join('')}</div>`;
+
   // ---------- 8. stories ----------
   html += `<h2>Cerita di sekitar pulau</h2>
   <p class="muted">Tiga cerita baru, seperti empat cerita kucing, tiga gurita dan tiga falk. Aturannya sama: pulau kasih ruang dulu (maskot ke kiri, jam ke kanan dalam 200 ms), bagian yang masuk ke pulau dipotong (bukan ditutup), lalu semua kumpul lagi di tengah. Dua cerita jalan juga dengan jam dimatikan. Panggung diperbesar 3x, latar abu-abu itu wallpaper.</p>
@@ -559,10 +631,19 @@
     let inside = '';
     if (f.head) inside += `<g opacity="${f.head.a != null ? f.head.a : 1}" transform="translate(${f.head.x} ${4 + (f.head.dy || 0)}) scale(${S})">${C.head(k, f.head.o || {})}</g>`;
     if (f.fig) {
-      const g = f.fig, flip = g.face < 0 ? `translate(64 0) scale(-1 1)` : '';
+      // The body turns under the head (face runs -1..1 through 0); the head itself stays front-facing.
+      const g = f.fig, fc = g.face, sg = fc < 0 ? -1 : 1, grow = g.grow != null ? g.grow : 1;
+      const pose = Object.assign({ t }, g.pose || {}), hf = C.headFollow(pose);
+      const hx = 32 + ((g.hx || 0) + 0) * fc - 32, hy = (g.hy || 0) + hf.dy;
+      const o = Object.assign({}, g.o || {});
+      o.flap = (o.flap || 0) + hf.flap;
+      if (o.look) o.look = [Math.abs(o.look[0]) * sg, o.look[1]];
+      // The body grows out from under the chin when the figure appears (ease-out with a little overshoot).
+      const gs = grow >= 1 ? 1 : 0.35 + 0.65 * (1 + 2.2 * Math.pow(grow - 1, 3) + 1.2 * Math.pow(grow - 1, 2));
+      const bodySvg = `<g transform="translate(32 0) scale(${fc} 1) translate(-32 0)"><g opacity="${clamp(grow * 2)}" transform="translate(34 60) scale(${gs}) translate(-34 -60)">${C.body(k, pose)}</g></g>`;
       // A carried digit sits in the mouth, lying sideways, with a dark edge so it shows on the white chest.
-      const carry = g.carry ? `<text x="0" y="0" text-anchor="middle" font-family="DM Sans, Segoe UI, sans-serif" font-weight="600" font-size="30" fill="${K.CR}" stroke="${K.INK}" stroke-width="3" paint-order="stroke" transform="translate(${36 + (g.hx || 0)} ${54 + (g.hy || 0)}) rotate(90)">${g.carry}</text>` : '';
-      inside += `<g opacity="${g.a != null ? g.a : 1}" transform="translate(${g.x} ${4 + (g.dy || 0)}) scale(${S})"><g transform="${flip}">${C.body(k, g.pose || {})}<g transform="translate(${g.hx || 0} ${g.hy || 0})">${C.head(k, g.o || {})}</g>${carry}</g></g>`;
+      const carry = g.carry ? `<text x="0" y="0" text-anchor="middle" font-family="DM Sans, Segoe UI, sans-serif" font-weight="600" font-size="30" fill="${K.CR}" stroke="${K.INK}" stroke-width="3" paint-order="stroke" transform="translate(${32 + 4 * fc + hx} ${54 + hy}) rotate(90)">${g.carry}</text>` : '';
+      inside += `<g opacity="${g.a != null ? g.a : 1}" transform="translate(${g.x} ${4 + (g.dy || 0)}) scale(${S})">${bodySvg}<g transform="translate(${hx} ${hy})">${C.head(k, o)}</g>${carry}</g>`;
     }
     let clock = '';
     if (story.clock !== false) {
@@ -585,15 +666,22 @@
   const roomAt = (t, end) => Math.min(seg(t, 0, 200), 1 - seg(t, end - 200, end));
   const idleHead = (t, end, x) => ({ x: x != null ? x : lerp(HOME_HEAD, ROOM_HEAD, roomAt(t, end)), o: { blink: blinkAt(t, 3000, 1000) } });
 
-  // Walk a figure along keyed stops: [time, x, facing]. Returns x, face, moving.
-  function path(t, keys) {
-    let x = keys[0][1], face = keys[0][2];
+  // Walk a figure along keyed stops: [time, x, facing]. Returns x, face (-1..1, turning smoothly
+  // over 240 ms where two stops at the same x change facing), moving, and a gait phase that only
+  // advances while moving (so the legs never snap).
+  function path(t, keys, stride) {
+    let x = keys[0][1], face = keys[0][2], moving = false, dist = 0;
     for (let i = 0; i < keys.length - 1; i++) {
-      const [ta, xa, fa] = keys[i], [tb, xb] = keys[i + 1];
-      if (t >= ta && t < tb) return { x: lerp(xa, xb, ease2((t - ta) / (tb - ta))), face: fa, moving: xa !== xb };
-      if (t >= tb) { x = xb; face = keys[i + 1][2]; }
+      const [ta, xa, fa] = keys[i], [tb, xb, fb] = keys[i + 1];
+      if (t >= ta && t < tb) {
+        const p = (t - ta) / (tb - ta);
+        x = lerp(xa, xb, ease2(p)); moving = xa !== xb; dist += Math.abs(x - xa);
+        face = xa === xb && fa !== fb ? fa * Math.cos(Math.PI * clamp((t - ta) / Math.min(240, tb - ta))) : fa;
+        return { x, face, moving, phase: dist / stride * 2 * Math.PI };
+      }
+      if (t >= tb) { x = xb; face = fb; dist += Math.abs(xb - xa); }
     }
-    return { x, face, moving: false };
+    return { x, face, moving, phase: dist / stride * 2 * Math.PI };
   }
   const HEAD_DX = 4 * S; // the figure's head sits 4 grid units right of its origin
 
@@ -606,7 +694,7 @@
         const end = this.dur, room = roomAt(t, end), RX = 82;
         const headOnly = { x: lerp(HOME_HEAD, RX + HEAD_DX, room), o: { blink: blinkAt(t, 3000, 1000) } };
         if (t < 500 || t > 8800) return { room, head: headOnly };
-        const { x, face, moving } = path(t, [[500, RX, 1], [1000, RX, 1], [2000, 146, 1], [2300, 146, -1], [3200, 88, -1], [3400, 88, 1], [4200, 146, 1], [4400, 146, -1], [5100, 112, -1], [7600, 112, -1], [8400, RX, -1]]);
+        const { x, face, moving, phase } = path(t, [[500, RX, 1], [1000, RX, 1], [2000, 146, 1], [2300, 146, -1], [3200, 88, -1], [3400, 88, 1], [4200, 146, 1], [4400, 146, -1], [5100, 112, -1], [7600, 112, -1], [8400, RX, -1]], 7);
         const a = Math.min(seg(t, 500, 800), 1 - seg(t, 8450, 8750));
         const sp = Math.min(seg(t, 5100, 5500), 1 - seg(t, 7200, 7500));
         const speed = t < 2000 ? 1 : t < 3200 ? 1.2 : 1.5;
@@ -614,10 +702,10 @@
         const turn = (t0, s) => t > t0 && t < t0 + 500 ? s * 1.8 * Math.sin((t - t0) / 500 * Math.PI) : 0;
         const swing = turn(2000, 1) + turn(3200, -1) + turn(4200, 1.2);
         const bump = sp > 0 ? [x + 14, 1.4 * sp] : null;
-        headOnly.a = 1 - a;
+        headOnly.a = 0;
         return {
           room, head: headOnly,
-          fig: { x, face, a, pose: { run: moving ? t / (55 / speed) : null, sploot: sp }, hx: 4, hy: 6 * sp, o: { state: moving || pant ? 'happy' : 'idle', tongue: pant || (moving && t < 7600), flap: moving && t < 7600 ? -10 : 0, blink: t > 6500 && t < 6650, look: [2.5, 0] } },
+          fig: { x, face, a: 1, grow: a, pose: { phase: moving ? phase : null, speed: t > 7600 ? 0.2 : Math.min(1, speed - 0.5), sploot: sp, wag: pant }, hx: 4, o: { state: moving || pant ? 'happy' : 'idle', tongue: pant || (moving && t < 7600), flap: moving && t < 7600 ? -6 : 0, blink: t > 6500 && t < 6650, look: [2.5, 0] } },
           deform: { swing, bump },
         };
       },
@@ -649,7 +737,7 @@
           headOnly.o = { state: 'alert', look: [dx, 1] };
         }
         if (t < 1800 || t > 9100) return { room, digit, head: headOnly };
-        const { x, face, moving } = path(t, [[1800, RX, 1], [2800, RX, 1], [3200, 96, 1], [3400, 96, 1], [4800, 150, 1], [7300, 150, 1], [7400, 150, -1], [8700, RX, -1]]);
+        const { x, face, moving, phase } = path(t, [[1800, RX, 1], [2800, RX, 1], [3200, 96, 1], [3400, 96, 1], [4800, 150, 1], [7200, 150, 1], [7500, 150, -1], [8700, RX, -1]], 9);
         const a = Math.min(seg(t, 1800, 2100), 1 - seg(t, 8750, 9050));
         const bow = Math.min(seg(t, 2200, 2400), 1 - seg(t, 2700, 2850));
         const wig = (t > 2300 && t < 2800) || (t > 6300 && t < 7300) ? Math.sin(t / 55) : 0;
@@ -659,10 +747,10 @@
         if (bow > 0.3 || (t > 6300 && t < 7300)) mood = 'happy';
         if (t > 5300 && t < 5900) mood = 'think';
         if (t > 5900 && t < 6300) mood = 'alert';
-        headOnly.a = 1 - a;
+        headOnly.a = 0;
         return {
           room, digit, head: headOnly,
-          fig: { x, face, a, dy: hop, carry, pose: { run: moving ? t / 70 : null, bow, wiggle: wig }, hx: 4, hy: 8 * bow, o: { state: mood, tongue: carry ? false : undefined, flap, tilt: t > 5300 && t < 5900 ? 9 : undefined, look: [2.5, 0], blink: t > 4300 && t < 4450 } },
+          fig: { x, face, a: 1, grow: a, dy: hop, carry, pose: { phase: moving ? phase : null, speed: 0.4, bow, wiggle: wig, wag: wig !== 0 }, hx: 4, o: { state: mood, tongue: carry ? false : undefined, flap, tilt: t > 5300 && t < 5900 ? 9 : undefined, look: [2.5, 0], blink: t > 4300 && t < 4450 } },
         };
       },
     },
