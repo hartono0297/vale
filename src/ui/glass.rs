@@ -170,6 +170,33 @@ pub struct Backdrop {
     pub generation: u64,
 }
 
+/// A fixed sample "wallpaper" for Settings' preview: a soft diagonal gradient
+/// from #2C8C88 to #E2683C with one light blob, `w` x `h` opaque BGRA. Pure and
+/// deterministic, so the preview never captures the screen.
+pub fn sample_backdrop(w: u32, h: u32) -> Vec<u8> {
+    const FROM: [f32; 3] = [44.0, 140.0, 136.0];
+    const TO: [f32; 3] = [226.0, 104.0, 60.0];
+    const BLOB: [f32; 3] = [255.0, 244.0, 226.0];
+    let mut out = Vec::with_capacity((w as usize) * (h as usize) * 4);
+    let (fw, fh) = ((w.max(2) - 1) as f32, (h.max(2) - 1) as f32);
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = (x as f32 / fw, y as f32 / fh);
+            let t = ((u + v) / 2.0).clamp(0.0, 1.0);
+            // The blob sits right of centre, toward the top, wider than tall
+            // in pixels so it reads on a wide screen.
+            let (dx, dy) = (u - 0.68, v - 0.30);
+            let k = (-(dx * dx / 0.020 + dy * dy / 0.060)).exp() * 0.55;
+            let c = |i: usize| {
+                let base = FROM[i] + (TO[i] - FROM[i]) * t;
+                (base + (BLOB[i] - base) * k).round().clamp(0.0, 255.0) as u8
+            };
+            out.extend_from_slice(&[c(2), c(1), c(0), 255]);
+        }
+    }
+    out
+}
+
 pub fn build_backdrop(shot: &[u8], w: u32, h: u32, origin: (i32, i32), glass_blur: u8, generation: u64) -> Backdrop {
     let (bw, bh, mut bgra) = downscale(shot, w, h, DOWNSCALE);
     box_blur3(&mut bgra, bw, bh, blur_radius(glass_blur));
@@ -181,6 +208,27 @@ pub fn build_backdrop(shot: &[u8], w: u32, h: u32, origin: (i32, i32), glass_blu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_backdrop_is_opaque_and_varied() {
+        let px = sample_backdrop(64, 32);
+        assert_eq!(px.len(), 64 * 32 * 4);
+        assert!(px.chunks(4).all(|p| p[3] == 255));
+        assert_ne!(&px[0..3], &px[(64 * 32 - 1) * 4..(64 * 32 - 1) * 4 + 3]);
+    }
+
+    #[test]
+    fn sample_backdrop_runs_from_teal_to_orange() {
+        let px = sample_backdrop(100, 50);
+        let at = |x: usize, y: usize| {
+            let p = &px[(y * 100 + x) * 4..][..4];
+            (p[2] as i32, p[1] as i32, p[0] as i32)
+        };
+        let (r0, _, b0) = at(0, 0);
+        let (r1, _, b1) = at(99, 49);
+        assert!(r1 > r0 && b1 < b0);
+        assert_eq!(sample_backdrop(0, 5).len(), 0);
+    }
 
     #[test] fn blur_radius_maps_the_slider() {
         assert_eq!((blur_radius(8), blur_radius(36), blur_radius(48)), (2, 9, 12));

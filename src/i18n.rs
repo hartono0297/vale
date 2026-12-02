@@ -515,6 +515,15 @@ keys! {
     NotchStyleNeedsMascot => "Nyalakan maskot dulu", "Turn the mascot on first";
     NotchFillFaceDesc => "Jadi muka selalu solid", "Face is always solid";
     NotchOpacity => "Opasitas", "Opacity";
+    NotchFillGlass => "Kaca", "Glass";
+    NotchFillGlassDesc => "Panel dan notifikasi jadi kaca terang", "The panel and notices turn to light glass";
+    NotchFillGlassOff => "Jadi solid saat penghemat baterai atau transparansi Windows mati", "Turns solid while battery saver is on or Windows transparency is off";
+    GlassPart => "Bagian kaca", "Glass on";
+    GlassPartAll => "Semua", "Everything";
+    GlassPartPanel => "Panel & notifikasi", "Panel & notices";
+    GlassTint => "Kepekatan kaca", "Glass tint";
+    GlassTintDesc => "Buat panel. Notch dan notifikasi mengatur sendiri biar teks tetap kebaca", "For the panel. The notch and notices set their own so text stays readable";
+    GlassBlur => "Buram", "Blur";
     SurfaceEspresso => "Espresso", "Espresso";
     SurfaceGraphite => "Grafit", "Graphite";
     WindowMode => "Mode jendela", "Window mode";

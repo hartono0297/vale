@@ -91,7 +91,7 @@ use crate::model::RecSources;
 use crate::recorder::Source;
 use crate::recorder::prefs::RecordingPrefs;
 use crate::config::{
-    AfterCapture, ClipboardSettings, Config, NotchFill, NotchMonitor, NotchStyle, NotifSettings,
+    AfterCapture, ClipboardSettings, Config, GlassPart, NotchFill, NotchMonitor, NotchStyle, NotifSettings,
     OpenMode, ScreenshotSettings, ShotIgnore, ShotTool, Style, ToastStyle, UiFont, WindowPlace,
 };
 use crate::google::client;
@@ -145,6 +145,18 @@ pub enum Action {
         commit: bool,
     },
     NotchFill(NotchFill),
+    /// "Bagian kaca": Semua or Panel & notifikasi.
+    GlassPart(GlassPart),
+    /// "Kepekatan kaca" in percent; `commit` is false while the thumb drags.
+    GlassTint {
+        pct: u8,
+        commit: bool,
+    },
+    /// "Buram", 8 to 48; `commit` is false while the thumb drags.
+    GlassBlur {
+        value: u8,
+        commit: bool,
+    },
     /// "Warna notch": Polos, Gradasi or Jadi muka.
     NotchStyle(NotchStyle),
     /// "Monitor": the screen the notch shows on (Tampilan → Notch).
@@ -582,6 +594,13 @@ pub struct Model {
     pub notch_height: u32,
     pub notch_fill: NotchFill,
     pub notch_opacity: u8,
+    pub glass_part: GlassPart,
+    pub glass_tint: u8,
+    pub glass_blur: u8,
+    /// Kaca is drawing as Solid now (battery saver, Windows transparency off,
+    /// high contrast or a failed capture). The app fills it with each model
+    /// it sends; the Isi notch row and the preview read it.
+    pub glass_fallback: bool,
     pub notch_style: NotchStyle,
     /// The screen the notch shows on, and the screens connected now (the
     /// island fills `monitors`; `from_config` leaves it empty).
@@ -698,6 +717,10 @@ impl Model {
             notch_height: cfg.notch_height,
             notch_fill: cfg.notch_fill,
             notch_opacity: cfg.notch_opacity,
+            glass_part: cfg.glass_part,
+            glass_tint: cfg.glass_tint,
+            glass_blur: cfg.glass_blur,
+            glass_fallback: false,
             notch_style: cfg.notch_style,
             notch_monitor: cfg.notch_monitor.clone(),
             monitors: Vec::new(),
@@ -1650,6 +1673,8 @@ pub fn update(model: Model) {
             model.notch_width = st.model.notch_width;
             model.notch_height = st.model.notch_height;
             model.notch_opacity = st.model.notch_opacity;
+            model.glass_tint = st.model.glass_tint;
+            model.glass_blur = st.model.glass_blur;
         }
         if st.model == model {
             return None;
@@ -1862,6 +1887,10 @@ impl Settings {
             notch_height: m.notch_height,
             notch_fill: m.notch_fill,
             notch_opacity: m.notch_opacity,
+            glass_part: m.glass_part,
+            glass_tint: m.glass_tint,
+            glass_blur: m.glass_blur,
+            glass_fallback: m.glass_fallback,
             notch_style: m.notch_style,
             notch_monitor: m.notch_monitor.clone(),
             monitors: &m.monitors,
@@ -2106,6 +2135,10 @@ impl Settings {
                     .iter()
                     .position(|v| *v == m.notch_fill)
                     .unwrap_or(0) as f32,
+                Group::GlassPart => GlassPart::ALL
+                    .iter()
+                    .position(|v| *v == m.glass_part)
+                    .unwrap_or(0) as f32,
                 Group::NotchStyle => NotchStyle::ALL
                     .iter()
                     .position(|v| *v == m.notch_style)
@@ -2133,6 +2166,7 @@ impl Settings {
         for group in [
             Group::Style,
             Group::NotchFill,
+            Group::GlassPart,
             Group::NotchStyle,
             Group::Font,
             Group::Window,
@@ -2344,6 +2378,8 @@ impl Settings {
                 self.model.notch_fill,
                 self.model.notch_opacity,
             ),
+            glass: self.glass_preview(),
+            accent: self.model.accent,
             notch_style: self.model.notch_style,
             notch_tint: super::notch_colour::tint(
                 look,
@@ -2454,12 +2490,24 @@ impl Settings {
         })
     }
 
+    /// What the preview island draws as Kaca: (tint %, blur), or `None` when
+    /// the fill is not Kaca, Jadi muka keeps the notch solid, or Kaca is
+    /// drawing as Solid now (the preview shows what the notch really does).
+    fn glass_preview(&self) -> Option<(u8, u8)> {
+        let m = &self.model;
+        let face = super::notch_colour::effective_style(m.notch_style, m.robot) == NotchStyle::Face;
+        (m.notch_fill == NotchFill::Glass && !face && !m.glass_fallback)
+            .then_some((m.glass_tint, m.glass_blur))
+    }
+
     /// The value slider `id` has in the model.
     fn slider_current(&self, id: SliderId) -> i32 {
         match id {
             SliderId::NotchWidth => self.model.notch_width as i32,
             SliderId::NotchHeight => self.model.notch_height as i32,
             SliderId::NotchOpacity => i32::from(self.model.notch_opacity),
+            SliderId::GlassTint => i32::from(self.model.glass_tint),
+            SliderId::GlassBlur => i32::from(self.model.glass_blur),
             SliderId::ArrangeGap => self.model.arrange.gap as i32,
         }
     }
@@ -2474,6 +2522,14 @@ impl Settings {
             },
             SliderId::NotchOpacity => Action::NotchOpacity {
                 pct: self.model.notch_opacity,
+                commit,
+            },
+            SliderId::GlassTint => Action::GlassTint {
+                pct: self.model.glass_tint,
+                commit,
+            },
+            SliderId::GlassBlur => Action::GlassBlur {
+                value: self.model.glass_blur,
                 commit,
             },
             SliderId::ArrangeGap => Action::ArrangeGap {
@@ -2498,6 +2554,8 @@ impl Settings {
             SliderId::NotchWidth => self.model.notch_width = value as u32,
             SliderId::NotchHeight => self.model.notch_height = value as u32,
             SliderId::NotchOpacity => self.model.notch_opacity = value as u8,
+            SliderId::GlassTint => self.model.glass_tint = value as u8,
+            SliderId::GlassBlur => self.model.glass_blur = value as u8,
             SliderId::ArrangeGap => self.model.arrange.gap = value as u32,
         }
         self.relayout();
@@ -3066,6 +3124,7 @@ impl Settings {
             }
             Hit::NotchIdentify => post(Action::NotchIdentify),
             Hit::NotchFill(v) if v != m.notch_fill => post(Action::NotchFill(v)),
+            Hit::GlassPart(v) if v != m.glass_part => post(Action::GlassPart(v)),
             Hit::NotchStyle(v) => notch_style_click(v, &m),
             Hit::UiFont(v) if v != m.font => post(Action::Font(v)),
             Hit::ArrangeTemplateNew => {
@@ -3250,6 +3309,7 @@ impl Settings {
             | Hit::CorgiColor(_)
             | Hit::CatAccessory(_)
             | Hit::NotchFill(_)
+            | Hit::GlassPart(_)
             | Hit::UiFont(_)
             | Hit::WindowMode(_)
             | Hit::Lang(_)
@@ -5029,6 +5089,9 @@ pub fn run_demo(args: &[String]) {
             Action::NotchSize { w, h, .. } => (m.notch_width, m.notch_height) = (w, h),
             Action::NotchOpacity { pct, .. } => m.notch_opacity = pct,
             Action::NotchFill(v) => m.notch_fill = v,
+            Action::GlassPart(v) => m.glass_part = v,
+            Action::GlassTint { pct, .. } => m.glass_tint = pct,
+            Action::GlassBlur { value, .. } => m.glass_blur = value,
             Action::NotchStyle(v) => m.notch_style = v,
             Action::NotchReset => {
                 m.notch_width = crate::ui::geometry::NOTCH_W_DEFAULT;

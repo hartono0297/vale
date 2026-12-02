@@ -127,6 +127,7 @@ use crate::ui::motion::{
 };
 use crate::ui::notch_colour;
 use crate::ui::notch_fill;
+use crate::ui::glass::{GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN};
 use crate::ui::panel_layout::{CliHead, STRIP_H, cli_layout};
 use crate::ui::panel_tips::{self, TipCtx};
 use crate::ui::peek_face::PeekMix;
@@ -7355,6 +7356,25 @@ impl App {
                 self.config.notch_fill = fill;
                 self.on_fill_changed();
                 self.save_config();
+            }
+            SettingsAction::GlassPart(part) => {
+                self.config.glass_part = part;
+                self.on_fill_changed();
+                self.save_config();
+            }
+            SettingsAction::GlassTint { pct, commit } => {
+                self.config.glass_tint = pct.clamp(GLASS_TINT_MIN, GLASS_TINT_MAX);
+                self.on_fill_changed();
+                if commit {
+                    self.save_config();
+                }
+            }
+            SettingsAction::GlassBlur { value, commit } => {
+                self.config.glass_blur = value.clamp(GLASS_BLUR_MIN, GLASS_BLUR_MAX);
+                self.on_fill_changed();
+                if commit {
+                    self.save_config();
+                }
             }
             SettingsAction::NotchStyle(v) => {
                 self.config.notch_style = v;

@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
     D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
-    ID2D1Brush, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    ID2D1Bitmap, ID2D1Brush, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
@@ -112,6 +112,11 @@ pub struct Scene<'a> {
     /// the preview draws it that big, see-through when the alpha is below 1.
     pub notch: NotchSize,
     pub notch_alpha: f32,
+    /// Kaca in the preview: the panel tint (percent) and the blur, or `None`
+    /// when the island is not drawing as glass (another fill, Jadi muka, or
+    /// Kaca's fallback to Solid). `accent` is what its palette is made for.
+    pub glass: Option<(u8, u8)>,
+    pub accent: Accent,
     /// "Warna notch" as stored, and the colour Gradasi takes from the coat
     /// (`notch_colour::tint`); Jadi muka needs the mascot, else it is Gradasi.
     pub notch_style: NotchStyle,
@@ -166,7 +171,19 @@ pub struct Gfx {
     head: ID2D1PathGeometry,
     /// Round joins, for the ears' stroke.
     round: ID2D1StrokeStyle,
+    /// The preview's sample wallpaper, blurred, and its bitmap on the
+    /// current target, kept for one (size, blur) (`Painter::glass_paint`).
+    glass_sample: RefCell<Option<GlassSample>>,
     target: Option<Target>,
+}
+
+/// `glass::sample_backdrop` through `build_backdrop` at `key` = (width,
+/// height in physical px, blur), and that backdrop as a bitmap of the
+/// target (dropped with it).
+struct GlassSample {
+    key: (u32, u32, u8),
+    backdrop: super::glass::Backdrop,
+    bitmap: Option<ID2D1Bitmap>,
 }
 
 struct Target {
@@ -239,6 +256,7 @@ impl Gfx {
                 ui,
                 formats,
                 widths: RefCell::new(HashMap::new()),
+                glass_sample: RefCell::new(None),
                 target: None,
             })
         }
@@ -292,6 +310,7 @@ impl Gfx {
     /// Forgets the target, e.g. after a DPI change; the next frame makes a new one.
     pub fn reset_target(&mut self) {
         self.target = None;
+        *self.glass_sample.get_mut() = None;
     }
 
     fn ensure_target(&mut self, hwnd: HWND, size: (u32, u32), dpi: f32) -> Result<&Target> {
@@ -356,6 +375,7 @@ impl Gfx {
         let result = unsafe { rt.EndDraw(None, None) };
         if result.is_err() {
             self.target = None;
+            *self.glass_sample.get_mut() = None;
         }
         result
     }
@@ -1765,7 +1785,17 @@ impl Painter<'_> {
             y: screen.y + base.y,
             ..base
         };
-        let pal = preview_palette(s);
+        // Kaca: the sample wallpaper behind the notch (never the screen).
+        let glass = if face {
+            None
+        } else {
+            s.glass
+                .and_then(|(tint, blur)| self.glass_paint(screen, s.accent, tint, blur))
+        };
+        let pal = match &glass {
+            Some(g) => g.palette,
+            None => preview_palette(s),
+        };
         // A see-through fill needs something behind it to show: a checker
         // strip across the top of the "screen".
         if preview_alpha(s) < 1.0 {
@@ -1776,7 +1806,10 @@ impl Painter<'_> {
                 h: shape.y - screen.y + shape.h + 8.0,
             });
         }
-        self.fill_island(shape, s);
+        match &glass {
+            Some(g) => self.glass_island(shape, s.style, g),
+            None => self.fill_island(shape, s),
+        }
         let content = if face {
             face_content_wearing(shape, ShapeKind::MediaCompact, s.cat.accessory)
         } else {
@@ -1961,11 +1994,160 @@ impl Painter<'_> {
                         .FillRoundedRectangle(&rounded(r, shape.h / 2.0), &brush);
                 }
                 Style::Notch => {
-                    if let Ok(path) = notch_path(&self.gfx.d2d, shape) {
+                    if let Ok(path) = notch_path(&self.gfx.d2d, shape, SHOULDER) {
                         self.rt.FillGeometry(&path, &brush, None);
                     }
                 }
             }
+        }
+    }
+
+    /// The sample wallpaper for a preview `screen` at the glass `blur`, built
+    /// once per (size, blur), and what the notch over it is painted with: the
+    /// backdrop, the tint and the palette for text on it. `None` when the
+    /// preview has no size.
+    fn glass_paint(&self, screen: Rect, accent: Accent, tint: u8, blur: u8) -> Option<GlassPaint> {
+        use super::glass;
+        let (mut dpi_x, mut dpi_y) = (96.0f32, 96.0f32);
+        unsafe { self.rt.GetDpi(&mut dpi_x, &mut dpi_y) };
+        let scale = (dpi_x / 96.0).max(0.1);
+        let (w, h) = ((screen.w * scale).round() as u32, (screen.h * scale).round() as u32);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let key = (w, h, blur);
+        let mut cache = self.gfx.glass_sample.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.key != key) {
+            let shot = glass::sample_backdrop(w, h);
+            let backdrop = glass::build_backdrop(&shot, w, h, (0, 0), blur, 0);
+            let bitmap = self.bgra_bitmap(backdrop.w, backdrop.h, &backdrop.bgra);
+            *cache = Some(GlassSample { key, backdrop, bitmap });
+        }
+        let sample = cache.as_ref()?;
+        let tint = glass::small_tint(sample.backdrop.darkest, tint);
+        let behind = mix(sample.backdrop.darkest, super::notch_colour::CREAM, tint);
+        Some(GlassPaint {
+            palette: glass::small_palette(theme::glass_palette(accent), behind),
+            tint,
+            bitmap: sample.bitmap.clone(),
+            // One backdrop pixel is `step` physical px, so `step / scale` dip.
+            k: sample.backdrop.step / scale,
+            at: (screen.x, screen.y),
+        })
+    }
+
+    /// A premultiplied BGRA bitmap of the target, `None` when empty or malformed.
+    fn bgra_bitmap(&self, w: u32, h: u32, bgra: &[u8]) -> Option<ID2D1Bitmap> {
+        use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED;
+        if w == 0 || h == 0 || bgra.len() != (w as usize) * (h as usize) * 4 {
+            return None;
+        }
+        let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        unsafe {
+            self.rt
+                .CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(bgra.as_ptr().cast()), w * 4, &props)
+                .ok()
+        }
+    }
+
+    /// The preview island as Kaca: the sample wallpaper, the cream tint and a
+    /// 1 dip white rim, each filled or stroked through the island's own
+    /// anti-aliased outline (never a rectangle cut afterwards). Glass has no
+    /// shoulders, and no shadow falls outside it.
+    fn glass_island(&self, shape: super::geometry::ShapeRect, style: Style, g: &GlassPaint) {
+        let Some(outline) = glass_outline(&self.gfx.d2d, style, shape) else {
+            return;
+        };
+        unsafe {
+            if let Some(bitmap) = &g.bitmap
+                && let Ok(brush) = self.rt.CreateBitmapBrush(bitmap, None, None)
+            {
+                brush.SetTransform(&Matrix3x2 {
+                    M11: g.k,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: g.k,
+                    M31: g.at.0,
+                    M32: g.at.1,
+                });
+                brush.SetOpacity(self.alpha);
+                self.rt.FillGeometry(&outline, &brush, None);
+            }
+        }
+        self.set(super::notch_colour::CREAM, g.tint);
+        unsafe { self.rt.FillGeometry(&outline, self.brush, None) };
+
+        // The rim is drawn twice as wide under the outline's mask, which
+        // leaves 1 dip of it inside. On a Notch it fades in below the top
+        // edge, which meets the screen; a Pill has it all round.
+        let rim = GLASS_RIM_ALPHA;
+        let fading = (style == Style::Notch)
+            .then(|| self.rim_gradient(shape, rim))
+            .flatten();
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: D2D_RECT_F {
+                left: -f32::MAX,
+                top: -f32::MAX,
+                right: f32::MAX,
+                bottom: f32::MAX,
+            },
+            geometricMask: ManuallyDrop::new(Some(outline.clone())),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe {
+            self.rt.PushLayer(&params, self.layer);
+            drop(ManuallyDrop::into_inner(params.geometricMask));
+            match &fading {
+                Some(brush) => self.rt.DrawGeometry(&outline, brush, 2.0 * GLASS_RIM_W, None),
+                None => {
+                    self.set(0xFFFFFF, rim);
+                    self.rt.DrawGeometry(&outline, self.brush, 2.0 * GLASS_RIM_W, None);
+                }
+            }
+            self.rt.PopLayer();
+        }
+    }
+
+    /// The Notch rim's brush: white, clear down to `GLASS_RIM_FROM` of the
+    /// height and `rim` from `GLASS_RIM_FULL`.
+    fn rim_gradient(&self, shape: super::geometry::ShapeRect, rim: f32) -> Option<ID2D1Brush> {
+        let stops = [
+            (0.0, 0.0),
+            (GLASS_RIM_FROM, 0.0),
+            (GLASS_RIM_FULL, rim),
+            (1.0, rim),
+        ]
+        .map(|(position, a)| D2D1_GRADIENT_STOP {
+            position,
+            color: color(0xFFFFFF, a * self.alpha),
+        });
+        unsafe {
+            let stops = self
+                .rt
+                .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .ok()?;
+            self.rt
+                .CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: Vector2::new(0.0, shape.y),
+                        endPoint: Vector2::new(0.0, shape.y + shape.h),
+                    },
+                    None,
+                    &stops,
+                )
+                .ok()
+                .map(Into::into)
         }
     }
 
@@ -1996,6 +2178,38 @@ impl Painter<'_> {
             y += h;
             row += 1;
         }
+    }
+}
+
+/// The preview's Kaca rim, as `render.rs` draws it on the island: white at
+/// `GLASS_RIM_ALPHA`, `GLASS_RIM_W` dip wide, fading in below a Notch's top.
+const GLASS_RIM_ALPHA: f32 = 0.7;
+const GLASS_RIM_W: f32 = 1.0;
+const GLASS_RIM_FROM: f32 = 0.18;
+const GLASS_RIM_FULL: f32 = 0.45;
+
+/// What a Kaca preview island is painted with (`Painter::glass_paint`).
+struct GlassPaint {
+    /// The island's palette for text and marks over the tinted wallpaper.
+    palette: Palette,
+    /// The cream tint's alpha over it.
+    tint: f32,
+    bitmap: Option<ID2D1Bitmap>,
+    /// Dip per backdrop pixel, and the dip the wallpaper's top-left sits at.
+    k: f32,
+    at: (f32, f32),
+}
+
+/// A Kaca preview island's outline: the Notch without its shoulders, or the Pill.
+fn glass_outline(
+    d2d: &ID2D1Factory,
+    style: Style,
+    shape: super::geometry::ShapeRect,
+) -> Option<windows::Win32::Graphics::Direct2D::ID2D1Geometry> {
+    use windows::core::Interface;
+    match style {
+        Style::Pill => island_outline(d2d, style, shape),
+        Style::Notch => notch_path(d2d, shape, 0.0).ok()?.cast().ok(),
     }
 }
 
@@ -2030,7 +2244,7 @@ fn island_outline(
                 .cast()
                 .ok()
         }
-        Style::Notch => notch_path(d2d, shape).ok()?.cast().ok(),
+        Style::Notch => notch_path(d2d, shape, SHOULDER).ok()?.cast().ok(),
     }
 }
 
@@ -2366,8 +2580,12 @@ fn head_geometry(d2d: &ID2D1Factory) -> Result<ID2D1PathGeometry> {
 }
 
 /// The island's Notch outline (as `render.rs` draws it) for a compact shape.
-fn notch_path(d2d: &ID2D1Factory, s: super::geometry::ShapeRect) -> Result<ID2D1PathGeometry> {
-    let r = 16.0f32.min(s.h - SHOULDER);
+fn notch_path(
+    d2d: &ID2D1Factory,
+    s: super::geometry::ShapeRect,
+    shoulder: f32,
+) -> Result<ID2D1PathGeometry> {
+    let r = 16.0f32.min(s.h - shoulder);
     let (left, right, top, bottom) = (s.x, s.x + s.w, s.y, s.y + s.h);
     let arc = |x: f32, y: f32, radius: f32, sweep: D2D1_SWEEP_DIRECTION| D2D1_ARC_SEGMENT {
         point: Vector2::new(x, y),
@@ -2386,14 +2604,22 @@ fn notch_path(d2d: &ID2D1Factory, s: super::geometry::ShapeRect) -> Result<ID2D1
     unsafe {
         let path = d2d.CreatePathGeometry()?;
         let sink = path.Open()?;
-        sink.BeginFigure(Vector2::new(left - SHOULDER, top), D2D1_FIGURE_BEGIN_FILLED);
-        sink.AddArc(&arc(left, top + SHOULDER, SHOULDER, cw));
+        // No shoulder (glass): the body's top corners are square, no arc.
+        let shoulder_to = |x: f32, y: f32| {
+            if shoulder > 0.0 {
+                sink.AddArc(&arc(x, y, shoulder, cw));
+            } else {
+                sink.AddLine(Vector2::new(x, y));
+            }
+        };
+        sink.BeginFigure(Vector2::new(left - shoulder, top), D2D1_FIGURE_BEGIN_FILLED);
+        shoulder_to(left, top + shoulder);
         sink.AddLine(Vector2::new(left, bottom - r));
         sink.AddArc(&arc(left + r, bottom, r, ccw));
         sink.AddLine(Vector2::new(right - r, bottom));
         sink.AddArc(&arc(right, bottom - r, r, ccw));
-        sink.AddLine(Vector2::new(right, top + SHOULDER));
-        sink.AddArc(&arc(right + SHOULDER, top, SHOULDER, cw));
+        sink.AddLine(Vector2::new(right, top + shoulder));
+        shoulder_to(right + shoulder, top);
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         sink.Close()?;
         Ok(path)

@@ -15,7 +15,7 @@ use crate::cli::Shell;
 use crate::cli_folders::CliStart;
 use crate::clipboard::store::{ITEMS_STEP, MAX_ITEMS, MIN_ITEMS};
 use crate::config::{
-    AfterCapture, ClipboardSettings, DISK_WARN_RANGE, NotchFill, NotchMonitor, NotchStyle,
+    AfterCapture, ClipboardSettings, DISK_WARN_RANGE, GlassPart, NotchFill, NotchMonitor, NotchStyle,
     NotifSettings, OpenMode, RAM_WARN_RANGE, SHOT_SECS_RANGE, ScreenshotSettings, ShotIgnore,
     ShotTool, Style, ToastStyle, UiFont,
 };
@@ -33,6 +33,9 @@ use crate::theme::{
     Surface, WindowTheme,
 };
 use crate::tiles::{CustomKind, MAX_CUSTOM, MAX_SHOWN, ShortcutTiles, Tile, TileGroup, group};
+use crate::ui::glass::{
+    GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN,
+};
 use crate::ui::geometry::{
     NOTCH_H_DEFAULT, NOTCH_H_MAX, NOTCH_H_MIN, NOTCH_W_DEFAULT, NOTCH_W_MAX, NOTCH_W_MIN,
 };
@@ -474,6 +477,8 @@ pub enum Hit {
     NotchReset,
     /// "Isi notch": Solid or Tembus.
     NotchFill(NotchFill),
+    /// "Bagian kaca": Semua or Panel & notifikasi.
+    GlassPart(GlassPart),
     /// "Warna notch": Polos, Gradasi or Jadi muka.
     NotchStyle(NotchStyle),
     /// "Monitor": a radio entry or a rectangle of the map.
@@ -730,6 +735,10 @@ pub enum SliderId {
     NotchWidth,
     NotchHeight,
     NotchOpacity,
+    /// "Kepekatan kaca", 15 to 80 %.
+    GlassTint,
+    /// "Buram", 8 to 48.
+    GlassBlur,
     /// "Jarak antar ubin", 0 to 24 px.
     ArrangeGap,
 }
@@ -741,6 +750,8 @@ impl SliderId {
             SliderId::NotchWidth => (NOTCH_W_MIN as i32, NOTCH_W_MAX as i32),
             SliderId::NotchHeight => (NOTCH_H_MIN as i32, NOTCH_H_MAX as i32),
             SliderId::NotchOpacity => (0, 100),
+            SliderId::GlassTint => (GLASS_TINT_MIN as i32, GLASS_TINT_MAX as i32),
+            SliderId::GlassBlur => (GLASS_BLUR_MIN as i32, GLASS_BLUR_MAX as i32),
             SliderId::ArrangeGap => (0, crate::arrange::GAP_MAX as i32),
         }
     }
@@ -801,6 +812,8 @@ pub enum Group {
     /// The Kucing preview's expression chips.
     CatFace,
     NotchFill,
+    /// Tampilan -> Notch -> Bagian kaca.
+    GlassPart,
     /// Tampilan -> Island -> Warna notch.
     NotchStyle,
     /// Tampilan -> Island -> Font.
@@ -1533,6 +1546,15 @@ pub struct State<'a> {
     pub notch_height: u32,
     pub notch_fill: NotchFill,
     pub notch_opacity: u8,
+    /// Kaca: which parts are glass, the panel's tint (15..=80) and the blur
+    /// (8..=48).
+    pub glass_part: GlassPart,
+    pub glass_tint: u8,
+    pub glass_blur: u8,
+    /// Kaca is drawing as Solid right now (battery saver, Windows
+    /// transparency off, high contrast or a failed capture): the Isi notch
+    /// row says so.
+    pub glass_fallback: bool,
     /// "Warna notch" as stored (Face stays Face while the mascot is off).
     pub notch_style: NotchStyle,
     /// "Monitor": the saved choice and the screens connected now.
@@ -2872,6 +2894,11 @@ pub fn percent_value(pct: u8) -> String {
     format!("{pct} %")
 }
 
+/// "36": the blur slider's value, a bare number.
+pub fn plain_value(n: u8) -> String {
+    n.to_string()
+}
+
 /// The monitor map's height, and the gap under it.
 pub const MONITOR_MAP_H: f32 = 96.0;
 const MONITOR_MAP_GAP: f32 = 8.0;
@@ -3144,21 +3171,70 @@ fn monitor_block(b: &mut Builder, card: Rect, s: &State, entries: &[MonitorEntry
 }
 
 /// The closed island's size and background: width and height sliders, a
-/// reset to 190 x 34, "Solid" or "Tembus", and the opacity slider, which
-/// fades and takes no clicks unless it is Tembus.
+/// reset to 190 x 34, "Solid", "Tembus" or "Kaca", and then the rows each
+/// fill owns: Opasitas (Tembus), Bagian kaca, Kepekatan kaca and Buram (Kaca).
+/// A row that does not apply fades and takes no clicks, and under Jadi muka
+/// (always solid) every row below Isi notch does.
 fn notch_card(b: &mut Builder, s: &State) {
     titled(b, Key::GroupNotch);
     let entries = monitor_entries(b.lang, s);
     let block = monitor_block_h(s, entries.len());
-    let card = b.card(block + 5.0 * ROW_H);
+    let face = effective_style(s.notch_style, s.robot) == NotchStyle::Face;
+    let glass = s.notch_fill == NotchFill::Glass;
+    let desc_key = if face {
+        Key::NotchFillFaceDesc
+    } else if glass && s.glass_fallback {
+        Key::NotchFillGlassOff
+    } else if glass {
+        Key::NotchFillGlassDesc
+    } else {
+        Key::NotchFillDesc
+    };
+    let fill_items: Vec<(Hit, String)> = [
+        (NotchFill::Solid, Key::NotchFillSolid),
+        (NotchFill::Transparent, Key::NotchFillTransparent),
+        (NotchFill::Glass, Key::NotchFillGlass),
+    ]
+    .iter()
+    .map(|(v, k)| (Hit::NotchFill(*v), b.t(*k)))
+    .collect();
+    // The two long descriptions break into lines that fit beside their
+    // control, and their rows grow by the extra lines.
+    let probe = Rect {
+        x: b.g.content_x,
+        y: 0.0,
+        w: b.g.content_w,
+        h: 0.0,
+    };
+    let fill_lines = b.wrap(
+        &b.t(desc_key),
+        Font::Desc,
+        row_text_w(probe, b.g.right - b.segmented_w(&fill_items)),
+    );
+    let slider_x = b.g.right - SLIDER_VALUE_W - GAP - SLIDER_W;
+    let tint_lines = b.wrap(&b.t(Key::GlassTintDesc), Font::Desc, row_text_w(probe, slider_x));
+    let heights = [
+        ROW_H,
+        ROW_H,
+        ROW_H,
+        wrapped_row_h(fill_lines.len()),
+        ROW_H,
+        ROW_H,
+        wrapped_row_h(tint_lines.len()),
+        ROW_H,
+    ];
+    let card = b.card(block + heights.iter().sum::<f32>());
     monitor_block(b, card, s, &entries);
-    let rows: [f32; 5] = std::array::from_fn(|i| card.y + block + i as f32 * ROW_H);
-    let cy = |y: f32| y + ROW_H / 2.0;
+    let mut rows = [card.y + block; 8];
+    for i in 1..8 {
+        rows[i] = rows[i - 1] + heights[i - 1];
+    }
+    let cy = |i: usize| rows[i] + heights[i] / 2.0;
     b.divider(card, rows[0]);
 
     let x = b.slider(
         b.g.right,
-        cy(rows[0]),
+        cy(0),
         SliderId::NotchWidth,
         s.notch_width as i32,
         px_value(s.notch_width),
@@ -3168,7 +3244,7 @@ fn notch_card(b: &mut Builder, s: &State) {
 
     let x = b.slider(
         b.g.right,
-        cy(rows[1]),
+        cy(1),
         SliderId::NotchHeight,
         s.notch_height as i32,
         px_value(s.notch_height),
@@ -3182,41 +3258,27 @@ fn notch_card(b: &mut Builder, s: &State) {
     let w = b.button_w(&[&reset], ButtonKind::Secondary);
     let x = b.buttons(
         b.g.right,
-        cy(rows[2]),
+        cy(2),
         vec![(Hit::NotchReset, reset, ButtonKind::Secondary, changed, w)],
     );
     b.row_text(card, rows[2], b.t(Key::NotchDefaultSize), None, false, x);
     b.divider(card, rows[2]);
 
-    let items = [
-        (NotchFill::Solid, Key::NotchFillSolid),
-        (NotchFill::Transparent, Key::NotchFillTransparent),
-    ]
-    .iter()
-    .map(|(v, k)| (Hit::NotchFill(*v), b.t(*k)))
-    .collect();
     // Jadi muka is always solid: the fill rows fade and take no clicks.
-    let face = effective_style(s.notch_style, s.robot) == NotchStyle::Face;
     let x = b.segmented_if(
         Group::NotchFill,
         b.g.right,
-        cy(rows[3]),
-        items,
+        cy(3),
+        fill_items,
         index_of(NotchFill::ALL, &s.notch_fill),
         !face,
     );
-    let desc_key = if face {
-        Key::NotchFillFaceDesc
-    } else {
-        Key::NotchFillDesc
-    };
-    let desc = Some((b.t(desc_key), Tone::Secondary));
-    b.row_text(card, rows[3], b.t(Key::NotchFill), desc, false, x);
+    b.row_text_lines(card, rows[3], b.t(Key::NotchFill), fill_lines, Tone::Secondary, x);
     b.divider(card, rows[3]);
 
     let x = b.slider(
         b.g.right,
-        cy(rows[4]),
+        cy(4),
         SliderId::NotchOpacity,
         i32::from(s.notch_opacity),
         percent_value(s.notch_opacity),
@@ -3224,6 +3286,47 @@ fn notch_card(b: &mut Builder, s: &State) {
     );
     b.row_text(card, rows[4], b.t(Key::NotchOpacity), None, false, x);
     b.divider(card, rows[4]);
+
+    let glass_on = glass && !face;
+    let items = [
+        (GlassPart::All, Key::GlassPartAll),
+        (GlassPart::PanelNotices, Key::GlassPartPanel),
+    ]
+    .iter()
+    .map(|(v, k)| (Hit::GlassPart(*v), b.t(*k)))
+    .collect();
+    let x = b.segmented_if(
+        Group::GlassPart,
+        b.g.right,
+        cy(5),
+        items,
+        index_of(GlassPart::ALL, &s.glass_part),
+        glass_on,
+    );
+    b.row_text(card, rows[5], b.t(Key::GlassPart), None, false, x);
+    b.divider(card, rows[5]);
+
+    let x = b.slider(
+        b.g.right,
+        cy(6),
+        SliderId::GlassTint,
+        i32::from(s.glass_tint),
+        percent_value(s.glass_tint),
+        glass_on,
+    );
+    b.row_text_lines(card, rows[6], b.t(Key::GlassTint), tint_lines, Tone::Secondary, x);
+    b.divider(card, rows[6]);
+
+    let x = b.slider(
+        b.g.right,
+        cy(7),
+        SliderId::GlassBlur,
+        i32::from(s.glass_blur),
+        plain_value(s.glass_blur),
+        glass_on,
+    );
+    b.row_text(card, rows[7], b.t(Key::GlassBlur), None, false, x);
+    b.divider(card, rows[7]);
 }
 
 fn page_key(p: Page) -> Key {
@@ -6692,6 +6795,10 @@ mod tests {
                             NotchFill::Solid
                         },
                         notch_opacity: if locked { 0 } else { 100 },
+                        glass_part: GlassPart::ALL[out.len() % GlassPart::ALL.len()],
+                        glass_tint: if locked { GLASS_TINT_MAX } else { GLASS_TINT_MIN },
+                        glass_blur: if locked { GLASS_BLUR_MAX } else { GLASS_BLUR_MIN },
+                        glass_fallback: locked,
                         notch_style: NotchStyle::ALL[out.len() % NotchStyle::ALL.len()],
                         // Locked: three screens and a saved one that is gone;
                         // otherwise the primary with no list.
@@ -13188,6 +13295,8 @@ mod tests {
             SliderId::NotchWidth,
             SliderId::NotchHeight,
             SliderId::NotchOpacity,
+            SliderId::GlassTint,
+            SliderId::GlassBlur,
         ] {
             let (min, max) = id.range();
             for v in min..=max {
@@ -13235,9 +13344,11 @@ mod tests {
             assert!(notch.bottom() < window.y && l.cards[1].bottom() < notch.y);
             assert_eq!(l.cards.len(), 4);
             // The Monitor block (header row, "Monitor utama", padding) on top
-            // of the five rows.
-            assert_eq!(notch.h, ROW_H + RADIO_H + MONITOR_BLOCK_PAD + 5.0 * ROW_H);
-            assert_eq!(notch.h, monitor_block_h(&base, 1) + 5.0 * ROW_H);
+            // of the eight rows, each long description adding its extra lines.
+            let bare = ROW_H + RADIO_H + MONITOR_BLOCK_PAD + 8.0 * ROW_H;
+            assert_eq!(monitor_block_h(&base, 1) + 8.0 * ROW_H, bare);
+            let extra = (notch.h - bare) / DESC_LINE_H;
+            assert!(extra >= 0.0 && (extra - extra.round()).abs() < 1e-3, "{extra}");
             // Both sliders and the opacity one, in the card, with their labels.
             let sliders: Vec<(SliderId, Rect, i32, bool)> = l
                 .controls
@@ -13259,7 +13370,9 @@ mod tests {
                 [
                     SliderId::NotchWidth,
                     SliderId::NotchHeight,
-                    SliderId::NotchOpacity
+                    SliderId::NotchOpacity,
+                    SliderId::GlassTint,
+                    SliderId::GlassBlur
                 ]
             );
             for (_, track, _, _) in &sliders {
@@ -13268,7 +13381,7 @@ mod tests {
             }
             assert_eq!(
                 sliders.iter().map(|s| s.2).collect::<Vec<_>>(),
-                [190, 34, 30]
+                [190, 34, 30, 15, 8]
             );
             // The opacity slider is off while the background is solid, and
             // takes no press.
@@ -13352,10 +13465,142 @@ mod tests {
                 selected.0,
                 [
                     Hit::NotchFill(NotchFill::Solid),
-                    Hit::NotchFill(NotchFill::Transparent)
+                    Hit::NotchFill(NotchFill::Transparent),
+                    Hit::NotchFill(NotchFill::Glass)
                 ]
             );
             assert_eq!(NotchFill::ALL[selected.1], *fill);
+        }
+    }
+
+    #[test]
+    fn glass_sliders_use_their_ranges() {
+        assert_eq!(SliderId::GlassTint.range(), (15, 80));
+        assert_eq!(SliderId::GlassBlur.range(), (8, 48));
+    }
+
+    /// The Notch card's glass controls in a layout: the part segments, their
+    /// card-level enable flag, the two sliders' enable flags, and every text.
+    fn glass_rows(s: &State) -> (Vec<Segment>, bool, Vec<(SliderId, bool)>, Vec<String>) {
+        let l = layout(Section::Appearance, s, &Estimate);
+        let part = l.controls.iter().find_map(|c| match c {
+            Control::Segmented {
+                group: Group::GlassPart,
+                items,
+                enabled,
+                ..
+            } => Some((items.clone(), *enabled)),
+            _ => None,
+        });
+        let (items, part_on) = part.expect("the glass part segments");
+        let sliders = l
+            .controls
+            .iter()
+            .filter_map(|c| match c {
+                Control::Slider { id, enabled, .. }
+                    if matches!(id, SliderId::GlassTint | SliderId::GlassBlur) =>
+                {
+                    Some((*id, *enabled))
+                }
+                _ => None,
+            })
+            .collect();
+        let texts = l.texts.iter().map(|t| t.text.clone()).collect();
+        (items, part_on, sliders, texts)
+    }
+
+    #[test]
+    fn notch_card_has_three_fills_and_glass_rows_enable_only_on_kaca() {
+        assert_eq!(NotchFill::ALL.len(), 3);
+        for lang in [Lang::Id, Lang::En] {
+            let base = State {
+                lang,
+                notch_style: NotchStyle::Plain,
+                glass_tint: 20,
+                glass_blur: 36,
+                ..states()[0].clone()
+            };
+            // A long description is laid out as consecutive lines.
+            let has = |texts: &[String], key: Key| texts.join(" ").contains(text(lang, key));
+            // Solid: the glass rows exist and are off.
+            let solid = State { notch_fill: NotchFill::Solid, ..base.clone() };
+            let (items, on, sliders, texts) = glass_rows(&solid);
+            assert_eq!(
+                items.iter().map(|i| i.hit).collect::<Vec<_>>(),
+                [Hit::GlassPart(GlassPart::All), Hit::GlassPart(GlassPart::PanelNotices)]
+            );
+            assert!(!on);
+            assert_eq!(
+                sliders,
+                [(SliderId::GlassTint, false), (SliderId::GlassBlur, false)]
+            );
+            assert!(has(&texts, Key::NotchFillDesc));
+            assert!(has(&texts, Key::GlassPart));
+            assert!(has(&texts, Key::GlassTintDesc));
+            assert!(texts.iter().any(|t| t == "36"));
+            assert!(texts.iter().any(|t| t == "20 %"));
+
+            // Kaca: they are on, Opasitas is off, the glass copy shows.
+            let glass = State { notch_fill: NotchFill::Glass, ..base.clone() };
+            let (_, on, sliders, texts) = glass_rows(&glass);
+            assert!(on);
+            assert_eq!(
+                sliders,
+                [(SliderId::GlassTint, true), (SliderId::GlassBlur, true)]
+            );
+            assert!(has(&texts, Key::NotchFillGlassDesc));
+            assert!(!has(&texts, Key::NotchFillDesc));
+            let l = layout(Section::Appearance, &glass, &Estimate);
+            assert!(l.controls.iter().any(|c| matches!(
+                c,
+                Control::Slider { id: SliderId::NotchOpacity, enabled: false, .. }
+            )));
+
+            // Kaca with the fallback active says it turns solid.
+            let off = State { glass_fallback: true, ..glass.clone() };
+            let (_, _, _, texts) = glass_rows(&off);
+            assert!(has(&texts, Key::NotchFillGlassOff));
+            assert!(!has(&texts, Key::NotchFillGlassDesc));
+
+            // Kaca under Jadi muka: everything under Isi notch is off.
+            let face = State {
+                notch_style: NotchStyle::Face,
+                robot: true,
+                ..glass.clone()
+            };
+            let (_, on, sliders, texts) = glass_rows(&face);
+            assert!(!on);
+            assert!(sliders.iter().all(|(_, e)| !e));
+            assert!(has(&texts, Key::NotchFillFaceDesc));
+            let l = layout(Section::Appearance, &face, &Estimate);
+            let hits: Vec<Hit> = l.hits().into_iter().map(|(h, _)| h).collect();
+            assert!(!hits.iter().any(|h| matches!(h, Hit::GlassPart(_) | Hit::NotchFill(_))));
+            assert!(!hits.contains(&Hit::Slider(SliderId::GlassTint)));
+            assert!(!hits.contains(&Hit::Slider(SliderId::GlassBlur)));
+        }
+    }
+
+    #[test]
+    fn glass_copy_is_verbatim_in_both_languages() {
+        assert_eq!(text(Lang::Id, Key::NotchFillGlass), "Kaca");
+        assert_eq!(text(Lang::En, Key::NotchFillGlass), "Glass");
+        assert_eq!(text(Lang::En, Key::GlassPart), "Glass on");
+        assert_eq!(text(Lang::En, Key::GlassPartPanel), "Panel & notices");
+        assert_eq!(text(Lang::Id, Key::GlassBlur), "Buram");
+        for key in [
+            Key::NotchFillGlass,
+            Key::NotchFillGlassDesc,
+            Key::NotchFillGlassOff,
+            Key::GlassPart,
+            Key::GlassPartPanel,
+            Key::GlassTint,
+            Key::GlassTintDesc,
+            Key::GlassBlur,
+        ] {
+            assert_ne!(text(Lang::Id, key), text(Lang::En, key), "{key:?}");
+            for lang in [Lang::Id, Lang::En] {
+                assert!(!text(lang, key).contains('\u{2014}'), "{key:?}");
+            }
         }
     }
 
@@ -13481,7 +13726,7 @@ mod tests {
             assert_eq!(lit, Some(0));
             // Primary is the choice: only its entry is selected.
             assert_eq!(r.iter().map(|x| x.2).collect::<Vec<_>>(), [true, false]);
-            assert_eq!(l.cards[2].h, monitor_block_h(&s, 2) + 5.0 * ROW_H);
+            assert!(l.cards[2].h >= monitor_block_h(&s, 2) + 8.0 * ROW_H);
             // The entry says what it is: "1 · name" and the size, primary tagged.
             assert!(has_text(&l, "1 \u{b7} Generic PnP Monitor"));
             let size = text(lang, Key::MonitorPrimaryTag);
@@ -13576,7 +13821,7 @@ mod tests {
             .hits();
             assert!(hits.is_empty());
             assert_eq!(map_of(&l).unwrap().2, Some(1));
-            assert_eq!(l.cards[2].h, monitor_block_h(&s, 5) + 5.0 * ROW_H);
+            assert!(l.cards[2].h >= monitor_block_h(&s, 5) + 8.0 * ROW_H);
         }
         // With no list at all the saved monitor is still shown.
         let s = State {
