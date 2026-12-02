@@ -2116,11 +2116,12 @@ mod tests {
                         .into_iter()
                         .chain(sleepy)
                     {
-                        let f = face(expr, false);
                         let waves: &[f32] = if expr == Expr::Wave { &[-1.0, 0.0, 1.0] } else { &[0.0] };
                         let hops: &[f32] = if m == Mascot::Falk { &[0.0, HOP_PX] } else { &[0.0] };
                         // The corgi flaps its ears on a done notice.
                         let flaps: &[f32] = if m == Mascot::Corgi { &[0.0, FLAP_DEG] } else { &[0.0] };
+                        // Blinking, its standing left ear twitches out.
+                        let blinks: &[bool] = if m == Mascot::Corgi { &[false, true] } else { &[false] };
                         let motions: &[Pose] = if sleepy.contains(&expr) {
                             &[
                                 Pose::default(),
@@ -2131,13 +2132,15 @@ mod tests {
                             &[Pose::default()]
                         };
                         for &wave in waves {
-                            for &flap in flaps {
+                            for (&flap, &blink) in flaps.iter().flat_map(|f| blinks.iter().map(move |b| (f, b))) {
+                            let f = face(expr, blink);
                             for (&hop, &motion) in hops.iter().flat_map(|h| motions.iter().map(move |p| (h, p))) {
                                 let pose = Pose {
                                     waving: expr == Expr::Wave,
                                     wave,
                                     hop_px: hop,
                                     ear_flap: flap,
+                                    blink,
                                     ..motion
                                 };
                                 let check = |what: &str, p: (f32, f32), mark: bool| {
@@ -2145,7 +2148,7 @@ mod tests {
                                     let y = y - hop;
                                     assert!(
                                         shape_contains(style, n, x, y),
-                                        "{m:?} {style:?} {size:?} {expr:?} wave {wave} hop {hop} flap {flap} yawn {:?} nod {} {what}: ({x}, {y}) leaves the notice {n:?}", pose.yawn, pose.nod_dip
+                                        "{m:?} {style:?} {size:?} {expr:?} wave {wave} hop {hop} flap {flap} blink {blink} yawn {:?} nod {} {what}: ({x}, {y}) leaves the notice {n:?}", pose.yawn, pose.nod_dip
                                     );
                                 };
                                 for p in body_outline(m, &f, expr, &pose, 0.0) {
@@ -3390,8 +3393,10 @@ mod tests {
                             for (vx, vy) in glances {
                                 for lift in paws {
                                     // The octopus's typing arms follow the paw lift.
+                                    // Blinking, the corgi's left ear twitches out.
                                     let pose = Pose {
                                         paw_lift: lift,
+                                        blink,
                                         ..Pose::default().glancing(vx, vy)
                                     };
                                     let check = |what: &str, (x, y): (f32, f32)| {
