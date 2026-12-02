@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kaca Bening</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&display=swap">
+<style>
+/* One review sheet: pick a wallpaper, then compare three rows (what ships
+   now, A, B), each with the closed notch and the open Shortcuts panel.
+   Page chrome follows the viewer's theme; the scenes are fixed screens. */
+:root {
+  --bg: #F3EEE8; --fg: #1E1814; --muted: #5E5248; --line: #DCD2C6; --card: #FBF8F4;
+  --accent: #B5481F; --on-accent: #FFFBF5;
+  --font: "DM Sans", "Segoe UI", system-ui, sans-serif;
+  --ink: #17120F; --cream: #F4EDE4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14100E; --fg: #F1E9DF; --muted: #B3A595; --line: #3A2F28; --card: #1D1714;
+    --accent: #F08A5E; --on-accent: #17120F; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14100E; --fg: #F1E9DF; --muted: #B3A595; --line: #3A2F28; --card: #1D1714;
+  --accent: #F08A5E; --on-accent: #17120F; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font);
+  font-size: 15px; line-height: 1.55; padding: 0 16px 64px;
+}
+.wrap { max-width: 1120px; margin: 0 auto; }
+h1 { font-size: clamp(28px, 5vw, 42px); letter-spacing: -0.02em; line-height: 1.15; margin: 32px 0 8px; }
+h2 { font-size: 22px; margin: 0; line-height: 1.25; }
+p { margin: 0; max-width: 70ch; }
+.muted { color: var(--muted); }
+.lead { margin-bottom: 20px; }
+
+.controls {
+  position: sticky; top: 0; z-index: 5; background: var(--bg);
+  padding: 8px 0; border-bottom: 1px solid var(--line); margin-bottom: 24px;
+}
+.bar { padding: 4px 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.bar span { font-weight: 500; margin-right: 4px; }
+.bar button {
+  font: inherit; font-size: 14px; min-height: 44px; padding: 0 16px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer;
+}
+.bar button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.bar button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.row { padding: 20px 0 28px; border-bottom: 1px solid var(--line); }
+.row header { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; margin-bottom: 12px; }
+.tag { font-size: 13px; font-weight: 500; color: var(--accent); }
+.scenes { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+@media (max-width: 760px) { .scenes { grid-template-columns: 1fr; } }
+.note { margin-top: 10px; font-size: 14px; }
+
+/* A scene is a piece of screen, 560 units wide; everything inside is sized
+   in those units so it scales with the column. */
+.frame { container-type: inline-size; border-radius: 10px; overflow: hidden; }
+.screen { --u: calc(100cqw / 560); position: relative; width: 100%; }
+.closed .screen { aspect-ratio: 560 / 150; }
+.open .screen { aspect-ratio: 560 / 300; }
+
+/* Wallpapers */
+.screen { background: var(--wall); }
+[data-wall="olive"] .screen {
+  --wall:
+    radial-gradient(circle at 50% 118%, #C9DCC2 0 21%, #9DB394 27%, transparent 33%),
+    radial-gradient(1.5px 1.5px at 12% 30%, #fff 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 80% 22%, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 66% 64%, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 28% 72%, #fff 50%, transparent 51%),
+    radial-gradient(ellipse at 15% 20%, #8A8169 0%, transparent 45%),
+    linear-gradient(160deg, #6C6552, #756D58 45%, #5E5644);
+}
+[data-wall="dark"] .screen {
+  --wall:
+    radial-gradient(1.5px 1.5px at 20% 40%, #9FB4D0 50%, transparent 51%),
+    radial-gradient(1px 1px at 75% 30%, #9FB4D0 50%, transparent 51%),
+    radial-gradient(ellipse at 70% 90%, #1D2A3C 0%, transparent 55%),
+    linear-gradient(180deg, #05070A, #0D1219 60%, #101820);
+}
+[data-wall="light"] .screen {
+  --wall:
+    linear-gradient(#C6E4FF, #C6E4FF) 0 0 / 100% 12% no-repeat,
+    repeating-linear-gradient(180deg, transparent 0 calc(var(--u) * 22), #D6D6D6 calc(var(--u) * 22) calc(var(--u) * 26)) calc(var(--u) * 60) calc(var(--u) * 50) / 60% 80% no-repeat,
+    #F3F3F3;
+}
+[data-wall="mixed"] .screen {
+  --wall:
+    linear-gradient(90deg, #FFFFFF 0 46%, #2B2B2B 46%);
+}
+
+/* The island. Rounded with border-radius only, never clip-path. */
+.glass {
+  position: absolute; left: 50%; top: 0; transform: translateX(-50%);
+  border-radius: 0 0 calc(var(--u) * var(--r)) calc(var(--u) * var(--r));
+  backdrop-filter: blur(calc(var(--u) * var(--blur))) saturate(var(--sat)) brightness(var(--bri));
+  -webkit-backdrop-filter: blur(calc(var(--u) * var(--blur))) saturate(var(--sat)) brightness(var(--bri));
+  background: var(--tint);
+  box-shadow: inset 0 0 0 calc(var(--u) * 1) rgba(255, 255, 255, var(--rim));
+  color: var(--text);
+  overflow: hidden;
+}
+.closed .glass { --r: 16; width: calc(var(--u) * 190); height: calc(var(--u) * 34); }
+.open .glass { --r: 26; width: calc(var(--u) * 520); height: calc(var(--u) * 262); }
+.glass::after { /* the bottom sheen, then any edge colour */
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(to top, rgba(255, 255, 255, var(--sheen)), transparent calc(var(--u) * 14));
+  box-shadow: var(--fringe, none);
+}
+
+/* Polarity of the glass, set per scene by the script. */
+/* Secondary text on the thinnest tint is pulled toward the primary until it
+   passes 4.5:1 (glass_ink), so on glass it sits close to the primary. */
+.smoke { --text: #F4EDE4; --sub: #EDE4D8; --tile: rgba(255, 255, 255, 0.08); --tile-hi: rgba(255, 255, 255, 0.22); --rim: 0.28; --sheen: 0.06; }
+.frost { --text: #17120F; --sub: #17120F; --tile: rgba(255, 255, 255, 0.30); --tile-hi: rgba(255, 255, 255, 0.85); --rim: 0.6; --sheen: 0.12; }
+.now   { --text: #17120F; --sub: #3F362F; --tile: rgba(255, 251, 245, 0.72); --tile-hi: rgba(255, 255, 255, 0.8); --rim: 0.7; --sheen: 0.7;
+         --fringe: inset calc(var(--u) * 3) 0 calc(var(--u) * 3) calc(var(--u) * -1) rgba(255, 150, 190, 0.55),
+                   inset calc(var(--u) * -3) 0 calc(var(--u) * 3) calc(var(--u) * -1) rgba(110, 200, 255, 0.6); }
+
+.pill-row {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  gap: calc(var(--u) * 6); font-size: calc(var(--u) * 13); font-weight: 500;
+  font-variant-numeric: tabular-nums; padding-top: calc(var(--u) * 2);
+}
+.mascot { /* a stand-in for the corgi, not the real mascot */
+  width: calc(var(--u) * 18); height: calc(var(--u) * 18); border-radius: 50%;
+  background: #F5873A; box-shadow: inset 0 calc(var(--u) * -5) 0 #FFFAF3;
+}
+.panel { position: absolute; inset: calc(var(--u) * 14) calc(var(--u) * 16) calc(var(--u) * 12); display: flex; flex-direction: column; }
+.panel h3 { margin: 0 0 calc(var(--u) * 10); font-size: calc(var(--u) * 19); font-weight: 700; line-height: 1.2; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: calc(var(--u) * 8); flex: 1; }
+.tile {
+  border-radius: calc(var(--u) * 12); background: var(--tile);
+  box-shadow: inset 0 calc(var(--u) * 1) 0 var(--tile-hi);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(var(--u) * 6);
+  font-size: calc(var(--u) * 11.5);
+}
+.tile svg { width: calc(var(--u) * 20); height: calc(var(--u) * 20); fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.dots { display: flex; justify-content: center; gap: calc(var(--u) * 5); margin-top: calc(var(--u) * 8); }
+.dots i { width: calc(var(--u) * 5); height: calc(var(--u) * 5); border-radius: 50%; background: var(--sub); opacity: .55; }
+.dots i:first-child { opacity: 1; background: var(--text); }
+
+/* Calendar and Pomodoro. In "now" every loose text run gets its own cream
+   plate (.t), as the shipped build does; A and B draw text on the glass. */
+.now .t { background: rgba(255, 251, 245, 0.72); box-shadow: inset 0 calc(var(--u) * 1) 0 rgba(255, 255, 255, .8);
+  border-radius: calc(var(--u) * 6); padding: calc(var(--u) * 2) calc(var(--u) * 6); }
+.cal { position: absolute; inset: calc(var(--u) * 12) calc(var(--u) * 16) calc(var(--u) * 12); display: grid;
+  grid-template-columns: 1.15fr 1fr; gap: calc(var(--u) * 14); font-size: calc(var(--u) * 11); }
+.cal .head { display: flex; align-items: center; gap: calc(var(--u) * 6); margin-bottom: calc(var(--u) * 6); }
+.cal .head b { font-size: calc(var(--u) * 18); margin-right: auto; }
+.btn { width: calc(var(--u) * 20); height: calc(var(--u) * 20); border-radius: calc(var(--u) * 6); background: var(--tile);
+  box-shadow: inset 0 calc(var(--u) * 1) 0 var(--tile-hi); display: grid; place-items: center; font-size: calc(var(--u) * 12); }
+.days { display: grid; grid-template-columns: repeat(7, 1fr); row-gap: calc(var(--u) * 7); text-align: center; }
+.days .wd { color: var(--sub); font-size: calc(var(--u) * 9.5); }
+.days .dim { color: var(--sub); }
+.days .today { justify-self: center; width: calc(var(--u) * 20); height: calc(var(--u) * 20); border-radius: 50%;
+  background: var(--acc); color: var(--on-acc); display: grid; place-items: center; font-weight: 700; }
+.side { border-left: calc(var(--u) * 1) solid var(--tile-hi); padding-left: calc(var(--u) * 12); display: flex; flex-direction: column; gap: calc(var(--u) * 10); align-items: flex-start; }
+.side .date { color: var(--sub); }
+.cta { background: var(--acc); color: var(--on-acc); border-radius: calc(var(--u) * 8); padding: calc(var(--u) * 6) calc(var(--u) * 30); font-weight: 500; }
+.pomo { position: absolute; inset: calc(var(--u) * 12) calc(var(--u) * 16) calc(var(--u) * 12); }
+.pomo > b { font-size: calc(var(--u) * 18); display: inline-block; }
+.pomo .set { position: absolute; right: 0; top: 0; font-size: calc(var(--u) * 11); }
+.ring { position: absolute; left: calc(var(--u) * 24); top: calc(var(--u) * 40); width: calc(var(--u) * 180); height: calc(var(--u) * 180);
+  border-radius: 50%; box-shadow: inset 0 0 0 calc(var(--u) * 6) var(--tile); display: grid; place-content: center; text-align: center; }
+.ring .big { font-size: calc(var(--u) * 44); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.ring .lab { font-size: calc(var(--u) * 9.5); letter-spacing: .06em; color: var(--sub); margin-top: calc(var(--u) * 6); justify-self: center; }
+.ctl { position: absolute; left: calc(var(--u) * 250); top: calc(var(--u) * 50); display: flex; flex-direction: column; gap: calc(var(--u) * 14); font-size: calc(var(--u) * 11); align-items: flex-start; }
+.ctl .row3 { display: flex; gap: calc(var(--u) * 14); align-items: center; }
+.ctl .r { width: calc(var(--u) * 36); height: calc(var(--u) * 36); border-radius: 50%; background: var(--tile); box-shadow: inset 0 calc(var(--u) * 1) 0 var(--tile-hi); display: grid; place-items: center; }
+.ctl .play { width: calc(var(--u) * 54); height: calc(var(--u) * 54); border-radius: 50%; background: var(--acc); color: var(--on-acc); display: grid; place-items: center; font-size: calc(var(--u) * 16); }
+.smoke { --acc: #9CC49A; --on-acc: #17120F; }
+.frost, .now { --acc: #2E5A34; --on-acc: #FFFBF5; }
+
+.facts { margin-top: 32px; display: grid; gap: 20px; }
+.facts h2 { margin-bottom: 6px; }
+.facts ul { margin: 6px 0 0; padding-left: 20px; max-width: 72ch; }
+.facts li + li { margin-top: 4px; }
+table { border-collapse: collapse; font-size: 14px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 500; color: var(--muted); }
+.scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-cam" viewBox="0 0 24 24"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 5V3.5h6V5M9 11h6M9 15h4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M15.5 15.5 20 20"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5V18h18V9H11L9 6.5H3z"/></symbol>
+  <symbol id="i-calc" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M9 7h6M9 12h.01M12 12h.01M15 12h.01M9 16h.01M12 16h.01M15 16h.01"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M6 12h3l2-4 2 8 2-4h3"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="6" y="10.5" width="12" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></symbol>
+</svg>
+
+<div class="wrap">
+  <h1>Kaca bening</h1>
+  <p class="lead muted">Notch Kaca sekarang kelihatan seperti pelat krem. Di sini tampilan sekarang dibandingkan dengan dua usulan, di atas beberapa jenis wallpaper. Tiap usulan sudah dihitung supaya teksnya tetap lolos kontras.</p>
+
+  <div class="controls">
+  <div class="bar walls" role="group" aria-label="Wallpaper">
+    <span>Wallpaper:</span>
+    <button type="button" data-wall="olive" aria-pressed="true">Gelap zaitun (punya kamu)</button>
+    <button type="button" data-wall="dark" aria-pressed="false">Sangat gelap</button>
+    <button type="button" data-wall="light" aria-pressed="false">Terang</button>
+    <button type="button" data-wall="mixed" aria-pressed="false">Campur</button>
+  </div>
+  <div class="bar pages" role="group" aria-label="Halaman panel">
+    <span>Halaman:</span>
+    <button type="button" data-page="tiles" aria-pressed="true">Shortcuts</button>
+    <button type="button" data-page="cal" aria-pressed="false">Kalender</button>
+    <button type="button" data-page="pomo" aria-pressed="false">Pomodoro</button>
+  </div>
+  </div>
+
+  <main id="rows" data-wall="olive"></main>
+
+  <section class="facts">
+    <div>
+      <h2>Kenapa ada merah dan biru</h2>
+      <p>Itu memang digambar: garis pink 3 dip di tepi kiri dan cyan di tepi kanan, sebagai efek pembiasan. Di kedua usulan garis itu dihapus. Yang tersisa cuma garis putih tipis 1 dip di tepi.</p>
+    </div>
+    <div>
+      <h2>Kenapa tulisan di panel jadi tempelan</h2>
+      <p>Di panel kaca, tiap teks yang nggak duduk di tile otomatis dapat pelat krem seukuran teksnya. Tanggal, judul, label, semuanya. Pelat itu yang bikin kayak stiker dan kadang nabrak tombol atau tepi panel. Di A dan B pelat per teks dihapus. Teks duduk langsung di kaca, dan tint panel dihitung dari piksel terburuk di belakang panel supaya teksnya tetap lolos kontras. Tombol dan tile tetap punya isian tipis karena itu memang bentuk tombolnya.</p>
+    </div>
+    <div>
+      <h2>Kenapa sekarang jadi krem</h2>
+      <ul>
+        <li>Kepekatan kaca di setelan kamu ada di 80, angka paling pekat. Warna panel di screenshot kamu (#E0D6C4) pas dengan wallpaper ditambah krem 80 %.</li>
+        <li>Di angka bawaan (20) pun notch tertutup naik sendiri sampai krem 55 %, karena teksnya gelap dan harus lolos kontras di atas piksel paling gelap.</li>
+        <li>Tiap tile ditutup pelat krem 72 %, jadi kacanya cuma kelihatan di sela-sela tile.</li>
+        <li>Latar dicerahkan 1,12× dan diberi kilap putih di bawah, jadi warnanya makin pucat.</li>
+      </ul>
+    </div>
+    <div>
+      <h2>Tint yang dibutuhkan per wallpaper</h2>
+      <p class="muted">Tint paling tipis supaya teks reguler tetap 4,8:1 di piksel terburuk di bawah notch.</p>
+      <div class="scroll">
+      <table>
+        <thead><tr><th>Wallpaper</th><th>Kaca gelap, teks krem</th><th>Kaca terang, teks gelap</th></tr></thead>
+        <tbody>
+          <tr><td>Gelap zaitun, notch</td><td>11 %</td><td>26 %</td></tr>
+          <tr><td>Gelap zaitun, panel kena bulan (dengan tile)</td><td>53 %</td><td>33 %</td></tr>
+          <tr><td>Sangat gelap</td><td>0 %</td><td>51 %</td></tr>
+          <tr><td>Terang</td><td>63 %</td><td>0 %</td></tr>
+          <tr><td>Campur putih dan gelap</td><td>64 %</td><td>42 %</td></tr>
+        </tbody>
+      </table>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+// Per wallpaper: the tint each row draws, as [polarity, alpha] for the
+// closed notch and the open panel. "now" is the shipped build at the
+// owner's setting (cream 80 %, blur 48). A and B are the computed minimums
+// with a floor (12 % smoke, 15 % frost), blur 20.
+const PLAN = {
+  olive: { a: [["smoke", 0.12], ["smoke", 0.53]], b: [["frost", 0.26], ["frost", 0.33]] },
+  dark:  { a: [["smoke", 0.12], ["smoke", 0.12]], b: [["frost", 0.51], ["frost", 0.51]] },
+  light: { a: [["frost", 0.15], ["frost", 0.15]], b: [["frost", 0.15], ["frost", 0.15]] },
+  mixed: { a: [["frost", 0.42], ["frost", 0.42]], b: [["frost", 0.42], ["frost", 0.42]] },
+};
+const ROWS = [
+  { key: "now", name: "Sekarang", tag: "Build main, setelan kamu",
+    say: "Krem 80 %, tile krem 72 %, blur 48, garis pink dan cyan di tepi." },
+  { key: "a", name: "A. Ikut latar", tag: "Saran aku",
+    say: "Wallpaper gelap: kaca berasap dengan teks krem. Wallpaper terang: kaca bening putih dengan teks gelap. Tint setipis yang dibutuhkan kontras." },
+  { key: "b", name: "B. Tetap terang, tipis", tag: "",
+    say: "Selalu kaca putih dengan teks gelap, tint setipis yang dibutuhkan. Di wallpaper sangat gelap kacanya jadi putih susu." },
+];
+const TILES = [["i-cam","Screenshot"],["i-clip","Clipboard"],["i-search","Search"],["i-folder","Explorer"],
+               ["i-calc","Calculator"],["i-pulse","Task Manager"],["i-lock","Lock screen"],["i-music","Music"]];
+
+function look(row, which, wall) {
+  if (row.key === "now") {
+    return { cls: "now", tint: "rgba(244, 237, 228, 0.80)", blur: 40, sat: 2, bri: 1.12 };
+  }
+  const [pol, a] = PLAN[wall][row.key][which];
+  const rgb = pol === "smoke" ? "23, 18, 15" : "255, 251, 245";
+  return { cls: pol, tint: `rgba(${rgb}, ${a})`, blur: 20, sat: 1.5, bri: 1 };
+}
+function glass(l, inner, label) {
+  return `<div class="glass ${l.cls}" role="img" aria-label="${label}"
+    style="--tint:${l.tint};--blur:${l.blur};--sat:${l.sat};--bri:${l.bri}">${inner}</div>`;
+}
+const t = s => `<span class="t">${s}</span>`;
+const PAGES = {
+  tiles: () => {
+    const tiles = TILES.map(([i, s]) => `<div class="tile"><svg aria-hidden="true"><use href="#${i}"/></svg>${s}</div>`).join("");
+    return `<div class="panel"><h3>${t("Shortcuts")}</h3><div class="tiles">${tiles}</div>
+      <div class="dots">${"<i></i>".repeat(12)}</div></div>`;
+  },
+  cal: () => {
+    const wd = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map(d => `<span class="wd">${t(d)}</span>`).join("");
+    let days = "";
+    for (let i = 0; i < 42; i++) {
+      const n = i === 0 ? 30 : i <= 31 ? i : i - 31;
+      const dim = i === 0 || i > 31;
+      days += i === 3 ? `<span class="today">3</span>` : `<span class="${dim ? "dim" : ""}">${t(n)}</span>`;
+    }
+    return `<div class="cal"><div>
+        <div class="head"><b>${t("December 2026")}</b><span class="btn">‹</span><span class="btn">›</span></div>
+        <div class="days">${wd}${days}</div></div>
+      <div class="side"><span class="date">${t("Thursday, 3 December")}</span>
+        <span class="cta">Connect Google</span><span>${t("+ Add event")}</span></div></div>`;
+  },
+  pomo: () => `<div class="pomo"><b>${t("Pomodoro")}</b><span class="set">${t("25 · 5 · 15 min")}</span>
+      <div class="ring"><span class="big">${t("25:00")}</span><span class="lab">${t("FOCUS")}</span></div>
+      <div class="ctl"><span>${t("Session 1 of 4")}</span>
+        <div class="row3"><span class="r">↺</span><span class="play">▶</span><span class="r">⏭</span></div>
+        <span>${t("Next: Break · 5 min")}</span></div></div>`,
+};
+let page = "tiles", wallNow = "olive";
+function render(wall) {
+  wallNow = wall;
+  const pct = (row, i) => row.key === "now" ? "80 %" : Math.round(PLAN[wall][row.key][i][1] * 100) + " %";
+  document.getElementById("rows").innerHTML = ROWS.map(row => {
+    const lc = look(row, 0, wall), lp = look(row, 1, wall);
+    const pill = `<div class="pill-row"><span class="mascot"></span><span>00:09</span></div>`;
+    const panel = PAGES[page]();
+    const where = row.key === "now" ? "" :
+      `<p class="note muted">Notch: ${lc.cls === "smoke" ? "kaca gelap" : "kaca terang"} ${pct(row, 0)}. Panel: ${lp.cls === "smoke" ? "kaca gelap" : "kaca terang"} ${pct(row, 1)}.</p>`;
+    return `<section class="row" aria-labelledby="h-${row.key}">
+      <header><h2 id="h-${row.key}">${row.name}</h2>${row.tag ? `<span class="tag">${row.tag}</span>` : ""}</header>
+      <p class="muted">${row.say}</p>
+      <div class="scenes" style="margin-top:12px">
+        <div class="frame closed"><div class="screen">${glass(lc, pill, row.name + ", notch tertutup")}</div></div>
+        <div class="frame open"><div class="screen">${glass(lp, panel, row.name + ", panel " + page)}</div></div>
+      </div>${where}
+    </section>`;
+  }).join("");
+  document.getElementById("rows").dataset.wall = wall;
+}
+document.querySelectorAll(".walls button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".walls button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+  render(b.dataset.wall);
+}));
+document.querySelectorAll(".pages button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".pages button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+  page = b.dataset.page;
+  render(wallNow);
+}));
+// A link like #cal/dark opens on that page and wallpaper.
+{
+  const [p, w] = location.hash.slice(1).split("/");
+  if (PAGES[p]) page = p;
+  const wall = PLAN[w] ? w : "olive";
+  document.querySelectorAll(".pages button").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.page === page)));
+  document.querySelectorAll(".walls button").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.wall === wall)));
+  render(wall);
+}
+</script>
+</body>
+</html>
