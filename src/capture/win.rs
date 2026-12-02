@@ -320,10 +320,18 @@ fn affinity_after(before: u32) -> u32 {
     before
 }
 
-/// Copies `rect` (clipped to the virtual screen) with `hide` left out of the
-/// shot, for the glass backdrop. `hide`'s display affinity is restored to
-/// what it was. `None` when the affinity cannot be set (the window is never
-/// hidden instead: it would flash) or GDI fails.
+/// A window with the affinity `before` must be excluded for a region grab:
+/// one already excluded (Vale's own screen recording sets it) is left as it
+/// is, with no extra DWM frame to wait for and nothing to put back.
+fn must_exclude(before: u32) -> bool {
+    before != WDA_EXCLUDEFROMCAPTURE.0
+}
+
+/// Copies `rect` (clipped to the virtual screen; the glass clips it to the
+/// island's monitor first) with `hide` left out of the shot, for the glass
+/// backdrop. `hide`'s display affinity is restored to what it was. `None`
+/// when the affinity cannot be read or set (the window is never hidden
+/// instead: it would flash) or GDI fails.
 pub fn grab_region(rect: Rect, hide: HWND) -> Option<Frozen> {
     let area = rect.intersect(&virtual_screen());
     if area.is_empty() {
@@ -332,20 +340,23 @@ pub fn grab_region(rect: Rect, hide: HWND) -> Option<Frozen> {
     let (w, h) = (area.w as usize, area.h as usize);
     let mut bgra = vec![0u8; w * h * 4];
     let mut before = 0u32;
-    let have_hide = !hide.is_invalid();
+    let mut excluded = false;
     unsafe {
-        if have_hide {
+        if !hide.is_invalid() {
             // An unreadable affinity cannot be put back; leave the window alone.
             if GetWindowDisplayAffinity(hide, &mut before).is_err() {
                 return None;
             }
-            if SetWindowDisplayAffinity(hide, WDA_EXCLUDEFROMCAPTURE).is_err() {
-                return None;
+            if must_exclude(before) {
+                if SetWindowDisplayAffinity(hide, WDA_EXCLUDEFROMCAPTURE).is_err() {
+                    return None;
+                }
+                excluded = true;
+                let _ = DwmFlush();
             }
-            let _ = DwmFlush();
         }
         let ok = blit_region(area, &mut bgra);
-        if have_hide {
+        if excluded {
             let _ = SetWindowDisplayAffinity(hide, WINDOW_DISPLAY_AFFINITY(affinity_after(before)));
         }
         if !ok {
@@ -552,6 +563,12 @@ mod tests {
             WDA_EXCLUDEFROMCAPTURE.0
         );
         assert_eq!(affinity_after(WDA_NONE.0), WDA_NONE.0);
+    }
+
+    #[test]
+    fn an_excluded_window_is_left_as_it_is() {
+        assert!(!must_exclude(WDA_EXCLUDEFROMCAPTURE.0));
+        assert!(must_exclude(WDA_NONE.0));
     }
 
     #[test]
