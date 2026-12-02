@@ -595,6 +595,14 @@ pub fn tongue_out(expr: Expr, pose: &Pose) -> bool {
     expr != Expr::Yawn && pose.tongue.unwrap_or(expr == Expr::Happy)
 }
 
+/// The "w" mouth shows on every face but while the yawn's own mouth is
+/// open: on Yawn in the still pose (`pose.yawn` `None`, wide open) or while
+/// the yawn is more than shut (`Some(a)`, `a > 0`) it gives way to the
+/// shared yawning mouth; before the yawn opens and once it shuts it is back.
+pub fn corgi_w_mouth(expr: Expr, pose: &Pose) -> bool {
+    expr != Expr::Yawn || pose.yawn.is_some_and(|a| a <= 0.0)
+}
+
 /// The wave paw's turn about `CORGI_PAW_PIVOT`, in degrees.
 pub fn corgi_paw_turn(pose: &Pose) -> f32 {
     CORGI_PAW_TURN.0 + CORGI_PAW_TURN.1 * if pose.waving { pose.wave } else { 0.0 }
@@ -1039,8 +1047,8 @@ impl RobotPainter {
     }
 
     /// The corgi's face marks over the eyes, in `muzzle`: the tongue (on
-    /// Happy, or as a story says: `tongue_out`), the "w" mouth (not on Yawn,
-    /// where the shared yawning mouth shows) and the nose.
+    /// Happy, or as a story says: `tongue_out`), the "w" mouth (not while
+    /// the yawn's own mouth is open: `corgi_w_mouth`) and the nose.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_corgi_face(
         &self,
@@ -1062,7 +1070,7 @@ impl RobotPainter {
                 rt.FillGeometry(&g, brush, None);
             }
             brush.SetColor(&solid(ink.nose, alpha));
-            if expr != Expr::Yawn
+            if corgi_w_mouth(expr, pose)
                 && let Some(g) = self.mascot_path(MascotShape::CorgiMouth)
             {
                 rt.DrawGeometry(&g, brush, CORGI_MOUTH_W, &self.round);
@@ -1509,10 +1517,28 @@ mod tests {
         assert_near(px(&still, 32, 57), 0xFFFAF3); // below it, the chin's white
         // A story's tongue does not show in the yawn.
         assert_eq!(still, render(look, Expr::Yawn, Pose { tongue: Some(true), ..Pose::default() }));
-        // Shut, the yawn's mouth is gone and so is the "w": white under the nose.
-        let shut = render(look, Expr::Yawn, Pose { yawn: Some(0.0), ..Pose::default() });
-        assert_near(px(&shut, 32, 53), 0xFFFAF3);
-        assert_near(px(&shut, 30, 51), 0xFFFAF3);
+    }
+
+    /// Before the yawn opens and once it has shut again the corgi keeps its
+    /// "w" mouth; while the yawn is open (or in the still pose) only the
+    /// yawning mouth shows. Never a tongue.
+    #[test]
+    fn the_corgi_keeps_its_w_mouth_while_the_yawn_is_shut() {
+        let look = corgi(CorgiColor::Jeruk);
+        let yawn = |a: Option<f32>, tongue| render(look, Expr::Yawn, Pose { yawn: a, tongue, ..Pose::default() });
+        let red = |img: &[u32], x, y| px(img, x, y) >> 16;
+        // (32, 49): the "w"'s stem under the nose, above a half-open yawn.
+        let shut = yawn(Some(0.0), None);
+        assert!(red(&shut, 32, 49) < 0x90, "the stem: #{:06X}", px(&shut, 32, 49));
+        assert_near(px(&shut, 32, 53), 0xFFFAF3); // no yawning mouth
+        assert_eq!(shut, yawn(Some(-0.3), None), "shut is shut");
+        assert_eq!(shut, yawn(Some(0.0), Some(true)), "no tongue");
+        let half = yawn(Some(0.5), None);
+        assert!(red(&half, 32, 49) > 0xE0, "no stem: #{:06X}", px(&half, 32, 49));
+        assert_near(px(&half, 32, 52), 0x17120F); // the yawning mouth, half open
+        assert_eq!(half, yawn(Some(0.5), Some(true)), "no tongue");
+        let still = yawn(None, None);
+        assert_near(px(&still, 32, 50), 0x17120F); // the full yawn covers the stem
     }
 
     #[test]
