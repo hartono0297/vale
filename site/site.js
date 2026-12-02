@@ -251,14 +251,15 @@
   }
 
   /* ---------- the mascot and its coat ----------
-     Three mascots: the cat, the cockatiel (falk) and the octopus (octo). The
-     choice is data-mascot on <html> (CSS shows the matching <use> in the notch).
+     Four mascots: the cat, the cockatiel (falk), the octopus (octo) and the corgi.
+     The choice is data-mascot on <html> (CSS shows the matching <use> in the notch).
      Each mascot keeps its own coat in custom properties on <html>: the cat's
      seven (--coat --earl --earr --eye --rim --pa, and --tip for the go-to-top
      tail's tip) ALWAYS hold the cat's coat, even while another mascot is picked,
      because the walking cat, the tail, the story cat and the wish stay cat-only;
-     --fk-body --fk-face --fk-crest --fk-cheek hold the cockatiel's and --oc-body
-     --oc-spot the octopus's. DECIDED for the site: Black has the #75675B rim and
+     --fk-body --fk-face --fk-crest --fk-cheek hold the cockatiel's, --oc-body
+     --oc-spot the octopus's and --cg-head --cg-earr --cg-inner --cg-inr --cg-fold
+     --cg-white --cg-blush --cg-pa the corgi's (--cg-patch is a constant in :root). DECIDED for the site: Black has the #75675B rim and
      amber eyes (the app's own rim is #8E7CB8). The brand logo and the header brand
      stay terracotta. tint is the notch tint for that coat. Storage is only a
      convenience: blocked or missing storage means Cat and each mascot's default. */
@@ -290,6 +291,18 @@
         purple: { label: 'Purple', body: '#A98BD6', tint: '#A98BD6' },
         sea: { label: 'Sea blue', body: '#5FA8C9', tint: '#5FA8C9' }
       }
+    },
+    /* The corgi's four coats are the app's "Cerah" palette. inr (the right inner
+       ear on Merle mixes the patch and the inner), fold and blush are precomputed
+       from the spec's mixes; tint is the head colour and follows notch_colour::tint. */
+    corgi: {
+      label: 'Corgi', def: 'jeruk',
+      coats: {
+        jeruk: { label: 'Orange', head: '#F5873A', earr: '#F5873A', inner: '#FFC2A2', inr: '#FFC2A2', fold: '#D37432', white: '#FFFAF3', blush: '#EF745A', pa: '0', tint: '#F5873A' },
+        karamel: { label: 'Caramel', head: '#DB9450', earr: '#DB9450', inner: '#F6C99E', inr: '#F6C99E', fold: '#BC7F45', white: '#FFF8EE', blush: '#E27A65', pa: '0', tint: '#DB9450' },
+        merle: { label: 'Blue merle', head: '#A9B4C6', earr: '#4A5168', inner: '#EFC3C9', inr: '#948494', fold: '#404659', white: '#FFFAF3', blush: '#C98AA0', pa: '1', tint: '#A9B4C6' },
+        krem: { label: 'Cream', head: '#EEC68C', earr: '#EEC68C', inner: '#FFC4B4', inr: '#FFC4B4', fold: '#CDAA78', white: '#FFFBF4', blush: '#EB9383', pa: '0', tint: '#EEC68C' }
+      }
     }
   };
 
@@ -311,7 +324,7 @@
     var group = $('.coats');
     var listeners = [];
     var mascot = 'cat';
-    var coats = { cat: MASCOTS.cat.def, falk: MASCOTS.falk.def, octo: MASCOTS.octo.def };
+    var coats = { cat: MASCOTS.cat.def, falk: MASCOTS.falk.def, octo: MASCOTS.octo.def, corgi: MASCOTS.corgi.def };
     var m;
     for (m in MASCOTS) {
       var saved = readPref('vale-coat-' + m);
@@ -336,9 +349,18 @@
         st.setProperty('--fk-face', k.face);
         st.setProperty('--fk-crest', k.crest);
         st.setProperty('--fk-cheek', k.cheek);
-      } else {
+      } else if (name === 'octo') {
         st.setProperty('--oc-body', k.body);
         st.setProperty('--oc-spot', darken(k.body, 0.18));
+      } else if (name === 'corgi') {
+        st.setProperty('--cg-head', k.head);
+        st.setProperty('--cg-earr', k.earr);
+        st.setProperty('--cg-inner', k.inner);
+        st.setProperty('--cg-inr', k.inr);
+        st.setProperty('--cg-fold', k.fold);
+        st.setProperty('--cg-white', k.white);
+        st.setProperty('--cg-blush', k.blush);
+        st.setProperty('--cg-pa', k.pa);
       }
     }
     /* Pages without the chips (privacy, terms, 404) only wear the stored cat
@@ -406,8 +428,8 @@
      #F4EDE4 holds 5:1 and the caption colour #A89A8B holds 4.5:1 on the result
      (no accent cap: the site's notch has no accent glyph on it). faceFill is
      the colour Face fills the notch with (the app's peek_face fill): the cat's
-     coat, the cockatiel's face colour, the octopus's body; faceInk is #17120F
-     where it holds 4.5:1 on that fill, else cream. */
+     coat, the cockatiel's face colour, the octopus's body, the corgi's head; faceInk
+     is #17120F where it holds 4.5:1 on that fill, else cream. */
   var N_SURFACE = '#17120F';
   var N_CREAM = '#F4EDE4';
   var N_CAPTION = '#A89A8B';
@@ -438,7 +460,7 @@
     return N_SURFACE;
   }
   function faceFill(mascot, k) {
-    return mascot === 'cat' ? k.coat : mascot === 'falk' ? k.face : k.body;
+    return mascot === 'cat' ? k.coat : mascot === 'falk' ? k.face : mascot === 'corgi' ? k.head : k.body;
   }
   function faceInk(fill) { return contrastOf(N_SURFACE, fill) >= 4.5 ? N_SURFACE : N_CREAM; }
 
@@ -1090,13 +1112,13 @@
      bubbles "make a wish" and "granted", meteors, and a constellation of the
      cat's head behind it. Reduced motion: no jump, sparks, vibration, meteors
      or constellation; bubbles and eye changes still work.
-     The same svg holds the cockatiel and the octopus (html[data-mascot] shows
-     one body and its eyes: the app's smaller pills for those two, with a
+     The same svg holds the cockatiel, the octopus and the corgi (html[data-mascot] shows
+     one body and its eyes: the app's smaller pills for those three, with a
      smaller glance, see GLANCE), and all of the above works for them too,
      except the ear twitch and the wish, which stay the cat's: with another
      mascot five presses are five pokes. Picking another mascot ends a drag
      (it springs home) and cancels a running wish (the stars fade). */
-  var HERO_LABELS = { cat: 'Vale’s cat', falk: 'Falk, Vale’s cockatiel', octo: 'Vale’s octopus' };
+  var HERO_LABELS = { cat: 'Vale’s cat', falk: 'Falk, Vale’s cockatiel', octo: 'Vale’s octopus', corgi: 'Vale’s corgi' };
   function initHeroCat() {
     var wrap = $('#cat-wrap');
     var stage = $('#hero-cat');
@@ -1174,7 +1196,7 @@
 
     /* ----- poke, and the wish after five presses within 2 s ----- */
     /* Poke words, one list per mascot (the cockatiel does not meow). */
-    var SAYS = { cat: ['mrrp!', 'meow', 'hi!', 'nya~'], falk: ['chirp!', 'hi!', 'tweet'], octo: ['blub', 'hi!', 'boop'] };
+    var SAYS = { cat: ['mrrp!', 'meow', 'hi!', 'nya~'], falk: ['chirp!', 'hi!', 'tweet'], octo: ['blub', 'hi!', 'boop'], corgi: ['wuf!', 'arf', 'hi!', 'boop'] };
     var sayAt = 0;
     var presses = [];
     var looking = false;
@@ -1393,11 +1415,13 @@
        down caps the downward move so the pills stay on the face: the
        cockatiel's bottom (180) at most 182, just past the cheeks' centre line
        178; the octopus's (168 once lifted 12) at most 176, 8 above the
-       mantle's bottom 184. */
+       mantle's bottom 184; the corgi's pill bottom (180) ends at most 182,
+       above its white cheeks (top 182.4) and the blush (186.8). */
     var GLANCE = {
       cat: { s: 1, down: Infinity },
       falk: { s: 22.4 / 26, down: 2 },
-      octo: { s: 22.4 / 26, down: 8 }
+      octo: { s: 22.4 / 26, down: 8 },
+      corgi: { s: 22.4 / 26, down: 2 }
     };
     var catFx = {
       near: true,
@@ -1975,15 +1999,15 @@
     });
   }
 
-  /* Mascots: three mini notches. The pointer over one shrinks it to that
+  /* Mascots: four mini notches. The pointer over one shrinks it to that
      mascot's eyes (touch: a tap toggles). "Play a story" acts out one short
-     story per notch, one after another. The coats come from the same custom
+     story per notch, one after another, 3 s each (12 s in all). The coats come from the same custom
      properties as the hero, and the hero's pick is outlined in CSS. */
   function initMascotCard() {
     var card = playCard('mascots');
     var slots = card ? $$('.ms', card) : [];
     var btn = card && $('[data-act="story"]', card);
-    if (slots.length !== 3 || !btn) return;
+    if (slots.length !== 4 || !btn) return;
     var SVGNS = 'http://www.w3.org/2000/svg';
     var running = false;
     var items = slots.map(function (slot) {
@@ -2033,7 +2057,10 @@
 
     /* ----- stories ----- */
     var STORY_MS = 3000;
-    function actor(sym, size, flip) {
+    /* inline: copy the symbol's nodes into the svg instead of a <use>, so parts
+       of it (the corgi's ears) can be animated on their own. The copies hold
+       no id; url(#corgi-clip) points at the sprite's clip. */
+    function actor(sym, size, flip, inline) {
       var svg = doc.createElementNS(SVGNS, 'svg');
       svg.setAttribute('class', 'st-actor');
       svg.setAttribute('viewBox', '0 0 256 256');
@@ -2043,9 +2070,14 @@
       svg.setAttribute('focusable', 'false');
       var g = doc.createElementNS(SVGNS, 'g');
       if (flip) g.setAttribute('transform', 'rotate(180 128 128)');
-      var use = doc.createElementNS(SVGNS, 'use');
-      use.setAttribute('href', '#' + sym);
-      g.appendChild(use);
+      if (inline) {
+        var src = doc.getElementById(sym).childNodes;
+        for (var k = 0; k < src.length; k++) g.appendChild(src[k].cloneNode(true));
+      } else {
+        var use = doc.createElementNS(SVGNS, 'use');
+        use.setAttribute('href', '#' + sym);
+        g.appendChild(use);
+      }
       svg.appendChild(g);
       return svg;
     }
@@ -2097,6 +2129,28 @@
         a.style.transformOrigin = '50% 40%';
         it.slot.appendChild(a);
         if (motion && a.animate) a.animate([{ transform: 'scale(.55)', opacity: 0 }, { transform: 'scale(1)', opacity: 1, offset: 0.15 }, { transform: 'scale(.93)', offset: 0.55 }, { transform: 'scale(1)' }], { duration: 900, iterations: Infinity, easing: 'ease-in-out' });
+        return [a];
+      },
+      /* The corgi sits where the notch's icon was, chin below the notch's
+         edge: a small hop, and its ears flap outward together (three flaps in
+         600 ms, then 400 ms still). 6 deg is the happy symbol's own turn, so
+         frame 0 matches the still pose; 22 deg is the sheet's flap amplitude. */
+      corgi: function (it, motion) {
+        var c = rel(it.slot, $('.pi > svg', it.slot));
+        var size = 32;
+        var a = actor('corgi-happy', size, false, true);
+        put(a, c.l + c.w / 2 - size / 2, c.t + c.h / 2 - size / 2 + 8);
+        it.slot.appendChild(a);
+        if (motion && a.animate) {
+          a.animate([{ transform: 'none' }, { transform: 'translateY(-5px)', offset: 0.15 }, { transform: 'none', offset: 0.3 }, { transform: 'none' }], { duration: 1000, iterations: Infinity, easing: 'ease-in-out' });
+          [['.cg-el', '76px 124px', -1], ['.cg-er', '180px 124px', 1]].forEach(function (e) {
+            var ear = $(e[0], a);
+            var lo = 'rotate(' + 6 * e[2] + 'deg)';
+            var hi = 'rotate(' + 28 * e[2] + 'deg)';
+            ear.style.transformOrigin = e[1];
+            ear.animate([{ transform: lo }, { transform: hi, offset: 0.1 }, { transform: lo, offset: 0.2 }, { transform: hi, offset: 0.3 }, { transform: lo, offset: 0.4 }, { transform: hi, offset: 0.5 }, { transform: lo, offset: 0.6 }, { transform: lo }], { duration: 1000, iterations: Infinity, easing: 'ease-in-out' });
+          });
+        }
         return [a];
       }
     };

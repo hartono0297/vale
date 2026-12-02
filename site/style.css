@@ -61,15 +61,18 @@
   --rim: transparent;
   --pa: 0;
 
-  /* The cockatiel and the octopus. The cat's own variables above always hold the
-     cat's coat; these hold the other two mascots' (Lutino and Coral by default;
-     --oc-spot is the body mixed 18 % toward black, set by site.js). */
+  /* The cockatiel, the octopus and the corgi. The cat's own variables above always
+     hold the cat's coat; these hold the other three mascots' (Lutino, Coral and
+     Orange by default; --oc-spot is the body mixed 18 % toward black, set by site.js). */
   --fk-body: #F1E4A2;
   --fk-face: #F6D04A;
   --fk-crest: #F6D04A;
   --fk-cheek: #EC6B3A;
   --oc-body: #E87C8E;
   --oc-spot: #BE6674;
+  /* The corgi's variables, Orange by default, written by site.js. */
+  --cg-head: #F5873A; --cg-earr: #F5873A; --cg-inner: #FFC2A2; --cg-inr: #FFC2A2;
+  --cg-fold: #D37432; --cg-white: #FFFAF3; --cg-blush: #EF745A; --cg-patch: #4A5168; --cg-pa: 0;
   /* The go-to-top tail: its tip colour (set with the coat) and its outline. */
   --tip: #F4EDE4;
   --tail-edge: #A89A8B;
@@ -404,10 +407,11 @@ html:not(.js) #notch { display: none; }
 .nc { flex: none; overflow: visible; }
 /* One <use> per mascot in every notch svg and in the typing card; html[data-mascot]
    picks which one shows (no attribute, no script: the cat). */
-.u-falk, .u-octo { display: none; }
-html[data-mascot="falk"] .u-cat, html[data-mascot="falk"] .u-octo,
-html[data-mascot="octo"] .u-cat, html[data-mascot="octo"] .u-falk { display: none; }
-html[data-mascot="falk"] .u-falk, html[data-mascot="octo"] .u-octo { display: inline; }
+.u-falk, .u-octo, .u-corgi { display: none; }
+html[data-mascot="falk"] .u-cat, html[data-mascot="falk"] .u-octo, html[data-mascot="falk"] .u-corgi,
+html[data-mascot="octo"] .u-cat, html[data-mascot="octo"] .u-falk, html[data-mascot="octo"] .u-corgi,
+html[data-mascot="corgi"] .u-cat, html[data-mascot="corgi"] .u-falk, html[data-mascot="corgi"] .u-octo { display: none; }
+html[data-mascot="falk"] .u-falk, html[data-mascot="octo"] .u-octo, html[data-mascot="corgi"] .u-corgi { display: inline; }
 /* Notch colour (the hero picks set html[data-notch-style]; site.js writes
    --n-bottom, --n-face and --n-ink from the mascot's coat, ported from the
    app's notch_colour.rs). Gradient: the surface down to 28 %, then the coat's
@@ -419,11 +423,16 @@ html[data-mascot="falk"] .u-falk, html[data-mascot="octo"] .u-octo { display: in
 .face-marks { flex: none; overflow: visible; fill: var(--n-ink, #17120F); }
 .face-marks g { display: none; }
 .face-marks .fm-cat { display: inline; fill: var(--eye); }
-html[data-mascot="falk"] .face-marks .fm-cat, html[data-mascot="octo"] .face-marks .fm-cat { display: none; }
-html[data-mascot="falk"] .face-marks .fm-falk, html[data-mascot="octo"] .face-marks .fm-octo { display: inline; }
+html[data-mascot="falk"] .face-marks .fm-cat, html[data-mascot="octo"] .face-marks .fm-cat, html[data-mascot="corgi"] .face-marks .fm-cat { display: none; }
+html[data-mascot="falk"] .face-marks .fm-falk, html[data-mascot="octo"] .face-marks .fm-octo, html[data-mascot="corgi"] .face-marks .fm-corgi { display: inline; }
 .face-marks .fm-cheek { fill: var(--fk-cheek); }
 .face-marks .fm-beak { fill: #D9978F; }
 .face-marks .fm-spot { fill: var(--oc-spot); }
+/* The corgi's marks: the blaze and chin in its white, cheek blush, and the Merle
+   patches (opacity 0 on the other coats); the eyes take the ink like the others. */
+.face-marks .fm-white { fill: var(--cg-white); }
+.face-marks .fm-blush { fill: var(--cg-blush); }
+.face-marks .fm-patch { fill: var(--cg-patch); opacity: var(--cg-pa); }
 html:is([data-notch-style="gradient"], [data-notch-style="face"]) #notch:not(.is-open) {
   background: linear-gradient(to bottom, var(--notch-bg) 0 28%, var(--n-bottom, var(--notch-bg)) 100%);
 }
@@ -435,7 +444,7 @@ html[data-notch-style="face"] #notch[data-state="idle"]:not(.is-open) .clock { c
 /* The cream focus ring would vanish on a light face (1.00 on Calico); the face ink holds 4.5:1 on every fill. */
 html[data-notch-style="face"] #notch[data-state="idle"]:not(.is-open) .notch-face:focus-visible { outline-color: var(--n-ink); }
 /* Calico patches, clipped by the notch like the app's face. */
-html[data-notch-style="face"]:not([data-mascot="falk"], [data-mascot="octo"]) #notch[data-state="idle"]:not(.is-open) .face-patch { display: block; opacity: var(--pa, 0); }
+html[data-notch-style="face"]:not([data-mascot="falk"], [data-mascot="octo"], [data-mascot="corgi"]) #notch[data-state="idle"]:not(.is-open) .face-patch { display: block; opacity: var(--pa, 0); }
 .face-patch { position: absolute; border-radius: 50%; pointer-events: none; }
 .fp-a { left: -8px; top: -10px; width: 26px; height: 26px; background: #E2683C; }
 .fp-b { right: -8px; bottom: -10px; width: 22px; height: 22px; background: #2B2420; }
@@ -579,25 +588,29 @@ html[data-theme="light"] .horizon { background: radial-gradient(closest-side, #F
 .cat.is-held .squint { opacity: 1; }
 .cat.purr { animation: purr .12s linear infinite; }
 @keyframes purr { 50% { translate: 1.5px 0; } }
-/* Three bodies, two sets of eyes. html[data-mascot] (set by site.js; absent
+.cat .cg-tongue { opacity: 0; }
+.cat.purr .cg-tongue { opacity: 1; }
+/* Four bodies, two sets of eyes. html[data-mascot] (set by site.js; absent
    without script, so the cat shows) picks the body and the eyes: the cat's
-   (.ey-cat, the logo's 26 x 46) or the app's pills for the cockatiel and the
-   octopus (.ey-pill, 22.4 x 40 at x 84.8 / 148.8, y 140: the 64 grid times 4).
+   (.ey-cat, the logo's 26 x 46) or the app's pills for the cockatiel, the
+   octopus and the corgi (.ey-pill, 22.4 x 40 at x 84.8 / 148.8, y 140: the 64 grid times 4).
    Their happy arcs are the app's (the falk-happy sprite); the app has no
    squint, so theirs is the cat's scaled to the pills, its outer points pulled
    in 2.4 so the caps clear the cockatiel's cheeks. All open eyes
-   sit in #cat-eyes, which the glance moves. The cockatiel and the octopus have
-   dark eyes whatever the cat's coat (--eye always holds the cat's), and the
-   octopus's face sits 12 units higher, as in its notch symbols. The crest
-   tilts on hover, the cat's ears perk. */
+   sit in #cat-eyes, which the glance moves. The cockatiel, the octopus and the
+   corgi have dark eyes whatever the cat's coat (--eye always holds the cat's),
+   and the octopus's face sits 12 units higher, as in its notch symbols; the
+   corgi's face sits where the cockatiel's does (y 140). The crest tilts on
+   hover, the cat's ears perk; the corgi's ears carry no ear class, so they
+   stay still (cat-only), and its tongue shows only while it purrs. */
 .cat { --eye-dy: 0px; }
 .cat .face { transform: translateY(var(--eye-dy)); }
-.cat .m-falk, .cat .m-octo, .cat .ey-pill,
-html[data-mascot="falk"] .cat .m-cat, html[data-mascot="octo"] .cat .m-cat,
-html[data-mascot="falk"] .cat .ey-cat, html[data-mascot="octo"] .cat .ey-cat { display: none; }
-html[data-mascot="falk"] .cat .m-falk, html[data-mascot="octo"] .cat .m-octo,
-html[data-mascot="falk"] .cat .ey-pill, html[data-mascot="octo"] .cat .ey-pill { display: inline; }
-html[data-mascot="falk"] .cat, html[data-mascot="octo"] .cat { --eye: #17120F; }
+.cat .m-falk, .cat .m-octo, .cat .m-corgi, .cat .ey-pill,
+html[data-mascot="falk"] .cat .m-cat, html[data-mascot="octo"] .cat .m-cat, html[data-mascot="corgi"] .cat .m-cat,
+html[data-mascot="falk"] .cat .ey-cat, html[data-mascot="octo"] .cat .ey-cat, html[data-mascot="corgi"] .cat .ey-cat { display: none; }
+html[data-mascot="falk"] .cat .m-falk, html[data-mascot="octo"] .cat .m-octo, html[data-mascot="corgi"] .cat .m-corgi,
+html[data-mascot="falk"] .cat .ey-pill, html[data-mascot="octo"] .cat .ey-pill, html[data-mascot="corgi"] .cat .ey-pill { display: inline; }
+html[data-mascot="falk"] .cat, html[data-mascot="octo"] .cat, html[data-mascot="corgi"] .cat { --eye: #17120F; }
 html[data-mascot="octo"] .cat { --eye-dy: -12px; }
 .cat .crest { transform-origin: 128px 108px; transition: transform .3s cubic-bezier(.3, 1.6, .5, 1); }
 .stage:hover .crest { transform: rotate(-8deg); }
@@ -620,7 +633,7 @@ html[data-mascot="octo"] .cat { --eye-dy: -12px; }
 .pick, .net button { min-height: 44px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; color: var(--text); font: inherit; font-size: .9375rem; font-weight: 500; cursor: pointer; }
 .pick:hover, .net button:hover { background: color-mix(in srgb, transparent, var(--text) 10%); }
 .pick[aria-pressed="true"], .net button[aria-pressed="true"] { background: var(--text); color: var(--bg); }
-/* Below 20em the Mascot group needs 250 px at 14 px padding; at 10 px it fits 280 px windows on one row. */
+/* Below 20em the buttons get 10 px padding. The four Mascot buttons need 326 px at 14 px padding and 294 at 10, so on a 280 to about 360 px phone the group wraps into two rows inside its rounded box (Download still sits where the fold rule allows). */
 @media (max-width: 19.99em) { .pick { padding: 0 10px; } }
 .coats { display: flex; gap: 0; justify-content: center; margin: 0 0 1.5rem; }
 .coat-chip { position: relative; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
@@ -642,6 +655,12 @@ html[data-mascot="octo"] .cat { --eye-dy: -12px; }
 .coat-chip[data-coat="red"] i { background: #D9505F; }
 .coat-chip[data-coat="purple"] i { background: #A98BD6; }
 .coat-chip[data-coat="sea"] i { background: #5FA8C9; }
+/* The corgi's coats. Merle is two-tone (head and the slate patch, 3.76:1 between
+   the halves); the pale Cream chip keeps its edge from the 1 px control ring. */
+.coat-chip[data-coat="jeruk"] i { background: #F5873A; }
+.coat-chip[data-coat="karamel"] i { background: #DB9450; }
+.coat-chip[data-coat="merle"] i { background: conic-gradient(#A9B4C6 0 50%, #4A5168 0); }
+.coat-chip[data-coat="krem"] i { background: #EEC68C; }
 /* Short screens (up to 50em tall, such as 375 x 667, 1280 x 800 and 1366 x 768):
    a smaller mascot and a tighter rhythm between the mascot, the picks, the
    chips, the headline, its line and Download, so Download is in the first
@@ -854,6 +873,7 @@ html[data-theme="light"] .screen { box-shadow: 0 30px 80px -30px rgba(40, 24, 16
 .paw { fill: var(--coat); transform-box: fill-box; animation: paw .18s ease-in-out infinite alternate; }
 html[data-mascot="falk"] .paw { fill: var(--fk-body); }
 html[data-mascot="octo"] .paw { fill: var(--oc-body); }
+html[data-mascot="corgi"] .paw { fill: var(--cg-white); }
 .paw2 { animation-delay: -.09s; }
 @keyframes paw { to { transform: translateY(-3px); } }
 .dots { white-space: nowrap; }
@@ -911,12 +931,16 @@ html[data-mascot="octo"] .paw { fill: var(--oc-body); }
 .ph-bar + .ph-row { border-color: #E2683C; }
 .net { display: flex; gap: 4px; padding: 3px; border: 1px solid var(--control); border-radius: 26px; }
 .play-body .net-line { flex: 0 0 100%; margin: 0; font-size: .875rem; color: var(--text-2); }
-/* mascots: the three side by side, each in its own coat on its own mini
-   notch (stacked below 24em). The hero's pick gets a cream ring, so the
-   choice reads by shape, not by colour. Without script html has no
-   data-mascot, which means the cat. */
-.trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; height: 100%; padding: 14px; }
-.ms { position: relative; container-type: inline-size; min-height: 0; border-radius: 12px; background: #1A1414; border: 1px solid rgba(244, 237, 228, .08); }
+/* mascots: the four, each in its own coat on its own mini notch. They sit 2 x 2
+   until four fit in a row: the picture is a container (ms-pic), and from 510 px
+   of it each of the four slots keeps at least 112 px, the width where .ms .mn
+   keeps its full padding. That is phones 552 to 639 px wide and desktops from
+   about 992 px; the side-by-side card in between is narrower and stays 2 x 2.
+   The hero's pick gets a cream ring, so the choice reads by shape, not by
+   colour. Without script html has no data-mascot, which means the cat. */
+.play-card[data-card="mascots"] .play-pic { height: auto; container: ms-pic / inline-size; display: flex; flex-direction: column; justify-content: center; }
+.ms-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 14px; }
+.ms { position: relative; container-type: inline-size; height: 104px; min-height: 0; border-radius: 12px; background: #1A1414; border: 1px solid rgba(244, 237, 228, .08); }
 .ms .mn { --w: 96px; --h: 28px; padding: 0 10px; }
 @container (max-width: 112px) { .ms .mn { gap: 4px; padding: 0 6px; } .ms .clk { font-size: 10px; } }
 /* A story: the mascot leaves the notch's icon slot and acts it out. The actor
@@ -924,14 +948,14 @@ html[data-mascot="octo"] .paw { fill: var(--oc-body); }
 .ms.is-story .pi > svg { visibility: hidden; }
 .st-actor { position: absolute; z-index: 3; overflow: visible; pointer-events: none; }
 .st-z { position: absolute; z-index: 4; font: 700 11px var(--font); color: #F4EDE4; pointer-events: none; }
-.ms-big { position: absolute; left: 50%; bottom: 10px; width: 76px; height: 76px; translate: -50% 0; overflow: visible; }
-html:not([data-mascot="falk"], [data-mascot="octo"]) .ms[data-m="cat"],
-html[data-mascot="falk"] .ms[data-m="falk"], html[data-mascot="octo"] .ms[data-m="octo"] { outline: 2px solid #F4EDE4; outline-offset: 2px; }
-@media (max-width: 23.99em) {
-  .play-card[data-card="mascots"] .play-pic { height: auto; }
-  .trio { grid-template-columns: minmax(0, 1fr); height: auto; }
-  .ms { height: 104px; }
-  .ms-big { width: 60px; height: 60px; bottom: 8px; }
+.ms-big { position: absolute; left: 50%; bottom: 8px; width: 60px; height: 60px; translate: -50% 0; overflow: visible; }
+html:not([data-mascot="falk"], [data-mascot="octo"], [data-mascot="corgi"]) .ms[data-m="cat"],
+html[data-mascot="falk"] .ms[data-m="falk"], html[data-mascot="octo"] .ms[data-m="octo"],
+html[data-mascot="corgi"] .ms[data-m="corgi"] { outline: 2px solid #F4EDE4; outline-offset: 2px; }
+@container ms-pic (min-width: 510px) {
+  .ms-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ms { height: 162px; }
+  .ms-big { width: 76px; height: 76px; bottom: 10px; }
 }
 /* susun */
 .mn-susun { justify-content: center; font-family: var(--font); font-size: 12px; }
