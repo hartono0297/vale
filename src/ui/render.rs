@@ -1086,8 +1086,10 @@ pub struct Renderer {
     /// `None` off glass. A coat that does not read on it gets a thin edge in
     /// the polarity's ink there, not the halo.
     glass_behind: std::cell::Cell<Option<u32>>,
-    /// A raised fill over `glass_behind`, what text on a tile reads against.
-    glass_tile: std::cell::Cell<Option<u32>>,
+    /// The panel's glass over the far end of what a backdrop can be (black
+    /// under smoke, white under frost): with `glass_behind`, the two ends
+    /// every glyph on the panel must read against.
+    glass_far: std::cell::Cell<Option<u32>>,
     /// The polarity of the glass content is drawn on this frame; `None` off
     /// glass.
     glass_polarity: std::cell::Cell<Option<glass::Polarity>>,
@@ -1119,25 +1121,28 @@ pub struct Renderer {
     /// How far the island being painted is glass (`glass_share`): its
     /// geometry loses that much of the Notch's shoulders. 0 off glass.
     glass_share: std::cell::Cell<f32>,
-    /// The open panel is drawn on glass (Kaca): raised fills turn to frosted
-    /// plates and loose text and icons get a plate of their own.
+    /// The open panel is drawn on glass (Kaca): raised fills turn to thin
+    /// glass and text is judged against what is painted under it.
     plates_on: std::cell::Cell<bool>,
     /// The palette the island was painted with before glass turned it light
     /// (`paint_island`): the CLI's terminal stays dark and keeps its colours.
     dark_palette: std::cell::Cell<Option<Palette>>,
-    /// The next `fill_round` is a raised fill on glass: it gets the top
-    /// highlight and counts as a plate.
-    raised_next: std::cell::Cell<bool>,
-    /// What the panel has put a plate under so far (page space): raised fills
-    /// and other opaque fills. Text inside one needs no plate of its own.
-    plated: std::cell::RefCell<Vec<(Rect, u32)>>,
-    /// The ink of the text and icons drawn so far, so a later plate stops
-    /// short of them rather than frosting over a neighbour.
-    inked: std::cell::RefCell<Vec<Rect>>,
+    /// The next `fill_round` is a raised fill on glass, at this share of its
+    /// full strength: it gets the top highlight, faded by it, and counts as
+    /// a plate.
+    raised_next: std::cell::Cell<Option<f32>>,
+    /// The fills the panel has drawn so far (page space), each with the
+    /// colours it comes out as over the glass's two ends (`plate_bg`): what
+    /// the text on it reads against.
+    plated: std::cell::RefCell<Vec<(Rect, [u32; 2])>>,
     /// Test only: every text and icon the panel drew, as its ink bounds,
     /// colour, alpha and whether it is an icon.
     #[cfg(test)]
     text_log: std::cell::RefCell<Vec<(Rect, u32, f32, bool)>>,
+    /// Test only: every fill the panel counted as a plate, as its bounds on
+    /// the surface, whether it was a raised fill and its alpha.
+    #[cfg(test)]
+    plate_log: std::cell::RefCell<Vec<(Rect, bool, f32)>>,
     /// The WIC bitmap's pixels as they were before the debug self-check's
     /// full redraw, written back after it; reused between frames.
     #[cfg(debug_assertions)]
@@ -1430,7 +1435,7 @@ impl Renderer {
                 notch_grad: std::cell::Cell::new(None),
                 notch_halo: std::cell::Cell::new(false),
                 glass_behind: std::cell::Cell::new(None),
-                glass_tile: std::cell::Cell::new(None),
+                glass_far: std::cell::Cell::new(None),
                 glass_polarity: std::cell::Cell::new(None),
                 halo_scale: std::cell::Cell::new(1.0),
                 bottoms: std::cell::Cell::new(None),
@@ -1444,11 +1449,12 @@ impl Renderer {
                 glass_share: std::cell::Cell::new(0.0),
                 plates_on: std::cell::Cell::new(false),
                 dark_palette: std::cell::Cell::new(None),
-                raised_next: std::cell::Cell::new(false),
+                raised_next: std::cell::Cell::new(None),
                 plated: std::cell::RefCell::new(Vec::new()),
-                inked: std::cell::RefCell::new(Vec::new()),
                 #[cfg(test)]
                 text_log: std::cell::RefCell::new(Vec::new()),
+                #[cfg(test)]
+                plate_log: std::cell::RefCell::new(Vec::new()),
                 #[cfg(debug_assertions)]
                 check_saved: Vec::new(),
             })
@@ -2712,11 +2718,15 @@ impl Renderer {
         };
         let behind = mix(g.small_worst, rgb, g.tint);
         let under = if panel { mix(g.panel_worst, rgb, g.panel_tint) } else { behind };
-        let (raised, raised_alpha) = p.raised();
+        let far = match p {
+            glass::Polarity::Smoke => 0x000000,
+            glass::Polarity::Frost => 0xFFFFFF,
+        };
+        let far = mix(far, rgb, if panel { g.panel_tint } else { g.tint });
         self.plates_on.set(panel);
         self.glass_polarity.set(Some(p));
         self.glass_behind.set(Some(under));
-        self.glass_tile.set(Some(mix(under, raised, raised_alpha)));
+        self.glass_far.set(Some(far));
         if panel { own } else { glass::small_palette(own, behind, p.ink()) }
     }
 
@@ -2940,12 +2950,12 @@ impl Renderer {
         let painted = self.paint_island_inner(style, shape, frame);
         self.palette = palette;
         self.plates_on.set(false);
-        self.raised_next.set(false);
+        self.raised_next.set(None);
         self.face.set(None);
         self.notch_grad.set(None);
         self.notch_halo.set(false);
         self.glass_behind.set(None);
-        self.glass_tile.set(None);
+        self.glass_far.set(None);
         self.glass_polarity.set(None);
         self.halo_scale.set(1.0);
         painted
@@ -5315,6 +5325,9 @@ impl Renderer {
     /// Fills a rounded rect with the shared brush's current color.
     fn fill_round(&self, r: Rect, radius: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
+        if self.plates_on.get() {
+            self.hold_raised(r);
+        }
         unsafe {
             target.rt.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
@@ -5330,44 +5343,76 @@ impl Renderer {
         }
     }
 
+    /// Smoke glass panel only, before a raised fill of `r`: each raised fill
+    /// lightens what the light ink reads on, and the tint only allows for
+    /// one. One stacked on a tile or a wash is drawn only as strong as keeps
+    /// white text on it at `RAISED_SMOKE_HOLD` over the worst pixel, so it
+    /// may fade to nothing there; on a darker backdrop it is drawn in full.
+    fn hold_raised(&self, r: Rect) {
+        if self.raised_next.get().is_none() || self.glass_polarity.get() != Some(glass::Polarity::Smoke) {
+            return;
+        }
+        let target = self.target.as_ref().expect("target ensured by paint");
+        let mut c = unsafe { target.brush.GetColor() };
+        let rgb = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u32);
+        let rgb = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+        let under = self.plate_bg(r)[0];
+        let holds = |a: f32| notch_colour::contrast(0xFFFFFF, mix(under, rgb, a)) >= RAISED_SMOKE_HOLD;
+        if holds(c.a) {
+            return;
+        }
+        let (mut lo, mut hi) = (0.0, c.a);
+        if holds(lo) {
+            for _ in 0..12 {
+                let mid = (lo + hi) / 2.0;
+                if holds(mid) { lo = mid } else { hi = mid }
+            }
+        }
+        c.a = lo;
+        unsafe { target.brush.SetColor(&c) };
+    }
+
     /// Glass panel only, after a rounded fill of `r`: a raised fill (from
-    /// `set_raised`) gets its 1 dip top highlight of white at 0.8; any fill
-    /// that is mostly opaque counts as a plate the text on it sits on.
+    /// `set_raised`) gets its 1 dip top highlight in white. Every fill is
+    /// noted with the colours it comes out as over what is under it, which
+    /// the text on it reads against; a wash too faint to see is not, but a
+    /// raised fill is however far it has faded (its label fades with it).
     fn plate_fill(&self, r: Rect, radius: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
         let c = unsafe { target.brush.GetColor() };
         let alpha = c.a * unsafe { target.brush.GetOpacity() };
-        let raised = self.raised_next.replace(false);
-        if raised && r.w > 2.0 * radius && r.h > 2.0 {
-            // The highlight fades with the fill it sits on.
-            let rel = (alpha / glass::PLATE_ALPHA).clamp(0.0, 1.0);
+        let raised = self.raised_next.take();
+        if let Some(rel) = raised
+            && r.w > 2.0 * radius
+            && r.h > 2.0
+        {
+            let highlight = match self.glass_polarity.get() {
+                Some(glass::Polarity::Smoke) => RAISED_LIGHT_SMOKE,
+                _ => RAISED_LIGHT_FROST,
+            };
             let inset = radius.min(r.h / 2.0) * 0.6;
             let line = Rect { x: r.x + inset, y: r.y, w: r.w - 2.0 * inset, h: 1.0 };
             unsafe {
-                target.brush.SetColor(&color(0xFFFFFF, 0.8 * rel));
+                // The highlight fades with the fill it sits on.
+                target.brush.SetColor(&color(0xFFFFFF, highlight * rel));
                 target.rt.FillRectangle(&d2d_rect(line), &target.brush);
                 target.brush.SetColor(&c);
             }
         }
-        // A raised fill is a plate however far it has faded (its label fades
-        // with it); any other fill only when mostly opaque.
-        if raised || alpha >= 0.6 {
-            // What the text on it reads against: a plate or raised fill is
-            // judged on the worst plate (black behind), any other fill as is.
+        if raised.is_some() || alpha >= GLASS_WASH_MIN {
             let rgb = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u32);
             let rgb = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
-            let bg = if rgb == glass::PLATE_RGB || rgb == self.palette.raised || rgb == self.palette.raised_hi {
-                glass::worst_plate()
-            } else {
-                rgb
-            };
+            let bg = self.plate_bg(r).map(|under| mix(under, rgb, alpha.clamp(0.0, 1.0)));
             self.plated.borrow_mut().push((r, bg));
+            #[cfg(test)]
+            self.plate_log.borrow_mut().push((self.on_screen(r), raised.is_some(), alpha));
         }
     }
 
-    /// What a glyph in `bounds` reads against on the glass panel: the plate or
-    /// fill drawn under it, else the worst plate.
-    fn plate_bg(&self, bounds: Rect) -> u32 {
+    /// What a glyph in `bounds` reads against on the glass panel, over the
+    /// worst backdrop pixel the tint was made for and over the far end: the
+    /// fill drawn under it, else the panel's bare glass.
+    fn plate_bg(&self, bounds: Rect) -> [u32; 2] {
         self.plated
             .borrow()
             .iter()
@@ -5378,39 +5423,63 @@ impl Renderer {
                     && bounds.y >= p.y - 0.01
                     && bounds.bottom() <= p.bottom() + 0.01
             })
-            .map_or_else(glass::worst_plate, |(_, bg)| *bg)
+            .map_or_else(
+                || {
+                    let behind = self.glass_behind.get().unwrap_or(self.palette.surface);
+                    [behind, self.glass_far.get().unwrap_or(behind)]
+                },
+                |(_, bg)| *bg,
+            )
     }
 
     /// `rgb` as drawn at `alpha` over what is under `bounds` on the glass
     /// panel: kept when it reaches `need` (4.5 for text, 3 for marks) against
-    /// it in the worst case, else drawn in the same hue pulled toward white
-    /// or INK, whichever reads, only as far as it takes. Off glass, as given.
+    /// it over both ends of the backdrop. Else it is pulled toward the
+    /// polarity's ink (or the other ink, or white, whichever reads) only as
+    /// far as it takes; a dimmed look that still falls short is lifted toward
+    /// full strength. Off glass, as given.
     fn glass_ink(&self, rgb: u32, alpha: f32, bounds: Rect, need: f32) -> (u32, f32) {
         if !self.plates_on.get() {
             return (rgb, alpha);
         }
-        let bg = self.plate_bg(bounds);
-        // A dimmed look (0.6 to 0.75) is lifted to 0.75 on a plate, which
-        // INK still reads at; a fade below 0.6 is left to run its course.
+        let bgs = self.plate_bg(bounds);
+        // A dimmed look (0.6 to 0.75) is lifted to 0.75 at once; a fade
+        // below 0.6 is left to run its course.
         let a = if (0.6..GLASS_DIM_FLOOR).contains(&alpha) { GLASS_DIM_FLOOR } else { alpha };
         let a = a.clamp(0.0, 1.0);
-        // A little over the bar, for the tints that sit on a card (a veto's
-        // red wash) and lighten or darken what the glyph reads against.
+        // A little over the bar, for the antialiased edges of thin strokes.
         let need = need + GLASS_INK_HEADROOM;
-        let reads = |c: u32| notch_colour::contrast(mix(bg, c, a), bg) >= need;
-        if reads(rgb) {
+        let worst = |c: u32, a: f32| {
+            bgs.iter()
+                .map(|&bg| notch_colour::contrast(mix(bg, c, a), bg))
+                .fold(f32::MAX, f32::min)
+        };
+        if worst(rgb, a) >= need {
             return (rgb, a);
         }
-        let toward = if notch_colour::contrast(0xFFFFFF, bg) > notch_colour::contrast(notch_colour::INK, bg) {
-            0xFFFFFF
-        } else {
-            notch_colour::INK
-        };
-        let ink = (1..=20)
-            .map(|i| mix(rgb, toward, i as f32 / 20.0))
-            .find(|c| reads(*c))
-            .unwrap_or(toward);
-        (ink, a)
+        let own = self.glass_polarity.get().map_or(notch_colour::INK, |p| p.ink());
+        let other = if own == notch_colour::INK { notch_colour::CREAM } else { notch_colour::INK };
+        let candidates = [own, other, 0xFFFFFF];
+        let toward = candidates
+            .into_iter()
+            .find(|&c| worst(c, 1.0) >= need)
+            .unwrap_or_else(|| {
+                candidates
+                    .into_iter()
+                    .max_by(|&x, &y| worst(x, 1.0).total_cmp(&worst(y, 1.0)))
+                    .unwrap_or(own)
+            });
+        // A fade keeps its alpha; a look that is meant to be seen may be
+        // lifted to full strength in steps of 0.05.
+        let lifts = if a >= 0.6 { ((1.0 - a) / 0.05).ceil() as usize } else { 0 };
+        for step in 0..=lifts {
+            let a = (a + step as f32 * 0.05).min(1.0);
+            let pulled = (0..=20).map(|i| mix(rgb, toward, i as f32 / 20.0)).find(|&c| worst(c, a) >= need);
+            if let Some(ink) = pulled {
+                return (ink, a);
+            }
+        }
+        (toward, if a >= 0.6 { 1.0 } else { a })
     }
 
     /// A Studio icon `size` px square centred in `area`, in the text colour;
@@ -5437,7 +5506,6 @@ impl Renderer {
                 w: size,
                 h: size,
             };
-            self.loose_plate(bounds, alpha);
             (ink, alpha) = self.glass_ink(ink, alpha, bounds, 3.0);
             #[cfg(test)]
             self.text_log.borrow_mut().push((self.on_screen(bounds), ink, alpha, true));
@@ -5595,7 +5663,7 @@ impl Renderer {
     fn set_color(&self, rgb: u32, alpha: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
         unsafe { target.brush.SetColor(&color(rgb, alpha)) };
-        self.raised_next.set(false);
+        self.raised_next.set(None);
     }
 
     /// Test only: `r` as the target's translation puts it on the surface.
@@ -5615,21 +5683,22 @@ impl Renderer {
         }
     }
 
-    /// The alpha of a raised fill (`palette.raised`, `raised_hi`): a frosted
-    /// plate on the glass panel, the plain fill everywhere else.
-    fn raised_alpha(&self) -> f32 {
-        if self.plates_on.get() {
-            glass::PLATE_ALPHA
-        } else {
-            1.0
-        }
-    }
-
-    /// `set_color` for a raised fill. On the glass panel the fill is the
-    /// plate's alpha and the `fill_round` that follows adds the top highlight.
+    /// `set_color` for a raised fill (`palette.raised`, `raised_hi`) at
+    /// `alpha`. On the glass panel it is thin glass instead, the polarity's
+    /// raised fill at that alpha times `alpha` (`raised_hi` a touch stronger
+    /// on smoke), and the `fill_round` that follows adds the top highlight.
     fn set_raised(&self, rgb: u32, alpha: f32) {
-        self.set_color(rgb, alpha * self.raised_alpha());
-        self.raised_next.set(self.plates_on.get());
+        let polarity = self.glass_polarity.get().filter(|_| self.plates_on.get());
+        let Some(polarity) = polarity else {
+            self.set_color(rgb, alpha);
+            return;
+        };
+        let (glass_rgb, mut glass_alpha) = polarity.raised();
+        if polarity == glass::Polarity::Smoke && rgb == self.palette.raised_hi && rgb != self.palette.raised {
+            glass_alpha = glass::RAISED_HI_SMOKE;
+        }
+        self.set_color(glass_rgb, glass_alpha * alpha);
+        self.raised_next.set(Some(alpha.clamp(0.0, 1.0)));
     }
 
     /// `set_color` for a fill that may be a raised one (a button or chip whose
@@ -5642,40 +5711,19 @@ impl Renderer {
         }
     }
 
-    /// A frosted plate under loose `ink` (text or an icon that has no raised
-    /// fill under it): `ink` grown by 6 across and 2 down, radius 6. It stops
-    /// short of glyphs already drawn beside it. Nothing off the glass panel.
-    fn loose_plate(&self, ink: Rect, alpha: f32) {
-        if !self.plates_on.get() || ink.w <= 0.0 || ink.h <= 0.0 {
-            return;
+    /// A chip's fill, `rgb` at `alpha` over `r`, as `set_fill` draws it. On
+    /// frost glass a faint tinted wash would darken what the dark ink reads
+    /// on past what the tint allows for, so it goes over the frost raised
+    /// fill there.
+    fn fill_wash(&self, rgb: u32, alpha: f32, r: Rect, radius: f32) {
+        let raised = rgb == self.palette.raised || rgb == self.palette.raised_hi;
+        let frost = self.plates_on.get() && self.glass_polarity.get() == Some(glass::Polarity::Frost);
+        if frost && !raised && alpha < 0.6 {
+            self.set_raised(self.palette.raised, 1.0);
+            self.fill_round(r, radius);
         }
-        let covered = self
-            .plated
-            .borrow()
-            .iter()
-            .any(|(p, _)| ink.x >= p.x && ink.right() <= p.right() && ink.y >= p.y && ink.bottom() <= p.bottom());
-        if !covered {
-            let (mut l, mut r) = (ink.x - 6.0, ink.right() + 6.0);
-            let (t, b) = (ink.y - 2.0, ink.bottom() + 2.0);
-            for g in self.inked.borrow().iter() {
-                if g.bottom() <= t || g.y >= b {
-                    continue;
-                }
-                if g.right() <= ink.x {
-                    l = l.max(g.right());
-                } else if g.x >= ink.right() {
-                    r = r.min(g.x);
-                }
-            }
-            let plate = Rect { x: l, y: t, w: r - l, h: b - t };
-            let target = self.target.as_ref().expect("target ensured by paint");
-            // A fading glyph's plate fades with it.
-            let a = glass::PLATE_ALPHA * (alpha / GLASS_DIM_FLOOR_MIN).clamp(0.0, 1.0);
-            unsafe { target.brush.SetColor(&color(glass::PLATE_RGB, a)) };
-            // `fill_round` notes it as a plate.
-            self.fill_round(plate, 6.0);
-        }
-        self.inked.borrow_mut().push(ink);
+        self.set_fill(rgb, alpha);
+        self.fill_round(r, radius);
     }
 
     /// `text` in `format` laid out in a `w` × `h` box: tabular figures on its
@@ -5759,7 +5807,6 @@ impl Renderer {
                     w: m.width.min(area.w - m.left).max(0.0),
                     h: m.height.min(area.h - m.top).max(0.0),
                 };
-                self.loose_plate(ink, alpha);
                 (rgb, alpha) = self.glass_ink(rgb, alpha, ink, 4.5);
                 #[cfg(test)]
                 self.text_log.borrow_mut().push((self.on_screen(ink), rgb, alpha, false));
@@ -5839,12 +5886,21 @@ impl Renderer {
     }
 }
 
-/// On a glass plate a look dimmed to 0.6..0.75 is drawn at 0.75, and the plate
-/// under a glyph is at full strength from 0.6 up (a fade below it takes the
-/// plate with it).
+/// On the glass panel a look dimmed to 0.6..0.75 is drawn at 0.75, which the
+/// polarity's ink still reads at; a fade below 0.6 is left to run its course.
 const GLASS_DIM_FLOOR: f32 = 0.75;
-const GLASS_DIM_FLOOR_MIN: f32 = 0.6;
-/// Contrast kept over the bar when pulling a glyph colour onto a plate.
+/// The white highlight along a raised fill's top edge on the glass panel, at
+/// full strength, on smoke and on frost.
+const RAISED_LIGHT_SMOKE: f32 = 0.22;
+const RAISED_LIGHT_FROST: f32 = 0.85;
+/// The contrast white text keeps on a raised fill stacked on another fill
+/// on the smoke glass panel, over the worst pixel (`hold_raised`).
+const RAISED_SMOKE_HOLD: f32 = 4.6;
+/// The least alpha a fill on the glass panel needs before the text on it is
+/// judged against it rather than against the bare glass.
+const GLASS_WASH_MIN: f32 = 0.02;
+/// Contrast kept over the bar when pulling a glyph colour toward one that
+/// reads on the glass.
 const GLASS_INK_HEADROOM: f32 = 0.4;
 
 /// How dark the shadow under a see-through island's text is at full strength:
@@ -8396,26 +8452,87 @@ mod tests {
         Box::leak(Box::new(v))
     }
 
-    /// The panel `page` on glass (share 1, tint 0.15, black behind) with
-    /// `tweak` applied: how many texts and icons it drew, those under their
-    /// bar against what they sit on (4.5:1 text, 3:1 icons, in the colour as
-    /// drawn at its alpha), and how many were too faint (alpha under 0.6, a
-    /// disabled or fading look) to judge.
-    fn glass_panel_audit(page: Page, tweak: &dyn Fn(&mut Frame)) -> (usize, Vec<String>, usize) {
+    /// A backdrop of `left` left of screen x `split` (physical px) and
+    /// `right` from there on, as wide as any panel reaches; its extremes are
+    /// the two colours.
+    fn halves_backdrop(left: u32, right: u32, split: f32) -> Backdrop {
+        let step = 4.0;
+        let cut = (split / step).round() as u32;
+        let px = |rgb: u32| [rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8, 255];
+        let bgra: Vec<u8> = (0..512u32).flat_map(|x| px(if x < cut { left } else { right })).collect();
+        Backdrop {
+            w: 512,
+            h: 1,
+            darkest: glass::darkest(&bgra),
+            lightest: glass::lightest(&bgra),
+            bgra,
+            origin: (0, 0),
+            step,
+            generation: 1,
+        }
+    }
+
+    /// The worst backdrops a glass panel meets: all black, all white, and
+    /// white on its left half with black on its right.
+    #[derive(Clone, Copy, Debug)]
+    enum Behind {
+        Black,
+        White,
+        Halves,
+    }
+
+    impl Behind {
+        const ALL: [Behind; 3] = [Behind::Black, Behind::White, Behind::Halves];
+
+        fn backdrop(self, s: ShapeRect) -> Backdrop {
+            match self {
+                Behind::Black => flat_backdrop(0x000000, 8, 1),
+                Behind::White => flat_backdrop(0xFFFFFF, 8, 1),
+                Behind::Halves => halves_backdrop(0xFFFFFF, 0x000000, s.x + s.w / 2.0),
+            }
+        }
+    }
+
+    /// The panel `page` with `tweak` applied, painted on `polarity` glass at
+    /// rest over `behind`, with the tints `glass::frame` makes for that
+    /// backdrop's own extremes: the renderer after the paint and the pixels.
+    fn glass_panel_paint(
+        page: Page,
+        polarity: glass::Polarity,
+        behind: Behind,
+        tweak: &dyn Fn(&mut Frame),
+    ) -> (Renderer, Px) {
         let s = shape_for(Style::Notch, panel_kind(page, false, false));
         let mut r = renderer();
-        r.set_backdrop(Some(Arc::new(flat_backdrop(0x000000, 8, 1))));
+        let b = behind.backdrop(s);
+        let e = glass::Extremes { darkest: b.darkest, lightest: b.lightest };
+        r.set_backdrop(Some(Arc::new(b)));
         let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
-        let glass = GlassFrame { tint: 0.55, panel_tint: 0.15, ..on_glass(1.0, 0.15) };
+        let glass = glass::frame(1.0, false, 0, polarity, Some(e), Some(e), TEST_SMOKE, Accent::default());
         let px = with_frame_tweaked(None, None, None, 1.0, |f| {
             f.view = leak(View::Panel(page));
             f.page = page;
-            f.glass = Some(glass);
+            f.glass = glass;
             tweak(f);
         }, |frame| {
             r.palette = frame.palette;
             painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
         });
+        (r, px)
+    }
+
+    /// The panel `page` on `polarity` glass over `behind` with `tweak`
+    /// applied: how many texts and icons it drew, those under their bar
+    /// against the pixel painted beside them (4.5:1 text, 3:1 icons, in the
+    /// colour as drawn at its alpha), and how many were too faint (alpha
+    /// under 0.6, a disabled or fading look) to judge.
+    fn glass_panel_audit(
+        page: Page,
+        polarity: glass::Polarity,
+        behind: Behind,
+        tweak: &dyn Fn(&mut Frame),
+    ) -> (usize, Vec<String>, usize) {
+        let (r, px) = glass_panel_paint(page, polarity, behind, tweak);
         let log = r.text_log.borrow().clone();
         let (mut checked, mut faint, mut bad) = (0, 0, Vec::new());
         for (bounds, rgb, alpha, icon) in log {
@@ -8437,7 +8554,9 @@ mod tests {
             let (c, need) = (notch_colour::contrast(drawn, sample), if icon { 3.0 } else { 4.5 });
             if c < need {
                 let what = if icon { "icon" } else { "text" };
-                bad.push(format!("{page:?}: {what} {rgb:06X} at {alpha} on {sample:06X} = {c:.2} at {bounds:?}"));
+                bad.push(format!(
+                    "{page:?} {polarity:?} {behind:?}: {what} {rgb:06X} at {alpha} on {sample:06X} = {c:.2} at {bounds:?}"
+                ));
             }
         }
         (checked, bad, faint)
@@ -8739,29 +8858,69 @@ mod tests {
 
     #[test]
     fn a_faded_raised_fill_fades_its_highlight_and_stays_a_plate() {
-        let mut r = renderer();
-        r.palette = theme::glass_palette(Accent::Terracotta);
-        r.plates_on.set(true);
-        let card = Rect { x: 10.0, y: 10.0, w: 120.0, h: 30.0 };
-        let mut at = |a: f32| {
-            r.plated.borrow_mut().clear();
+        // Each over a glass its ink reads on, so nothing holds the fill back.
+        for (polarity, behind, fill, light) in [
+            (glass::Polarity::Frost, 0x808080, glass::RAISED_FROST.1, RAISED_LIGHT_FROST),
+            (glass::Polarity::Smoke, 0x2A2624, glass::RAISED_SMOKE.1, RAISED_LIGHT_SMOKE),
+        ] {
+            let mut r = renderer();
+            r.palette = theme::glass_palette(Accent::Terracotta);
+            r.plates_on.set(true);
+            r.glass_polarity.set(Some(polarity));
+            r.glass_behind.set(Some(behind));
+            let card = Rect { x: 10.0, y: 10.0, w: 120.0, h: 30.0 };
+            let mut at = |a: f32| {
+                r.plated.borrow_mut().clear();
+                let px = painted(&mut r, (140.0, 50.0), |r| {
+                    r.set_raised(r.palette.raised, a);
+                    r.fill_round(card, 8.0);
+                    // A label on the fill adds no plate of its own, faded or not.
+                    let inner = Rect { x: 20.0, y: 16.0, w: 60.0, h: 18.0 };
+                    r.text_colored("Hapus", &r.fonts.small, inner, r.palette.text, a);
+                });
+                let plates = r.plated.borrow().len();
+                (px.alpha(70, 10), px.alpha(110, 28), plates)
+            };
+            let (full, body, full_plates) = at(1.0);
+            let (dim, _, dim_plates) = at(0.25);
+            assert_eq!((full_plates, dim_plates), (1, 1), "{polarity:?}: the fill is the one plate at any alpha");
+            // The body is the thin raised fill; the highlight row adds white
+            // over it, and both fade to a quarter at 0.25.
+            let want = |a: f32| 255.0 * (1.0 - (1.0 - fill * a) * (1.0 - light * a));
+            assert!((body - 255.0 * fill).abs() <= 2.0, "{polarity:?} body: {body}");
+            assert!((full - want(1.0)).abs() <= 3.0, "{polarity:?} full: {full} vs {}", want(1.0));
+            assert!((dim - want(0.25)).abs() <= 3.0, "{polarity:?} dim: {dim} vs {}", want(0.25));
+        }
+    }
+
+    #[test]
+    fn a_raised_fill_stacked_on_smoke_keeps_white_text_reading() {
+        // A lit segment (`raised_hi`) on its track (`raised`): over the
+        // tightest smoke glass the stack is held back so white still reads
+        // on it, over a dark glass it is drawn in full.
+        let stacked = |behind: u32| {
+            let mut r = renderer();
+            r.palette = theme::island(Accent::default(), theme::Surface::Espresso);
+            r.plates_on.set(true);
+            r.glass_polarity.set(Some(glass::Polarity::Smoke));
+            r.glass_behind.set(Some(behind));
             let px = painted(&mut r, (140.0, 50.0), |r| {
-                r.set_raised(r.palette.raised, a);
-                r.fill_round(card, 8.0);
-                // A label on the fill adds no plate of its own, faded or not.
-                let inner = Rect { x: 20.0, y: 16.0, w: 60.0, h: 18.0 };
-                r.text_colored("Hapus", &r.fonts.small, inner, r.palette.text, a);
+                r.set_color(behind, 1.0);
+                r.fill_round(Rect { x: 0.0, y: 0.0, w: 140.0, h: 50.0 }, 0.0);
+                r.plated.borrow_mut().clear();
+                r.set_raised(r.palette.raised, 1.0);
+                r.fill_round(Rect { x: 10.0, y: 10.0, w: 120.0, h: 30.0 }, 8.0);
+                r.set_raised(r.palette.raised_hi, 1.0);
+                r.fill_round(Rect { x: 14.0, y: 14.0, w: 60.0, h: 22.0 }, 6.0);
             });
-            let plates = r.plated.borrow().len();
-            (px.alpha(70, 10), plates)
+            rgb_at(&px, 1.0, 40.0, 30.0)
         };
-        let (full, full_plates) = at(1.0);
-        let (dim, dim_plates) = at(0.25);
-        assert_eq!((full_plates, dim_plates), (1, 1), "the fill is the one plate at any alpha");
-        // The highlight row: white at 0.8 over the plate at full strength,
-        // a quarter of the plate's alpha and the highlight's at 0.25.
-        assert!(full > 230.0, "full: {full}");
-        assert!(dim < full * 0.5, "the highlight fades with the fill: {dim} vs {full}");
+        let tight = stacked(0x615E5C);
+        let c = notch_colour::contrast(0xFFFFFF, tight);
+        assert!(c >= 4.5, "white on the stack over the tightest smoke: {c:.2} on {tight:06X}");
+        let dark = 0x1A1614;
+        let full = mix(mix(dark, 0xFFFFFF, glass::RAISED_SMOKE.1), 0xFFFFFF, glass::RAISED_HI_SMOKE);
+        assert!(near_rgb(stacked(dark), full, 3), "{:06X} vs {full:06X}", stacked(dark));
     }
 
     #[test]
@@ -8782,28 +8941,85 @@ mod tests {
         }
     }
 
+    /// Every panel case the glass tests paint: each page empty, then each
+    /// populated case, as (name, page, tweak).
+    fn every_panel_case() -> Vec<(String, Page, Box<dyn Fn(&mut Frame)>)> {
+        let empty = Page::ALL.map(|page| (String::from("empty"), page, Box::new(|_: &mut Frame| {}) as Box<dyn Fn(&mut Frame)>));
+        let populated = populated_panel_cases().into_iter().map(|(name, page, tweak)| (name.to_owned(), page, tweak));
+        empty.into_iter().chain(populated).collect()
+    }
+
+    const POLARITIES: [glass::Polarity; 2] = [glass::Polarity::Smoke, glass::Polarity::Frost];
+
     #[test]
-    fn every_panel_text_sits_on_a_plate_over_black() {
-        // Glass share 1, tint 0.15, nothing but black behind: each text and
-        // icon the panel draws has a plate (or a raised fill) under it that it
-        // reads on, empty pages and pages with data in them alike.
-        let (mut checked, mut bad) = (0, Vec::new());
-        for page in Page::ALL {
-            let (n, b, _) = glass_panel_audit(page, &|_| {});
-            checked += n;
-            bad.extend(b);
-        }
-        assert!(checked > 20, "only {checked} were looked at");
-        let mut cases = 0;
-        for (name, page, tweak) in populated_panel_cases() {
-            let (n, b, _) = glass_panel_audit(page, &*tweak);
-            assert!(n > 0, "{name} drew nothing");
+    fn every_panel_text_reads_on_the_glass() {
+        // Smoke and frost, over black, white and a white-and-black split, at
+        // the tint the app would draw for that backdrop: each text and icon
+        // the panel draws reads on the glass or the fill under it, empty
+        // pages and pages with data in them alike.
+        let (mut checked, mut bad, mut cases) = (0, Vec::new(), 0);
+        for (name, page, tweak) in every_panel_case() {
+            for polarity in POLARITIES {
+                for behind in Behind::ALL {
+                    let (n, b, _) = glass_panel_audit(page, polarity, behind, &*tweak);
+                    assert!(name == "empty" || n > 0, "{name} drew nothing");
+                    checked += n;
+                    bad.extend(b.into_iter().map(|m| format!("[{name}] {m}")));
+                }
+            }
             cases += 1;
-            checked += n;
-            bad.extend(b.into_iter().map(|m| format!("[{name}] {m}")));
         }
-        assert!(cases > 20, "{cases} populated cases");
+        assert!(cases > 35, "{cases} cases");
+        assert!(checked > 1000, "only {checked} were looked at");
         assert!(bad.is_empty(), "{} of {checked} under their bar:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    #[test]
+    fn no_text_gets_a_plate_of_its_own() {
+        // Every fill the glass panel judges text against is a raised fill or
+        // a fill the page draws itself, never a rect grown round a run of
+        // text or an icon (6 across, 2 down).
+        for (name, page, tweak) in every_panel_case() {
+            for polarity in POLARITIES {
+                let (r, _) = glass_panel_paint(page, polarity, Behind::Black, &*tweak);
+                let glyphs = r.text_log.borrow().clone();
+                for (plate, raised, alpha) in r.plate_log.borrow().iter().copied() {
+                    assert!(raised || alpha >= GLASS_WASH_MIN, "[{name}] {page:?} {polarity:?}: a faint fill at {plate:?}");
+                    let hugs = glyphs.iter().any(|(g, ..)| {
+                        (plate.y - (g.y - 2.0)).abs() < 0.01
+                            && (plate.h - (g.h + 4.0)).abs() < 0.01
+                            && plate.x >= g.x - 6.01
+                            && plate.x <= g.x
+                            && plate.right() <= g.right() + 6.01
+                            && plate.right() >= g.right()
+                    });
+                    assert!(!hugs, "[{name}] {page:?} {polarity:?}: a plate round a glyph at {plate:?}");
+                }
+            }
+        }
+    }
+
+    /// Writes every panel case on both polarities over each worst backdrop as
+    /// `<page>-<case>-<polarity>-<backdrop>.png` into the folder
+    /// `DI_GLASS_SHOTS` names, to look at by eye. Nothing without it.
+    #[test]
+    #[ignore]
+    fn dump_glass_pages() {
+        let Ok(dir) = std::env::var("DI_GLASS_SHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, page, tweak) in every_panel_case() {
+            for polarity in POLARITIES {
+                for behind in Behind::ALL {
+                    let (_, px) = glass_panel_paint(page, polarity, behind, &*tweak);
+                    let png = crate::screenshot::win::encode_png(px.w as u32, px.h as u32, &px.bgra).expect("a PNG");
+                    let file = format!("{page:?}-{name}-{polarity:?}-{behind:?}.png").replace(' ', "_").to_lowercase();
+                    std::fs::write(dir.join(file), png).unwrap();
+                }
+            }
+        }
     }
 
     #[test]
@@ -8963,7 +9179,7 @@ mod tests {
             }, |frame| {
                 r.palette = frame.palette;
                 let px = painted(&mut r, dip, |r| r.paint_island(Style::Notch, shape, frame).unwrap());
-                (rgb_at(&px, 1.0, s.x + 6.0, shape.y + shape.h / 2.0), r.plated.borrow().len())
+                (rgb_at(&px, 1.0, s.x + 6.0, shape.y + shape.h / 2.0), r.plate_log.borrow().len())
             })
         };
         let red = 0xFF0000;

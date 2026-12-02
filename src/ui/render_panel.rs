@@ -553,9 +553,8 @@ impl Renderer {
     ) -> Result<()> {
         let layered = alpha < 1.0;
         // Plates are per page: a page under another translation (a slide,
-        // the cross-fade) shares no card or glyph with the one before it.
+        // the cross-fade) shares no card with the one before it.
         self.plated.borrow_mut().clear();
-        self.inked.borrow_mut().clear();
         if layered {
             self.push_opacity(alpha.clamp(0.0, 1.0));
         }
@@ -580,9 +579,8 @@ impl Renderer {
         closing: bool,
     ) -> Result<()> {
         let strip = frame.strip.is_some();
-        // Plates are per page paint: what was plated or inked before is gone.
+        // Plates are per page paint: what was plated before is gone.
         self.plated.borrow_mut().clear();
-        self.inked.borrow_mut().clear();
         let layout = self.page_layout(s, frame, page, strip);
         let (slide, fade, reveal) = if closing {
             (0.0, None, None)
@@ -631,7 +629,6 @@ impl Renderer {
         // The chrome below (strip, dots, gear) sits in screen space, not in
         // the last page's translated one.
         self.plated.borrow_mut().clear();
-        self.inked.borrow_mut().clear();
         if let Some(notice) = frame.strip {
             let alpha = strip_motion.map_or(1.0, |m| m.alpha);
             self.paint_strip(s, notice, frame.strip_badge, alpha)?;
@@ -2427,8 +2424,7 @@ impl Renderer {
         let m = &view.mole;
         self.paint_clean_head(l.back, l.header, l.seg, l.seg_items, CleanMode::Mole);
 
-        self.set_color(p.ochre, MOLE_CHIP_TINT);
-        self.fill_round(l.chip, l.chip.h / 2.0);
+        self.fill_wash(p.ochre, MOLE_CHIP_TINT, l.chip, l.chip.h / 2.0);
         let chip = text(lang, Key::MoleChip);
         self.text_colored(chip, &self.fonts.small_center, l.chip, p.ochre, 1.0);
         let known = matches!(
@@ -2888,8 +2884,7 @@ impl Renderer {
             ChipLook::Ok => (p.sage, 0.15, p.sage),
             ChipLook::Err => (theme::SOFT_RED, 0.14, theme::SOFT_RED),
         };
-        self.set_fill(fill, alpha);
-        self.fill_round(r, r.h / 2.0);
+        self.fill_wash(fill, alpha, r, r.h / 2.0);
         let mut area = inset(r, CHIP_PAD_X, 0.0);
         if chip.look == ChipLook::Run {
             let turn = match run {
@@ -4666,8 +4661,8 @@ impl Renderer {
             accent: p.accent,
             on_accent: p.on_accent,
             text: p.text,
-            // The light panel's dot_off is 3.3:1 on its plate: other months'
-            // days take the caption colour there.
+            // The glass panel's dot_off falls short on the glass: other
+            // months' days take the caption colour there.
             dim: if self.plates_on.get() { p.secondary } else { p.dot_off },
             dot: p.sage,
             hover: None,
@@ -5272,8 +5267,7 @@ impl Renderer {
         let p = self.palette;
         let ink = if open { p.accent } else { p.secondary };
         if open {
-            self.set_color(p.accent, TAG_TINT);
-            self.fill_round(r, r.h / 2.0);
+            self.fill_wash(p.accent, TAG_TINT, r, r.h / 2.0);
         }
         self.stroke_round(
             inset(r, 0.5, 0.5),
@@ -5289,8 +5283,7 @@ impl Renderer {
         let p = self.palette;
         let ink = if on { p.accent } else { p.secondary };
         if on {
-            self.set_color(p.accent, TAG_TINT);
-            self.fill_round(r, r.h / 2.0);
+            self.fill_wash(p.accent, TAG_TINT, r, r.h / 2.0);
         }
         self.stroke_round(
             inset(r, 0.5, 0.5),

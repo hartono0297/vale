@@ -24,8 +24,6 @@ pub const SMALL_FLOOR: f32 = 0.25;
 pub const SMALL_CAP: f32 = 0.55;
 pub const SMALL_STEP: f32 = 0.05;
 pub const SMALL_TARGET: f32 = 4.8;
-pub const PLATE_RGB: u32 = 0xFFFBF5;
-pub const PLATE_ALPHA: f32 = 0.72;
 
 /// The rim: a white line `RIM_W` dip wide inside the edge at this alpha
 /// (times the glass share). On a Notch it is clear down to `RIM_FROM` of
@@ -450,13 +448,6 @@ pub fn small_tint(darkest: u32, glass_tint: u8) -> f32 {
         a += SMALL_STEP;
     };
     (glass_tint as f32 / 100.0).max(adaptive)
-}
-
-/// The darkest plate the panel can sit on: black behind, the minimum tint,
-/// then the cream plate. The old minimum tint (0.15) stays pinned here: the
-/// slider now reaches 0, but this plate belongs to the glass Task 3 replaces.
-pub fn worst_plate() -> u32 {
-    mix(mix(0x000000, CREAM, 0.15), PLATE_RGB, PLATE_ALPHA)
 }
 
 /// The panel palette for a small glass state over `behind` (the tinted

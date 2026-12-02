@@ -235,8 +235,9 @@ impl Accent {
         }
     }
 
-    /// The accent on the light glass panel: a dark shade of the hue that
-    /// holds 4.5:1 on the worst plate (a test checks every accent).
+    /// The accent on the frost glass panel: a dark shade of the hue that
+    /// carries `light_ink` at 4.5:1 and holds 3:1 as a mark on the frost
+    /// raised fill (a test checks every accent).
     pub fn glass_rgb(self) -> u32 {
         match self {
             Accent::Terracotta => 0x80301A,
@@ -478,8 +479,8 @@ pub fn island(accent: Accent, surface: Surface) -> Palette {
     }
 }
 
-/// The panel palette of the Kaca (light glass) fill: dark ink and dark
-/// status shades over the cream plate.
+/// The panel palette of the Kaca frost glass: dark ink and dark status
+/// shades over the light glass.
 pub fn glass_palette(accent: Accent) -> Palette {
     Palette {
         surface: 0xF4EDE4,
@@ -775,17 +776,20 @@ mod tests {
     }
 
     #[test]
-    fn glass_palette_reads_on_the_worst_plate() {
-        let plate = crate::ui::glass::worst_plate();
+    fn the_glass_accent_holds_on_the_frost_glass() {
+        use crate::ui::glass::{self, Polarity};
+        use crate::ui::mascot::mix;
+        // The frost glass at its cap over black, under the frost raised fill:
+        // the darkest a button or chip on the glass panel can sit on.
+        let (raised, alpha) = Polarity::Frost.raised();
+        let tile = mix(mix(0x000000, glass::FROST_RGB, glass::TINT_CAP), raised, alpha);
         for accent in Accent::ALL {
             let p = glass_palette(*accent);
-            assert!(contrast(p.text, plate) >= 4.5);
-            assert!(contrast(p.secondary, plate) >= 4.5, "{accent:?} caption");
-            assert!(contrast(p.accent, plate) >= 4.5, "{accent:?} accent as text");
-            assert!(contrast(p.on_accent, p.accent) >= 4.5, "{accent:?} text on accent fill");
-            for (name, mark) in [("sage", p.sage), ("ochre", p.ochre), ("plum", p.plum), ("dot_off", p.dot_off)] {
-                assert!(contrast(mark, plate) >= 3.0, "{accent:?} {name}");
-            }
+            assert_eq!(p.on_accent, accent.light_ink(), "{accent:?}: the text on the accent");
+            let on = contrast(accent.light_ink(), accent.glass_rgb());
+            assert!(on >= 4.5, "{accent:?}: text on the accent fill {on:.2}");
+            let mark = contrast(accent.glass_rgb(), tile);
+            assert!(mark >= 3.0, "{accent:?}: the accent as a mark on the raised fill {mark:.2}");
         }
         assert_eq!(Accent::Terracotta.glass_rgb(), 0x80301A);
     }
