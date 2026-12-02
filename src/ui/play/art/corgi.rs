@@ -12,7 +12,7 @@
 use std::f32::consts::PI;
 
 use crate::ui::mascot::{CorgiInk, mix};
-use crate::ui::play::stories::{Draw, circle_segs};
+use crate::ui::play::stories::{Draw, MascotShot, circle_segs};
 use crate::ui::robot::Seg;
 
 /// The island floor on the grid: the feet rest on it.
@@ -272,6 +272,81 @@ pub fn body(p: &BodyPose, ink: CorgiInk) -> Vec<Draw> {
     ]
 }
 
+/// A corgi in a story: its body turned to `face` (1 right, -1 left, through
+/// 0 as it turns) under a head that always faces you, grown `grow` (0 to 1)
+/// out from under the chin, posed by `pose`; the head lifted `head_dy` grid
+/// units more (a pant, a carried digit) and wearing `head` (its face, look
+/// and ear flap). Origin on the grid, feet on `FLOOR_Y`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct Figure {
+    pub face: f32,
+    pub grow: f32,
+    pub pose: BodyPose,
+    pub head_dy: f32,
+    pub head: MascotShot,
+}
+
+/// How big the body is as it grows from under the chin: from 0.35 at
+/// `grow` 0, eased out with a small overshoot (up to about 1.03) to 1.
+/// Below 0 it stays at 0.35.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn grow_scale(grow: f32) -> f32 {
+    if grow >= 1.0 {
+        return 1.0;
+    }
+    let g = grow.max(0.0) - 1.0;
+    0.35 + 0.65 * (1.0 + 2.2 * g.powi(3) + 1.2 * g.powi(2))
+}
+
+/// The head's pivot (`HEAD_PIVOT` of its own grid) on the figure's grid:
+/// `HEAD_DX` toward its facing, following the body.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn head_point(f: &Figure) -> (f32, f32) {
+    (32.0 + HEAD_DX * f.face, 40.0 + head_follow(&f.pose).dy + f.head_dy)
+}
+
+/// Where a carried clock digit lies in the mouth (its centre, right of the
+/// nose toward the facing), on the figure's grid.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn mouth_point(f: &Figure) -> (f32, f32) {
+    (32.0 + 22.0 * f.face, 54.0 + head_follow(&f.pose).dy + f.head_dy)
+}
+
+/// The figure's body and its head, each on the figure's grid. The body
+/// mirrors about the head (grid x 32) by `face` and grows about
+/// `GROW_PIVOT`; the head never turns or mirrors, only its look follows the
+/// facing, and its ears take the trot's swing on top of `head.ear_flap`.
+/// The body's own fade as it grows (`(2 grow).clamp(0, 1)`) is the
+/// caller's part alpha.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn figure_items(f: &Figure, ink: CorgiInk) -> (Draw, Draw) {
+    let gs = grow_scale(f.grow);
+    let body = Draw::Group {
+        at: (32.0, 0.0),
+        rot_deg: 0.0,
+        scale: (f.face, 1.0),
+        pivot: (32.0, 0.0),
+        items: vec![Draw::Group {
+            at: GROW_PIVOT,
+            rot_deg: 0.0,
+            scale: (gs, gs),
+            pivot: GROW_PIVOT,
+            items: body(&f.pose, ink),
+        }],
+    };
+    let follow = head_follow(&f.pose);
+    let head = Draw::Head {
+        at: head_point(f),
+        shot: MascotShot {
+            ear_flap: f.head.ear_flap + follow.flap,
+            glance: (f.head.glance.0.abs() * f.face, f.head.glance.1),
+            ..f.head
+        },
+    };
+    (body, head)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,5 +547,52 @@ mod tests {
         close(rig(&BodyPose { bow: 1.0, ..BodyPose::STAND }).tilt_deg, 9.162_347);
         // The head goes down with the chest.
         close(head_follow(&BodyPose { sploot: 1.0, ..BodyPose::STAND }).dy, 5.95);
+    }
+
+    fn fig(face: f32, grow: f32, pose: BodyPose) -> Figure {
+        Figure { face, grow, pose, head_dy: 0.0, head: MascotShot { glance: (2.5, 0.0), ear_flap: 5.0, ..MascotShot::REST } }
+    }
+
+    #[test]
+    fn the_body_grows_from_under_the_chin_with_a_small_overshoot() {
+        assert!((grow_scale(0.0) - 0.35).abs() < 1e-5);
+        assert_eq!(grow_scale(1.0), 1.0);
+        assert!((grow_scale(0.5) - 1.016_25).abs() < 1e-5);
+        assert!((0..=1000).all(|i| grow_scale(i as f32 / 1000.0) <= 1.035));
+        let (b, _) = figure_items(&fig(1.0, 0.0, BodyPose::STAND), corgi_ink(CorgiColor::Jeruk));
+        let Draw::Group { items, .. } = &b else { panic!() };
+        assert!(matches!(items[0], Draw::Group { at, pivot, scale, .. } if at == GROW_PIVOT && pivot == GROW_PIVOT && (scale.0 - 0.35).abs() < 1e-5 && scale.0 == scale.1));
+    }
+
+    #[test]
+    fn the_body_turns_under_a_front_facing_head() {
+        for (face, x) in [(1.0, 36.0), (0.0, 32.0), (-1.0, 28.0), (-0.5, 30.0)] {
+            let (b, h) = figure_items(&fig(face, 1.0, BodyPose::STAND), corgi_ink(CorgiColor::Jeruk));
+            assert!(matches!(b, Draw::Group { at, pivot, scale, rot_deg, .. } if at == (32.0, 0.0) && pivot == (32.0, 0.0) && scale == (face, 1.0) && rot_deg == 0.0), "{face}");
+            let Draw::Head { at, shot } = h else { panic!() };
+            assert!((at.0 - x).abs() < 1e-5 && (at.1 - 40.0).abs() < 1e-5, "{face}: {at:?}");
+            // Never turned: the head stays the app's front-facing one; its look turns with the body.
+            assert_eq!(shot.rot_deg, 0.0);
+            assert!((shot.glance.0 - 2.5 * face).abs() < 1e-5, "{face}: {:?}", shot.glance);
+        }
+    }
+
+    #[test]
+    fn the_head_follows_the_trot_and_its_ears_swing() {
+        let p = BodyPose { phase: std::f32::consts::FRAC_PI_2, gait: 1.0, speed: 1.0, ..BodyPose::STAND };
+        let f = fig(1.0, 1.0, p);
+        let (_, h) = figure_items(&f, corgi_ink(CorgiColor::Jeruk));
+        let Draw::Head { at, shot } = h else { panic!() };
+        assert!((at.1 - (40.0 - 0.504_586)).abs() < 1e-4, "{at:?}");
+        assert!((shot.ear_flap - (5.0 - 3.894_183)).abs() < 1e-4, "{}", shot.ear_flap);
+        assert_eq!(head_point(&f), at);
+    }
+
+    #[test]
+    fn the_mouth_is_right_of_the_nose_where_it_carries_a_digit() {
+        assert_eq!(mouth_point(&fig(1.0, 1.0, BodyPose::STAND)), (54.0, 54.0));
+        assert_eq!(mouth_point(&fig(-1.0, 1.0, BodyPose::STAND)), (10.0, 54.0));
+        let lifted = Figure { head_dy: -2.0, ..fig(1.0, 1.0, BodyPose::STAND) };
+        assert_eq!(mouth_point(&lifted), (54.0, 52.0));
     }
 }
