@@ -488,6 +488,9 @@ pub struct MascotShot {
     /// How much of the head shows, 0 to 1: the slot head and its halo fade
     /// as one through a layer (a head part fades by its part's alpha).
     pub alpha: f32,
+    /// The corgi's ears turn this many degrees further outward on top of the
+    /// face's ear pose (negative turns them in); the other mascots ignore it.
+    pub ear_flap: f32,
 }
 
 impl MascotShot {
@@ -507,6 +510,7 @@ impl MascotShot {
         bare_octopus: false,
         flush: 0.0,
         alpha: 1.0,
+        ear_flap: 0.0,
     };
 
     /// `base` (the app's pose: its look, its lift) with the story's face on it.
@@ -517,6 +521,7 @@ impl MascotShot {
             beak_open: Some(self.beak_open),
             bare_octopus: self.bare_octopus,
             flush: base.flush.max(self.flush),
+            ear_flap: base.ear_flap + self.ear_flap,
             glance_x: base.glance_x + self.glance.0,
             glance_y: base.glance_y + self.glance.1,
             ..base
@@ -837,6 +842,7 @@ pub(crate) fn near_rest(shot: &Shot, tol: f32) -> Result<(), String> {
             let off = [
                 m.dx, m.dy, m.rot_deg, m.sx - r.sx, m.sy - r.sy, m.glance.0, m.glance.1, m.flush,
                 m.crest.rot_deg - r.crest.rot_deg, m.crest.scale - r.crest.scale, m.alpha - r.alpha,
+                m.ear_flap,
             ];
             if off.iter().any(|v| v.abs() > tol) || m.expr != r.expr || m.blink || m.beak_open {
                 return Err(format!("the slot head is not at rest: {m:?}"));
@@ -1248,6 +1254,21 @@ mod tests {
     }
 
     #[test]
+    fn a_shot_adds_its_ear_flap_to_the_pose() {
+        let base = Pose { ear_flap: 4.0, ..Pose::default() };
+        let s = MascotShot { ear_flap: 10.0, ..MascotShot::REST };
+        assert_eq!(s.pose(base).ear_flap, 14.0);
+        assert_eq!(MascotShot::REST.ear_flap, 0.0);
+        let st = crate::ui::play::testing::shape(Style::Pill, 190.0, 34.0);
+        let mut at = Shot::rest(Style::Pill, st);
+        at.slot = Slot::Story(MascotShot::REST);
+        assert!(near_rest(&at, 0.0).is_ok());
+        at.slot = Slot::Story(MascotShot { ear_flap: 1.0, ..MascotShot::REST });
+        assert!(near_rest(&at, 0.0).is_err());
+        assert_eq!(Pose::default().tongue, None);
+    }
+
+    #[test]
     fn every_story_is_ready() {
         // All but the corgi's three have a timeline: each is in the pool and
         // moves something halfway through, its own mascot with the clock on.
@@ -1447,6 +1468,7 @@ mod tests {
             bare_octopus: false,
             flush: 0.0,
             alpha: 1.0,
+            ear_flap: 0.0,
         };
         // The app's own pose has the arms, and a shot leaves them there.
         assert!(!Pose::default().bare_octopus);
@@ -1474,6 +1496,7 @@ mod tests {
             bare_octopus: false,
             flush: 0.0,
             alpha: 1.0,
+            ear_flap: 0.0,
         };
         assert_eq!(shot.pose(Pose::default()).flush, 0.0);
         assert_eq!(MascotShot { flush: 0.6, ..shot }.pose(Pose::default()).flush, 0.6);
@@ -1500,6 +1523,7 @@ mod tests {
             bare_octopus: false,
             flush: 0.0,
             alpha: 1.0,
+            ear_flap: 0.0,
         };
         let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
         // A bare head deep in a figure, or the slot head bare.
@@ -1545,6 +1569,7 @@ mod tests {
             bare_octopus: false,
             flush: 0.0,
             alpha: 1.0,
+            ear_flap: 0.0,
         };
         let at = (300.0, 100.0);
         let b = Draw::Head { at, shot }.bounds();

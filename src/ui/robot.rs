@@ -258,6 +258,13 @@ pub struct Pose {
     /// arms (a story that draws the long ones itself). Off, the sitting
     /// octopus as ever; the other mascots ignore it.
     pub bare_octopus: bool,
+    /// How far the corgi's ears turn further outward, in degrees, on top of
+    /// the face's own ear pose; negative turns them in, 0 is at rest. The
+    /// other mascots ignore it.
+    pub ear_flap: f32,
+    /// A story's say on the corgi's tongue, whatever the face:
+    /// `Some(out)` overrides it, `None` leaves it to the face.
+    pub tongue: Option<bool>,
 }
 
 impl Pose {

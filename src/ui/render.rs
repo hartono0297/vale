@@ -8516,6 +8516,7 @@ mod tests {
                     bare_octopus: false,
                     flush: 0.0,
                     alpha: 1.0,
+                    ear_flap: 0.0,
                 };
                 let head = Draw::Head { at: (s.x + s.w / 2.0, s.y + s.h + 45.0), shot };
                 let b = head.bounds();
@@ -8585,6 +8586,7 @@ mod tests {
                             bare_octopus: false,
                             flush: 0.0,
                             alpha: 1.0,
+                            ear_flap: 0.0,
                         };
                         let head = Draw::Head { at: (90.0, 110.0), shot };
                         let b = head.bounds();
@@ -8645,6 +8647,7 @@ mod tests {
                         bare_octopus: false,
                         flush: 0.0,
                         alpha: 1.0,
+                        ear_flap: 0.0,
                     };
                     let head = Draw::Head { at, shot };
                     let with = draw(&mut r, PlayFrame { parts: vec![Part { layer: Layer::Front, draw: head, alpha: 1.0 }], ..play_frame(1.0) });
@@ -8729,6 +8732,7 @@ mod tests {
                         bare_octopus: false,
                         flush: 0.0,
                         alpha: 1.0,
+                        ear_flap: 0.0,
                     },
                     paws: [Paw::default(), Paw { dx: 1.5, dy: -6.0, lift: 0.8, sq: 0.0 }],
                     tail: Some(Tail::default()),
@@ -8809,6 +8813,7 @@ mod tests {
                 bare_octopus: false,
                 flush: 0.0,
                 alpha: 1.0,
+                ear_flap: 0.0,
             },
             tail_rot: 0.0,
             tail_spread: 0.0,

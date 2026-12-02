@@ -380,6 +380,7 @@ mod tests {
             bare_octopus: false,
             flush: 0.0,
             alpha: 1.0,
+            ear_flap: 0.0,
         }
     }
 

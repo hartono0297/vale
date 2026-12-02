@@ -1186,6 +1186,7 @@ fn falk_scene(hang: bool, style: Style, shape: ShapeRect, coat: FalkColor) -> st
         bare_octopus: false,
         flush: 0.0,
         alpha: 1.0,
+        ear_flap: 0.0,
     };
     let wings = if hang { WingPose::FOLD } else { WingPose::SPREAD };
     let pose = BirdPose {
@@ -1325,6 +1326,7 @@ fn demo_play(
                     bare_octopus: false,
                     flush: 0.0,
                     alpha: 1.0,
+                    ear_flap: 0.0,
                 },
                 paws: [Paw::default(), Paw { dx: 1.5, dy: -6.0, lift: 0.8, sq: 0.0 }],
                 tail: Some(Tail::default()),
@@ -1359,6 +1361,7 @@ fn demo_play(
                 bare_octopus: true,
                 flush: 0.0,
                 alpha: 1.0,
+                ear_flap: 0.0,
             });
             shot.parts = octopus_arms(style, shape, cat.octopus);
             return PlayFrame::of(shot, beat);
