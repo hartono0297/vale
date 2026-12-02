@@ -335,7 +335,10 @@ pub fn grab_region(rect: Rect, hide: HWND) -> Option<Frozen> {
     let have_hide = !hide.is_invalid();
     unsafe {
         if have_hide {
-            let _ = GetWindowDisplayAffinity(hide, &mut before);
+            // An unreadable affinity cannot be put back; leave the window alone.
+            if GetWindowDisplayAffinity(hide, &mut before).is_err() {
+                return None;
+            }
             if SetWindowDisplayAffinity(hide, WDA_EXCLUDEFROMCAPTURE).is_err() {
                 return None;
             }
