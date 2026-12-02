@@ -8177,41 +8177,34 @@ impl App {
     }
 
     /// The backdrop extremes the tints are made for, and the polarity they
-    /// decide. The small state's shape is the morph's target, or where it
-    /// started while it opens a panel. The panel's is the morph's target
-    /// while a panel is the drawn or the target view, and the one it last
-    /// had while it closes (`leaving`), so its tint does not jump as the
-    /// close starts. The blur's margin round either does not count. Each is
-    /// read only when the backdrop or its shape changed, and the polarity is
-    /// decided again only when the extremes it rests on did.
+    /// decide, under the rects `glass_rects` picks. The blur's margin round
+    /// either does not count. Each is read only when the backdrop or its rect
+    /// changed, and the polarity is decided again only when the extremes it
+    /// rests on did. Without a backdrop the held rects stay, so a panel that
+    /// gets its first backdrop while open still knows the small state's.
     fn sync_glass_extremes(&mut self) {
         let (Some(b), Some(win)) = (self.backdrop.as_deref(), self.win.as_ref()) else {
-            self.glass_small = None;
-            self.glass_panel = None;
             return;
         };
         let on_screen = |shape| glass::on_screen(win.screen_origin(), win.scale(), shape);
+        let rects = glass_rects(
+            GlassScene {
+                part: self.config.glass_part,
+                drawn_panel: matches!(self.drawn, View::Panel(_)),
+                target_panel: matches!(self.state.view(), View::Panel(_)),
+                leaving: self.leaving.is_some(),
+                from: on_screen(self.anim.from),
+                to: on_screen(self.anim.to),
+            },
+            (self.glass_small.map(|(_, r, _)| r), self.glass_panel.map(|(_, r, _)| r)),
+        );
         let read = |held: Option<(u64, ScreenRect, Extremes)>, rect: ScreenRect| match held {
             Some(held @ (generation, at, _)) if generation == b.generation && at == rect => held,
             _ => (b.generation, rect, glass::extremes_within(b, rect)),
         };
-        let small = if matches!(self.drawn, View::Panel(_)) { self.anim.from } else { self.anim.to };
-        let small = read(self.glass_small, on_screen(small));
-        let panel_rect = if matches!(self.drawn, View::Panel(_)) || matches!(self.state.view(), View::Panel(_)) {
-            Some(on_screen(self.anim.to))
-        } else if self.leaving.is_some() {
-            self.glass_panel.map(|(_, rect, _)| rect)
-        } else {
-            None
-        };
-        let panel = panel_rect.map(|rect| read(self.glass_panel, rect));
-        // Everything decides on the small state's shape; glass only on the
-        // panel and notices decides on the panel's while one is known (a
-        // small state there is a notice).
-        let on = match (self.config.glass_part, panel) {
-            (GlassPart::PanelNotices, Some(panel)) => panel,
-            _ => small,
-        };
+        let small = read(self.glass_small, rects.small);
+        let panel = rects.panel.map(|rect| read(self.glass_panel, rect));
+        let on = if rects.decide_on == small.1 { small } else { panel.unwrap_or(small) };
         let (generation, rect, extremes) = on;
         if self.glass_decided != Some((generation, rect)) {
             let smoke = theme::island_palette(&self.config).surface;
@@ -8222,10 +8215,13 @@ impl App {
         self.glass_panel = panel;
     }
 
-    /// The held polarity goes: the next glass frame decides afresh.
+    /// The held polarity goes, with the rects it was read under: the next
+    /// glass frame reads and decides afresh.
     fn forget_glass_polarity(&mut self) {
         self.glass_polarity = None;
         self.glass_decided = None;
+        self.glass_small = None;
+        self.glass_panel = None;
     }
 
     fn draw_frame(&mut self, now: Instant, eq_tick: bool) {
@@ -9523,6 +9519,57 @@ struct GlassTickGate {
 /// island on top of the windows with someone at the screen.
 fn glass_tick_due(g: GlassTickGate) -> bool {
     g.live && g.settled && g.shown && !g.away && g.wanted && g.front
+}
+
+/// What `glass_rects` looks at: the glass part, whether a panel is the drawn
+/// view, the target view or closing (`leaving`), and the morph's two ends on
+/// the screen.
+#[derive(Clone, Copy, Debug)]
+struct GlassScene {
+    part: GlassPart,
+    drawn_panel: bool,
+    target_panel: bool,
+    leaving: bool,
+    from: ScreenRect,
+    to: ScreenRect,
+}
+
+/// The screen rects the glass reads its backdrop extremes under, and the one
+/// its polarity is decided on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GlassRects {
+    small: ScreenRect,
+    panel: Option<ScreenRect>,
+    decide_on: ScreenRect,
+}
+
+/// Which rects the glass reads, given the rects held from before as
+/// (small, panel).
+/// - The small state's is the morph's target, but while a panel is drawn it
+///   is the one held from before the panel opened (where the open started if
+///   none is held). A page change morphs panel to panel, and its start is
+///   the old panel, which must not count as the small state.
+/// - The panel's is the morph's target while a panel is the drawn or the
+///   target view, and the one held while it closes, so its tint does not
+///   jump as the close starts.
+/// - Everything decides on the small rect, so the panel keeps the polarity
+///   the island had. Glass on the panel and notices only decides on the
+///   panel's while one is known (a small state there is a notice).
+fn glass_rects(scene: GlassScene, held: (Option<ScreenRect>, Option<ScreenRect>)) -> GlassRects {
+    let (held_small, held_panel) = held;
+    let small = if scene.drawn_panel { held_small.unwrap_or(scene.from) } else { scene.to };
+    let panel = if scene.drawn_panel || scene.target_panel {
+        Some(scene.to)
+    } else if scene.leaving {
+        held_panel
+    } else {
+        None
+    };
+    let decide_on = match (scene.part, panel) {
+        (GlassPart::PanelNotices, Some(panel)) => panel,
+        _ => small,
+    };
+    GlassRects { small, panel, decide_on }
 }
 
 /// The screen rect a backdrop for `shape` (logical px in `win`) covers:
@@ -14524,6 +14571,55 @@ mod tests {
         };
         assert_eq!(unsafe { saver_from(LPARAM(&empty as *const _ as isize)) }, None);
         assert_eq!(unsafe { saver_from(LPARAM(0)) }, None);
+    }
+
+    #[test]
+    fn a_panel_to_panel_morph_keeps_the_small_rect_and_the_polarity() {
+        let idle: ScreenRect = (900, 0, 1100, 40);
+        let mid: ScreenRect = (850, 0, 1150, 120);
+        let (p1, p2): (ScreenRect, ScreenRect) = ((700, 0, 1300, 400), (700, 0, 1300, 520));
+        let scene = |part, drawn_panel, target_panel, leaving, from, to| GlassScene {
+            part,
+            drawn_panel,
+            target_panel,
+            leaving,
+            from,
+            to,
+        };
+        // Closed: the small rect is the morph's target, no panel.
+        let closed = glass_rects(scene(GlassPart::All, false, false, false, mid, idle), (None, None));
+        assert_eq!(closed, GlassRects { small: idle, panel: None, decide_on: idle });
+        // Opening from the idle island: the small rect stays the idle one,
+        // the panel is the target and Everything decides on the small rect.
+        let opening = glass_rects(scene(GlassPart::All, true, true, false, mid, p1), (Some(idle), None));
+        assert_eq!(opening, GlassRects { small: idle, panel: Some(p1), decide_on: idle });
+        // A page change morphs panel to panel: `from` is the old panel, yet
+        // the small rect and so the decision key stay, and nothing re-decides.
+        let paged = glass_rects(scene(GlassPart::All, true, true, false, p1, p2), (Some(idle), Some(p1)));
+        assert_eq!(paged, GlassRects { small: idle, panel: Some(p2), decide_on: idle });
+        let held = Some(Polarity::Smoke);
+        let mut decided = Some((7u64, opening.decide_on));
+        let mut polarity = held;
+        // A key that does not move leaves the held polarity alone, whatever
+        // the panel's area would ask for.
+        if decided != Some((7, paged.decide_on)) {
+            polarity = Some(Polarity::Frost);
+            decided = Some((7, paged.decide_on));
+        }
+        assert_eq!((polarity, decided), (held, Some((7, idle))));
+        // No small rect held yet (the first backdrop came with the panel
+        // open): where the morph started.
+        let fresh = glass_rects(scene(GlassPart::All, true, true, false, mid, p1), (None, None));
+        assert_eq!(fresh.small, mid);
+        // Panel and notices decides on the panel while one is known.
+        let notices = glass_rects(scene(GlassPart::PanelNotices, true, true, false, p1, p2), (Some(idle), Some(p1)));
+        assert_eq!(notices, GlassRects { small: idle, panel: Some(p2), decide_on: p2 });
+        // Closing (`leaving`): the panel rect it last had is held, the small
+        // rect is the target again.
+        let closing = glass_rects(scene(GlassPart::PanelNotices, false, false, true, p2, idle), (Some(idle), Some(p2)));
+        assert_eq!(closing, GlassRects { small: idle, panel: Some(p2), decide_on: p2 });
+        let after = glass_rects(scene(GlassPart::PanelNotices, false, false, false, idle, idle), (Some(idle), Some(p2)));
+        assert_eq!(after, GlassRects { small: idle, panel: None, decide_on: idle });
     }
 
     #[test]
