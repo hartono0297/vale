@@ -119,6 +119,10 @@ The audit test `every_panel_text_reads_on_the_glass` covers every page and
 populated case × both polarities × black, white and half-and-half
 backdrops. The ignored `dump_glass_pages` writes PNGs to `DI_GLASS_SHOTS`.
 
+On the glass panel `dot_off` becomes `secondary`, and the inactive page
+dots go through `glass_ink` at 3:1 (`dot_ink`). The island's own `dot_off`
+was close to invisible on smoke, at 1.1:1 in the owner's live check.
+
 **Small states** (notch, lyric, notices): `small_palette(.., behind, ink)`
 turns any colour that fails into the polarity's ink.
 
