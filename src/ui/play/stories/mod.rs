@@ -2,17 +2,20 @@
 //! the mascot at any moment of its timeline (`Shot`). Pure: the renderer
 //! paints a shot, nothing here touches Direct2D.
 
+pub mod ambil_angka;
 pub mod bantal_angka;
 pub mod bungee;
 mod corgi_cast;
 pub mod kelelawar;
 pub mod maling_angka;
+pub mod pantat_lubang;
 pub mod peluk_pulau;
 pub mod penasaran_jam;
 pub mod petak_umpet;
 pub mod piano_ekor;
 pub mod syal_ekor;
 pub mod terbang_keliling;
+pub mod zoomies;
 
 use std::f32::consts::{PI, TAU};
 
@@ -577,10 +580,9 @@ pub fn shot(story: Story, stage: &Stage) -> Shot {
         Story::Bungee => bungee::shot(stage),
         Story::Kelelawar => kelelawar::shot(stage),
         Story::TerbangKeliling => terbang_keliling::shot(stage),
-        // Placeholder: track D dispatches to the corgi stories' modules.
-        Story::Zoomies | Story::AmbilAngka | Story::PantatLubang => {
-            Shot::rest(stage.style, stage.shape)
-        }
+        Story::Zoomies => zoomies::shot(stage),
+        Story::AmbilAngka => ambil_angka::shot(stage),
+        Story::PantatLubang => pantat_lubang::shot(stage),
     };
     debug_assert!(bare_heads_fit(story, &shot), "{story:?} draws a bare head");
     shot
@@ -1267,6 +1269,18 @@ mod tests {
         at.slot = Slot::Story(MascotShot { ear_flap: 1.0, ..MascotShot::REST });
         assert!(near_rest(&at, 0.0).is_err());
         assert_eq!(Pose::default().tongue, None);
+    }
+
+    #[test]
+    fn the_corgi_stories_are_their_modules() {
+        let look = CatLook { mascot: Mascot::Corgi, ..Default::default() };
+        let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
+        for t in [0.5, 3.0, 6.0] {
+            let st = Stage::idle(Style::Notch, s, Beat { spread: 1.0, alpha: 1.0, t, cut_at: None }, look, true);
+            assert_eq!(shot(Story::Zoomies, &st), zoomies::shot(&st));
+            assert_eq!(shot(Story::AmbilAngka, &st), ambil_angka::shot(&st));
+            assert_eq!(shot(Story::PantatLubang, &st), pantat_lubang::shot(&st));
+        }
     }
 
     #[test]
