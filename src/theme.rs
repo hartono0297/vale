@@ -145,6 +145,11 @@ named_enum! {
     OctopusColor { Coral, Red, Purple, Blue }
 }
 
+named_enum! {
+    /// The corgi's coat. Stored names; the labels are i18n keys ("Merle" shows as "Merle biru").
+    CorgiColor { Jeruk, Karamel, Merle, Krem }
+}
+
 /// A mascot together with its own coat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coat {
@@ -672,6 +677,15 @@ pub fn read_system_light() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corgi_coats_keep_their_stored_names() {
+        let names: Vec<_> = CorgiColor::ALL.iter().map(|c| c.name()).collect();
+        assert_eq!(names, ["Jeruk", "Karamel", "Merle", "Krem"]);
+        assert_eq!(CorgiColor::default(), CorgiColor::Jeruk);
+        assert_eq!(CorgiColor::from_name("merle"), Some(CorgiColor::Merle));
+        assert_eq!(CorgiColor::from_name("Pudel"), None);
+    }
 
     #[test]
     fn accents_match_the_pinned_hex_values() {

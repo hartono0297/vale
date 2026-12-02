@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::core::{Interface, Result as WinResult};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::theme::{FalkColor, Mascot, OctopusColor};
+use crate::theme::{CorgiColor, FalkColor, Mascot, OctopusColor};
 use crate::ui::cat_style::solid;
 use crate::ui::geometry::Rect;
 use crate::ui::robot::{Expr, GRID, HEAD, PAWS, Pose, RobotPainter, Seg, head_rect, path};
@@ -360,6 +360,51 @@ pub fn octopus_rgb(c: OctopusColor) -> u32 {
     }
 }
 
+/// The corgi's coat colours. Track A paints `inner`, `white`, `nose`,
+/// `patch`, `blush` and `fold`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct CorgiInk {
+    pub head: u32,
+    pub inner: u32,
+    pub white: u32,
+    pub nose: u32,
+    pub patch: Option<u32>,
+    pub blush: u32,
+    pub fold: u32,
+}
+
+pub fn corgi_ink(c: CorgiColor) -> CorgiInk {
+    let (head, inner, white, patch) = match c {
+        CorgiColor::Jeruk => (0xF5873A, 0xFFC2A2, 0xFFFAF3, None),
+        CorgiColor::Karamel => (0xDB9450, 0xF6C99E, 0xFFF8EE, None),
+        CorgiColor::Merle => (0xA9B4C6, 0xEFC3C9, 0xFFFAF3, Some(0x4A5168)),
+        CorgiColor::Krem => (0xEEC68C, 0xFFC4B4, 0xFFFBF4, None),
+    };
+    CorgiInk {
+        head,
+        inner,
+        white,
+        nose: 0x33231C,
+        patch,
+        blush: mix(head, 0xE8607A, 0.5),
+        fold: mix(patch.unwrap_or(head), 0x000000, 0.14),
+    }
+}
+
+/// The corgi's head: round, widest low.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const CORGI_HEAD: &[Seg] = &[
+    Seg::Move(7.0, 44.0),
+    Seg::Quad(7.0, 26.5, 32.0, 26.5),
+    Seg::Quad(57.0, 26.5, 57.0, 44.0),
+    Seg::Quad(57.0, 51.0, 51.0, 55.0),
+    Seg::Quad(44.0, 58.5, 32.0, 58.5),
+    Seg::Quad(20.0, 58.5, 13.0, 55.0),
+    Seg::Quad(7.0, 51.0, 7.0, 44.0),
+    Seg::Close,
+];
+
 /// Channel-wise blend of `a` toward `b` by `t` (0 is `a`, 1 is `b`).
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |sh: u32| {
@@ -644,6 +689,41 @@ impl RobotPainter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corgi_coats_are_the_specs() {
+        use CorgiColor::*;
+        let ink = |head, inner, white, patch: Option<u32>| CorgiInk {
+            head,
+            inner,
+            white,
+            nose: 0x33231C,
+            patch,
+            blush: mix(head, 0xE8607A, 0.5),
+            fold: mix(patch.unwrap_or(head), 0x000000, 0.14),
+        };
+        assert_eq!(corgi_ink(Jeruk), ink(0xF5873A, 0xFFC2A2, 0xFFFAF3, None));
+        assert_eq!(corgi_ink(Karamel), ink(0xDB9450, 0xF6C99E, 0xFFF8EE, None));
+        assert_eq!(corgi_ink(Merle), ink(0xA9B4C6, 0xEFC3C9, 0xFFFAF3, Some(0x4A5168)));
+        assert_eq!(corgi_ink(Krem), ink(0xEEC68C, 0xFFC4B4, 0xFFFBF4, None));
+        // The two mixes, pinned: (blush, folded ear flap) per coat.
+        let mixed = [Jeruk, Karamel, Merle, Krem].map(|c| (corgi_ink(c).blush, corgi_ink(c).fold));
+        assert_eq!(
+            mixed,
+            [(0xEF745A, 0xD37432), (0xE27A65, 0xBC7F45), (0xC98AA0, 0x404659), (0xEB9383, 0xCDAA78)]
+        );
+    }
+
+    #[test]
+    fn the_corgi_head_is_round_and_widest_low() {
+        let mut pts = Vec::new();
+        sample(CORGI_HEAD, 16, &mut pts);
+        let (l, t, r, b) = pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |a, p| {
+            (a.0.min(p.0), a.1.min(p.1), a.2.max(p.0), a.3.max(p.1))
+        });
+        assert!((l - 7.0).abs() < 0.01 && (r - 57.0).abs() < 0.01, "{l}..{r}");
+        assert!((t - 26.5).abs() < 0.01 && (b - 58.5).abs() < 0.01, "{t}..{b}");
+    }
 
     #[test]
     fn the_crest_carries_the_mood() {
