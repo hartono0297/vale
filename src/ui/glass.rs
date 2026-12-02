@@ -2,6 +2,7 @@
 //! backdrop blur pipeline and the small-state tint.
 
 use super::mascot::mix;
+use crate::theme::Palette;
 use super::notch_colour::{contrast, CREAM, INK};
 
 pub const GLASS_TINT_MIN: u8 = 15;
@@ -128,6 +129,35 @@ pub fn small_tint(darkest: u32, glass_tint: u8) -> f32 {
     (glass_tint as f32 / 100.0).max(adaptive)
 }
 
+/// The darkest plate the panel can sit on: black behind, the minimum tint,
+/// then the cream plate.
+pub fn worst_plate() -> u32 {
+    mix(mix(0x000000, CREAM, GLASS_TINT_MIN as f32 / 100.0), PLATE_RGB, PLATE_ALPHA)
+}
+
+/// The panel palette for a small glass state over `behind` (the tinted
+/// backdrop): colours that fail against it fall back to INK.
+pub fn small_palette(panel: Palette, behind: u32) -> Palette {
+    let text = |c: u32| if contrast(c, behind) >= 4.5 { c } else { INK };
+    let mark = |c: u32| if contrast(c, behind) >= 3.0 { c } else { INK };
+    Palette {
+        surface: behind,
+        raised: behind,
+        raised_hi: behind,
+        track: behind,
+        column: behind,
+        placeholder: behind,
+        dot_off: mark(panel.dot_off),
+        text: text(panel.text),
+        accent: mark(panel.accent),
+        on_accent: panel.on_accent,
+        secondary: text(panel.secondary),
+        sage: mark(panel.sage),
+        ochre: mark(panel.ochre),
+        plum: mark(panel.plum),
+    }
+}
+
 pub struct Backdrop {
     pub w: u32,
     pub h: u32,
@@ -194,5 +224,14 @@ mod tests {
         let b = build_backdrop(&px, 16, 16, (100, 0), 8, 7);
         assert_eq!((b.w, b.h, b.origin, b.generation), (4, 4, (100, 0), 7));
         assert!(contrast(b.darkest, 0x000000) < contrast(0xC8C8C8, 0x000000));
+    }
+    #[test] fn small_palette_falls_back_to_ink_over_black_and_keeps_colour_over_light() {
+        let panel = crate::theme::glass_palette(crate::theme::Accent::Terracotta);
+        let dark = mix(0x000000, CREAM, 0.55);
+        let p = small_palette(panel, dark);
+        assert_eq!((p.text, p.secondary, p.accent), (INK, INK, INK));
+        let light = mix(0xFFFFFF, CREAM, 0.25);
+        let p = small_palette(panel, light);
+        assert_eq!((p.secondary, p.accent), (panel.secondary, panel.accent));
     }
 }
