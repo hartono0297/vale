@@ -1112,13 +1112,13 @@
      bubbles "make a wish" and "granted", meteors, and a constellation of the
      cat's head behind it. Reduced motion: no jump, sparks, vibration, meteors
      or constellation; bubbles and eye changes still work.
-     The same svg holds the cockatiel and the octopus (html[data-mascot] shows
-     one body and its eyes: the app's smaller pills for those two, with a
+     The same svg holds the cockatiel, the octopus and the corgi (html[data-mascot] shows
+     one body and its eyes: the app's smaller pills for those three, with a
      smaller glance, see GLANCE), and all of the above works for them too,
      except the ear twitch and the wish, which stay the cat's: with another
      mascot five presses are five pokes. Picking another mascot ends a drag
      (it springs home) and cancels a running wish (the stars fade). */
-  var HERO_LABELS = { cat: 'Vale’s cat', falk: 'Falk, Vale’s cockatiel', octo: 'Vale’s octopus' };
+  var HERO_LABELS = { cat: 'Vale’s cat', falk: 'Falk, Vale’s cockatiel', octo: 'Vale’s octopus', corgi: 'Vale’s corgi' };
   function initHeroCat() {
     var wrap = $('#cat-wrap');
     var stage = $('#hero-cat');
@@ -1196,7 +1196,7 @@
 
     /* ----- poke, and the wish after five presses within 2 s ----- */
     /* Poke words, one list per mascot (the cockatiel does not meow). */
-    var SAYS = { cat: ['mrrp!', 'meow', 'hi!', 'nya~'], falk: ['chirp!', 'hi!', 'tweet'], octo: ['blub', 'hi!', 'boop'] };
+    var SAYS = { cat: ['mrrp!', 'meow', 'hi!', 'nya~'], falk: ['chirp!', 'hi!', 'tweet'], octo: ['blub', 'hi!', 'boop'], corgi: ['wuf!', 'arf', 'hi!', 'boop'] };
     var sayAt = 0;
     var presses = [];
     var looking = false;
@@ -1415,11 +1415,13 @@
        down caps the downward move so the pills stay on the face: the
        cockatiel's bottom (180) at most 182, just past the cheeks' centre line
        178; the octopus's (168 once lifted 12) at most 176, 8 above the
-       mantle's bottom 184. */
+       mantle's bottom 184; the corgi's pill bottom (180) ends at most 182,
+       above its white cheeks (top 182.4) and the blush (186.8). */
     var GLANCE = {
       cat: { s: 1, down: Infinity },
       falk: { s: 22.4 / 26, down: 2 },
-      octo: { s: 22.4 / 26, down: 8 }
+      octo: { s: 22.4 / 26, down: 8 },
+      corgi: { s: 22.4 / 26, down: 2 }
     };
     var catFx = {
       near: true,

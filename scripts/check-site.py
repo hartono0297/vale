@@ -33,10 +33,10 @@ site/*.html it checks:
     the octopus and the corgi, and every svg that draws the picked mascot (each
     notch svg.nc and the typing card's three svgs) holds one <use class=u-*> per mascot;
   - the hero on index.html has div.picks.js-only with a Mascot group (Cat,
-    Cockatiel, Octopus) and a Notch colour group (Plain, Gradient, Face) of
+    Cockatiel, Octopus, Corgi) and a Notch colour group (Plain, Gradient, Face) of
     button.pick[aria-pressed], one pressed per group, ordered Mascot, Notch
-    colour, coat chips, h1#h-hero; svg#cat has the g.m-cat, g.m-falk and g.m-octo
-    bodies;
+    colour, coat chips, h1#h-hero; svg#cat has the g.m-cat, g.m-falk, g.m-octo
+    and g.m-corgi bodies;
   - no third-party resource is loaded (external http(s) links are listed, not
     fetched).
 It also checks that no text file under site/ contains an em dash (U+2014).
@@ -63,10 +63,10 @@ PLAY_CARDS = ["sign", "draw", "captions", "phone", "typing", "susun", "copy", "m
 PLAY_WIDE = ["sign", "mascots"]  # full-row cards; the rest must fill 1, 2 and 3 columns exactly
 # The hero picks: group aria-label -> (data attribute, [(value, visible text)]), in order.
 PICKS = {
-    "Mascot": ("data-mascot", [("cat", "Cat"), ("falk", "Cockatiel"), ("octo", "Octopus")]),
+    "Mascot": ("data-mascot", [("cat", "Cat"), ("falk", "Cockatiel"), ("octo", "Octopus"), ("corgi", "Corgi")]),
     "Notch colour": ("data-notch-style", [("plain", "Plain"), ("gradient", "Gradient"), ("face", "Face")]),
 }
-HERO_BODIES = ["m-cat", "m-falk", "m-octo"]
+HERO_BODIES = ["m-cat", "m-falk", "m-octo", "m-corgi"]
 problems = []
 externals = []
 

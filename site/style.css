@@ -583,25 +583,29 @@ html[data-theme="light"] .horizon { background: radial-gradient(closest-side, #F
 .cat.is-held .squint { opacity: 1; }
 .cat.purr { animation: purr .12s linear infinite; }
 @keyframes purr { 50% { translate: 1.5px 0; } }
-/* Three bodies, two sets of eyes. html[data-mascot] (set by site.js; absent
+.cat .cg-tongue { opacity: 0; }
+.cat.purr .cg-tongue { opacity: 1; }
+/* Four bodies, two sets of eyes. html[data-mascot] (set by site.js; absent
    without script, so the cat shows) picks the body and the eyes: the cat's
-   (.ey-cat, the logo's 26 x 46) or the app's pills for the cockatiel and the
-   octopus (.ey-pill, 22.4 x 40 at x 84.8 / 148.8, y 140: the 64 grid times 4).
+   (.ey-cat, the logo's 26 x 46) or the app's pills for the cockatiel, the
+   octopus and the corgi (.ey-pill, 22.4 x 40 at x 84.8 / 148.8, y 140: the 64 grid times 4).
    Their happy arcs are the app's (the falk-happy sprite); the app has no
    squint, so theirs is the cat's scaled to the pills, its outer points pulled
    in 2.4 so the caps clear the cockatiel's cheeks. All open eyes
-   sit in #cat-eyes, which the glance moves. The cockatiel and the octopus have
-   dark eyes whatever the cat's coat (--eye always holds the cat's), and the
-   octopus's face sits 12 units higher, as in its notch symbols. The crest
-   tilts on hover, the cat's ears perk. */
+   sit in #cat-eyes, which the glance moves. The cockatiel, the octopus and the
+   corgi have dark eyes whatever the cat's coat (--eye always holds the cat's),
+   and the octopus's face sits 12 units higher, as in its notch symbols; the
+   corgi's face sits where the cockatiel's does (y 140). The crest tilts on
+   hover, the cat's ears perk; the corgi's ears carry no ear class, so they
+   stay still (cat-only), and its tongue shows only while it purrs. */
 .cat { --eye-dy: 0px; }
 .cat .face { transform: translateY(var(--eye-dy)); }
-.cat .m-falk, .cat .m-octo, .cat .ey-pill,
-html[data-mascot="falk"] .cat .m-cat, html[data-mascot="octo"] .cat .m-cat,
-html[data-mascot="falk"] .cat .ey-cat, html[data-mascot="octo"] .cat .ey-cat { display: none; }
-html[data-mascot="falk"] .cat .m-falk, html[data-mascot="octo"] .cat .m-octo,
-html[data-mascot="falk"] .cat .ey-pill, html[data-mascot="octo"] .cat .ey-pill { display: inline; }
-html[data-mascot="falk"] .cat, html[data-mascot="octo"] .cat { --eye: #17120F; }
+.cat .m-falk, .cat .m-octo, .cat .m-corgi, .cat .ey-pill,
+html[data-mascot="falk"] .cat .m-cat, html[data-mascot="octo"] .cat .m-cat, html[data-mascot="corgi"] .cat .m-cat,
+html[data-mascot="falk"] .cat .ey-cat, html[data-mascot="octo"] .cat .ey-cat, html[data-mascot="corgi"] .cat .ey-cat { display: none; }
+html[data-mascot="falk"] .cat .m-falk, html[data-mascot="octo"] .cat .m-octo, html[data-mascot="corgi"] .cat .m-corgi,
+html[data-mascot="falk"] .cat .ey-pill, html[data-mascot="octo"] .cat .ey-pill, html[data-mascot="corgi"] .cat .ey-pill { display: inline; }
+html[data-mascot="falk"] .cat, html[data-mascot="octo"] .cat, html[data-mascot="corgi"] .cat { --eye: #17120F; }
 html[data-mascot="octo"] .cat { --eye-dy: -12px; }
 .cat .crest { transform-origin: 128px 108px; transition: transform .3s cubic-bezier(.3, 1.6, .5, 1); }
 .stage:hover .crest { transform: rotate(-8deg); }
