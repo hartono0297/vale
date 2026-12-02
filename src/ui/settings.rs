@@ -5488,6 +5488,8 @@ mod tests {
         assert_eq!(m.coat(), Coat::Corgi(CorgiColor::Merle));
         m.apply(Action::Mascot(Mascot::Octopus));
         assert_eq!(m.coat(), Coat::Octopus(OctopusColor::Red));
+        m.apply(Action::Mascot(Mascot::Corgi));
+        assert_eq!(m.coat(), Coat::Corgi(CorgiColor::Merle), "the corgi keeps its own coat");
     }
 
     #[test]
