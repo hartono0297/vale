@@ -5373,7 +5373,7 @@ impl Renderer {
     }
 
     /// Glass panel only, after a rounded fill of `r`: a raised fill (from
-    /// `set_raised`) gets its 1 dip top highlight in white. Every fill is
+    /// `set_raised`) gets its 1 dip hairline and top highlight. Every fill is
     /// noted with the colours it comes out as over what is under it, which
     /// the text on it reads against; a wash too faint to see is not, but a
     /// raised fill is however far it has faded (its label fades with it).
@@ -5382,6 +5382,34 @@ impl Renderer {
         let c = unsafe { target.brush.GetColor() };
         let alpha = c.a * unsafe { target.brush.GetOpacity() };
         let raised = self.raised_next.take();
+        if let Some(rel) = raised
+            && r.w > 2.0
+            && r.h > 2.0
+        {
+            // A 1 dip hairline just inside the edge, so the fill keeps its
+            // shape where the glass behind is as light (frost) or as close
+            // (smoke) as the fill itself. It fades with the fill's look, not
+            // with what `hold_raised` held back.
+            let (edge, edge_alpha) = match self.glass_polarity.get() {
+                Some(glass::Polarity::Smoke) => RAISED_EDGE_SMOKE,
+                _ => RAISED_EDGE_FROST,
+            };
+            let inner = Rect { x: r.x + 0.5, y: r.y + 0.5, w: r.w - 1.0, h: r.h - 1.0 };
+            unsafe {
+                target.brush.SetColor(&color(edge, edge_alpha * rel));
+                target.rt.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(inner),
+                        radiusX: (radius - 0.5).max(0.0),
+                        radiusY: (radius - 0.5).max(0.0),
+                    },
+                    &target.brush,
+                    1.0,
+                    None,
+                );
+                target.brush.SetColor(&c);
+            }
+        }
         if let Some(rel) = raised
             && r.w > 2.0 * radius
             && r.h > 2.0
@@ -5893,6 +5921,10 @@ const GLASS_DIM_FLOOR: f32 = 0.75;
 /// full strength, on smoke and on frost.
 const RAISED_LIGHT_SMOKE: f32 = 0.22;
 const RAISED_LIGHT_FROST: f32 = 0.85;
+/// The hairline just inside a raised fill's edge on the glass panel, as
+/// (colour, alpha at full strength), on smoke and on frost.
+const RAISED_EDGE_SMOKE: (u32, f32) = (0xFFFFFF, 0.16);
+const RAISED_EDGE_FROST: (u32, f32) = (notch_colour::INK, 0.12);
 /// The contrast white text keeps on a raised fill stacked on another fill
 /// on the smoke glass panel, over the worst pixel (`hold_raised`).
 const RAISED_SMOKE_HOLD: f32 = 4.6;
@@ -8859,9 +8891,9 @@ mod tests {
     #[test]
     fn a_faded_raised_fill_fades_its_highlight_and_stays_a_plate() {
         // Each over a glass its ink reads on, so nothing holds the fill back.
-        for (polarity, behind, fill, light) in [
-            (glass::Polarity::Frost, 0x808080, glass::RAISED_FROST.1, RAISED_LIGHT_FROST),
-            (glass::Polarity::Smoke, 0x2A2624, glass::RAISED_SMOKE.1, RAISED_LIGHT_SMOKE),
+        for (polarity, behind, fill, edge, light) in [
+            (glass::Polarity::Frost, 0x808080, glass::RAISED_FROST.1, RAISED_EDGE_FROST.1, RAISED_LIGHT_FROST),
+            (glass::Polarity::Smoke, 0x2A2624, glass::RAISED_SMOKE.1, RAISED_EDGE_SMOKE.1, RAISED_LIGHT_SMOKE),
         ] {
             let mut r = renderer();
             r.palette = theme::glass_palette(Accent::Terracotta);
@@ -8884,9 +8916,9 @@ mod tests {
             let (full, body, full_plates) = at(1.0);
             let (dim, _, dim_plates) = at(0.25);
             assert_eq!((full_plates, dim_plates), (1, 1), "{polarity:?}: the fill is the one plate at any alpha");
-            // The body is the thin raised fill; the highlight row adds white
-            // over it, and both fade to a quarter at 0.25.
-            let want = |a: f32| 255.0 * (1.0 - (1.0 - fill * a) * (1.0 - light * a));
+            // The body is the thin raised fill; the top row adds the hairline
+            // and the white highlight over it, and all fade to a quarter at 0.25.
+            let want = |a: f32| 255.0 * (1.0 - (1.0 - fill * a) * (1.0 - edge * a) * (1.0 - light * a));
             assert!((body - 255.0 * fill).abs() <= 2.0, "{polarity:?} body: {body}");
             assert!((full - want(1.0)).abs() <= 3.0, "{polarity:?} full: {full} vs {}", want(1.0));
             assert!((dim - want(0.25)).abs() <= 3.0, "{polarity:?} dim: {dim} vs {}", want(0.25));
@@ -8921,6 +8953,30 @@ mod tests {
         let dark = 0x1A1614;
         let full = mix(mix(dark, 0xFFFFFF, glass::RAISED_SMOKE.1), 0xFFFFFF, glass::RAISED_HI_SMOKE);
         assert!(near_rgb(stacked(dark), full, 3), "{:06X} vs {full:06X}", stacked(dark));
+    }
+
+    #[test]
+    fn raised_fills_keep_their_edge_where_the_glass_is_light() {
+        // The Calendar's view selector over white, on both polarities: the
+        // track's edge stands out from the bare glass beside it, and the lit
+        // view's edge from the track around it, by 8 levels or more.
+        let apart = |a: u32, b: u32| [16, 8, 0].iter().any(|sh| ((a >> sh) & 0xFF).abs_diff((b >> sh) & 0xFF) >= 8);
+        for polarity in POLARITIES {
+            let (r, px) = glass_panel_paint(Page::Calendar, polarity, Behind::White, &|_| {});
+            let raised: Vec<Rect> = r.plate_log.borrow().iter().filter(|(_, raised, _)| *raised).map(|(p, ..)| *p).collect();
+            let inside = |a: &Rect, b: &Rect| a.x >= b.x && a.right() <= b.right() && a.y >= b.y && a.bottom() <= b.bottom();
+            let (track, lit) = raised
+                .iter()
+                .flat_map(|t| raised.iter().filter(move |l| l.w < t.w / 2.0 && inside(l, t)).map(move |l| (*t, *l)))
+                .next()
+                .unwrap_or_else(|| panic!("{polarity:?}: no lit view in a track"));
+            let y = track.y + track.h / 2.0;
+            let (edge, glass) = (rgb_at(&px, 1.0, track.x + 0.5, y), rgb_at(&px, 1.0, track.x - 3.0, y));
+            assert!(apart(edge, glass), "{polarity:?}: the track's edge {edge:06X} on the glass {glass:06X}");
+            let y = lit.y + lit.h / 2.0;
+            let (edge, track_px) = (rgb_at(&px, 1.0, lit.x + 0.5, y), rgb_at(&px, 1.0, lit.x - 2.0, y));
+            assert!(apart(edge, track_px), "{polarity:?}: the lit view's edge {edge:06X} on the track {track_px:06X}");
+        }
     }
 
     #[test]
