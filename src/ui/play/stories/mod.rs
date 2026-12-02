@@ -1244,15 +1244,11 @@ mod tests {
 
     /// Foundation placeholder: track D gives each its timeline and removes this.
     #[test]
-    fn the_corgi_stories_rest_until_their_timelines_land() {
-        let look = CatLook { mascot: Mascot::Corgi, ..Default::default() };
-        for style in [Style::Pill, Style::Notch] {
-            let s = crate::ui::play::testing::shape(style, 190.0, 34.0);
-            for story in [Story::Zoomies, Story::AmbilAngka, Story::PantatLubang] {
-                assert!(!ready(story), "{story:?}");
-                let beat = Beat { spread: 1.0, alpha: 1.0, t: story.secs() / 2.0, cut_at: None };
-                assert_eq!(shot(story, &Stage::idle(style, s, beat, look, true)), Shot::rest(style, s));
-            }
+    fn the_corgi_stories_wait_until_they_join_the_pool() {
+        // Until D.16 the three stay out of the pool; each lane fills in its
+        // own timeline meanwhile, so only readiness is pinned here.
+        for story in [Story::Zoomies, Story::AmbilAngka, Story::PantatLubang] {
+            assert!(!ready(story), "{story:?}");
         }
     }
 
