@@ -1627,8 +1627,8 @@ impl Renderer {
         self.present(win, 1.0, Plan::Full).map(|_| ())
     }
 
-    /// `maskot-warna`: every coat of the cat, the falk and the octopus, six
-    /// to a row, each on the surface `chosen` gives it, with three faces.
+    /// `maskot-warna`: every coat of the four mascots, eight to a row, each
+    /// on the surface `chosen` gives it, with three faces.
     #[cfg(debug_assertions)]
     fn paint_all_colors_sheet(&self, chosen: crate::theme::Surface, base: CatLook) {
         use super::robot::Expr;
@@ -1641,11 +1641,8 @@ impl Renderer {
         };
         self.set_color(self.palette.surface, 1.0);
         self.fill_round(card, radius::PANEL);
-        let coats: Vec<Coat> = [Mascot::Cat, Mascot::Falk, Mascot::Octopus]
-            .into_iter()
-            .flat_map(Coat::all_of)
-            .collect();
-        let per_row = 6;
+        let coats: Vec<Coat> = Mascot::ALL.iter().copied().flat_map(Coat::all_of).collect();
+        let per_row = coats.len().div_ceil(2);
         let col = (card.w - 24.0) / per_row as f32;
         let row_h = (card.h - 24.0) / 2.0;
         let faces = [Expr::Idle, Expr::Happy, Expr::Sleep];
@@ -1695,11 +1692,12 @@ impl Renderer {
     }
 
     /// `maskot-ekstra`: the falk at the top of its hop, the octopus flushed,
-    /// the octopus asleep (coiled), and the falk and the octopus waving at
-    /// the top of the swing, in the chosen coats on the demo's palette.
+    /// the octopus asleep (coiled), the falk and the octopus waving at the
+    /// top of the swing, the corgi's ear flap at its widest and the corgi
+    /// waving, in the chosen coats on the demo's palette, four to a row.
     #[cfg(debug_assertions)]
     fn paint_extras_sheet(&self, base: CatLook) {
-        use super::robot::{Expr, HOP_PX};
+        use super::robot::{Expr, FLAP_DEG, HOP_PX};
         use crate::theme::Mascot;
         let card = Rect {
             x: 20.0,
@@ -1715,7 +1713,7 @@ impl Renderer {
             wave: 1.0,
             ..Pose::default()
         };
-        let cells: [(Mascot, Expr, Pose, &str); 5] = [
+        let cells: [(Mascot, Expr, Pose, &str); 7] = [
             (
                 Mascot::Falk,
                 Expr::Happy,
@@ -1737,11 +1735,21 @@ impl Renderer {
             (Mascot::Octopus, Expr::Sleep, Pose::default(), "octopus sleep"),
             (Mascot::Falk, Expr::Wave, wave, "falk wave"),
             (Mascot::Octopus, Expr::Wave, wave, "octopus wave"),
+            (
+                Mascot::Corgi,
+                Expr::Happy,
+                Pose {
+                    ear_flap: FLAP_DEG,
+                    ..Pose::default()
+                },
+                "corgi ear flap",
+            ),
+            (Mascot::Corgi, Expr::Wave, wave, "corgi wave"),
         ];
-        let col = (card.w - 24.0) / 3.0;
+        let col = (card.w - 24.0) / 4.0;
         let row_h = (card.h - 24.0) / 2.0;
         for (i, (mascot, expr, pose, label)) in cells.into_iter().enumerate() {
-            let (row, c) = (i / 3, i % 3);
+            let (row, c) = (i / 4, i % 4);
             let cell = Rect {
                 x: card.x + 12.0 + c as f32 * col + 4.0,
                 y: card.y + 12.0 + row as f32 * row_h + 4.0,

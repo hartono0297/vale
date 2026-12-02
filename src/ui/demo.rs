@@ -62,17 +62,18 @@
 //!   accessories, five faces and the notch's 26 px, in the chosen coat, on
 //!   the palette `DI_SURFACE` and `DI_ACCENT` pick) show them side by side
 //!   (`--demo-robot`, or `DI_DEMO_STEP=bata-colors` in `--demo`).
-//! - `DI_MASCOT=falk` (`cat`, `falk`, `octopus`) picks the mascot, with its
+//! - `DI_MASCOT=falk` (`cat`, `falk`, `octopus`, `corgi`) picks the mascot, with its
 //!   coat from `DI_FALK_COLOR=grey` (`lutino`, `grey` = Kuning, `whiteface`) or
 //!   `DI_OCTOPUS_COLOR=blue` (`coral`, `red`, `purple`, `blue`) or
 //!   `DI_CORGI_COLOR=merle` (`jeruk`, `karamel`, `merle`, `krem`); `DI_CAT_COLOR`
 //!   and `DI_CAT_ACCESSORY` go on as above. Names are case-insensitive, an
-//!   unknown one is the default. `bata-sheet` draws the chosen mascot's eleven
-//!   faces and `bata-colors` its own coats, each on the surface `auto` gives
-//!   it. `--demo-robot` also runs `maskot-falk` and `maskot-gurita` (the
-//!   eleven faces of each), `maskot-warna` (every coat of the three on its
-//!   `auto` surface) and `maskot-ekstra` (the falk's hop at its top, the
-//!   octopus flushed, asleep coiled, and both waving).
+//!   unknown one is the default. `bata-sheet` draws the chosen mascot's
+//!   fourteen faces and `bata-colors` its own coats, each on the surface
+//!   `auto` gives it. `--demo-robot` also runs `maskot-falk`, `maskot-gurita`
+//!   and `maskot-corgi` (the fourteen faces of each), `maskot-warna` (the 15
+//!   coats of the four on their `auto` surface) and `maskot-ekstra` (the
+//!   falk's hop at its top, the octopus flushed, asleep coiled, the falk, the
+//!   octopus and the corgi waving, and the corgi's ear flap at its widest).
 //! - The falk's Maling angka story, frozen at five moments, always with the
 //!   falk (its coat and `DI_CAT_ACCESSORY` as above): `bata-maling-angka-ketuk`
 //!   (2.46 s, the second tap), `-bawa` (4.1 s, the digit carried home),
@@ -1598,7 +1599,7 @@ const fn arrange_page(name: &'static str, which: ArrangeDemo) -> Scene {
     }
 }
 
-const SCENES: [Scene; 248] = [
+const SCENES: [Scene; 249] = [
     Scene {
         name: "idle",
         kind: ShapeKind::Idle,
@@ -2216,6 +2217,11 @@ const SCENES: [Scene; 248] = [
     Scene {
         name: "maskot-gurita",
         sheet: Sheet::FacesOf(Mascot::Octopus),
+        ..BASE
+    },
+    Scene {
+        name: "maskot-corgi",
+        sheet: Sheet::FacesOf(Mascot::Corgi),
         ..BASE
     },
     Scene {
@@ -5988,6 +5994,8 @@ mod tests {
         assert_eq!(look.falk, FalkColor::WhiteFace);
         assert_eq!(look.color, CatColor::Calico);
         assert_eq!(look.accessory, CatAccessory::Crown);
+        let look = demo_look(env(&[("DI_MASCOT", "corgi"), ("DI_CORGI_COLOR", "merle")]));
+        assert_eq!(look, CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Merle, ..CatLook::default() });
         // Unknown or missing values give the defaults.
         let look = demo_look(env(&[
             ("DI_MASCOT", "dragon"),
@@ -5997,6 +6005,14 @@ mod tests {
         ]));
         assert_eq!(look, CatLook::default());
         assert_eq!(demo_look(env(&[])), CatLook::default());
+    }
+
+    #[test]
+    fn maskot_corgi_is_a_faces_sheet() {
+        let s = SCENES.iter().find(|s| s.name == "maskot-corgi").expect("the scene");
+        assert!(matches!(s.sheet, Sheet::FacesOf(Mascot::Corgi)));
+        let at = |name| SCENES.iter().position(|s| s.name == name).unwrap();
+        assert_eq!(at("maskot-corgi"), at("maskot-gurita") + 1);
     }
 
     #[test]
