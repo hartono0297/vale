@@ -1286,6 +1286,25 @@ fn art_store<B>(cache: &mut Vec<CachedArt<B>>, key: ArtKey, pixels: u32, bitmap:
     );
 }
 
+/// The columns of the accessories sheet: each one's cell in `card` and
+/// the face size drawn in it (56, or the cell's width when that is less,
+/// so the columns stand apart).
+#[cfg(debug_assertions)]
+fn accessory_sheet_columns(card: Rect, n: usize) -> Vec<(Rect, f32)> {
+    let col = (card.w - 24.0) / n as f32;
+    (0..n)
+        .map(|c| {
+            let cell = Rect {
+                x: card.x + 12.0 + c as f32 * col + 3.0,
+                y: card.y + 14.0,
+                w: col - 6.0,
+                h: card.h - 28.0,
+            };
+            (cell, 56.0f32.min(cell.w))
+        })
+        .collect()
+}
+
 impl Renderer {
     /// Needs COM initialized on the calling thread (for WIC).
     pub fn new() -> Result<Self> {
@@ -1848,8 +1867,8 @@ impl Renderer {
         self.cat.set(base);
     }
 
-    /// `bata-accessories`: every accessory on the cat in the chosen colour
-    /// (`DI_CAT_COLOR`), on the demo's palette (`self.palette`: `DI_SURFACE`,
+    /// `bata-accessories`: every accessory, eleven columns, on the chosen
+    /// mascot (`DI_MASCOT`) in its coat (`DI_CAT_COLOR`), on the demo's palette (`self.palette`: `DI_SURFACE`,
     /// `DI_ACCENT`, `Auto` following the coat), the idle, sad (ears turned),
     /// alert (ears up) and sleeping faces, and at the notch's 26 px.
     #[cfg(debug_assertions)]
@@ -1866,21 +1885,13 @@ impl Renderer {
         let pal = self.palette;
         self.set_color(pal.surface, 1.0);
         self.fill_round(card, radius::PANEL);
-        let n = CatAccessory::ALL.len() as f32;
-        let col = (card.w - 24.0) / n;
         let faces = [Expr::Idle, Expr::Sad, Expr::Alert, Expr::Sleep, Expr::Happy];
-        for (c, accessory) in CatAccessory::ALL.iter().copied().enumerate() {
-            let cell = Rect {
-                x: card.x + 12.0 + c as f32 * col + 3.0,
-                y: card.y + 14.0,
-                w: col - 6.0,
-                h: card.h - 28.0,
-            };
+        let columns = accessory_sheet_columns(card, CatAccessory::ALL.len());
+        for (accessory, (cell, size)) in CatAccessory::ALL.iter().copied().zip(columns) {
             self.set_color(pal.raised, 1.0);
             self.fill_round(cell, radius::NOTICE / 1.5);
             self.cat.set(CatLook { accessory, ..base });
             for (row, expr) in faces.into_iter().enumerate() {
-                let size = 56.0;
                 let area = Rect {
                     x: cell.x + (cell.w - size) / 2.0,
                     y: cell.y + 10.0 + row as f32 * 66.0,
@@ -8696,6 +8707,22 @@ mod tests {
             let at = |x: f32| ((x * k) as usize, ((below + 5.0) * k) as usize);
             assert!(green(pixel(&with, at(110.0))), "{layer:?}: {:?} inside the clip", pixel(&with, at(110.0)));
             assert!(same(pixel(&with, at(130.0)), pixel(&without, at(130.0))), "{layer:?}: {:?} past the clip", pixel(&with, at(130.0)));
+        }
+    }
+
+    #[test]
+    fn the_accessories_sheet_has_eleven_columns_apart() {
+        use crate::theme::CatAccessory;
+        let card = Rect { x: 20.0, y: 8.0, w: 580.0, h: 440.0 };
+        let cols = accessory_sheet_columns(card, CatAccessory::ALL.len());
+        assert_eq!(cols.len(), 11);
+        for (cell, size) in &cols {
+            assert_eq!(*size, 56.0f32.min(cell.w));
+            assert!(*size >= 40.0 && cell.w >= crate::ui::geometry::ROBOT_COMPACT, "{cell:?}");
+            assert!(cell.x >= card.x && cell.right() <= card.right() && cell.bottom() <= card.bottom());
+        }
+        for pair in cols.windows(2) {
+            assert!(pair[0].0.right() < pair[1].0.x, "{:?} / {:?}", pair[0].0, pair[1].0);
         }
     }
 
