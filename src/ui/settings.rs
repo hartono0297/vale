@@ -102,8 +102,8 @@ use crate::pages::PanelPages;
 use crate::pomodoro::PomoSettings;
 use crate::sources::battery::battery_present;
 use crate::theme::{
-    self, Accent, CatAccessory, CatColor, Coat, FalkColor, Mascot, MascotPlay, OctopusColor,
-    Surface, WindowPalette, WindowTheme,
+    self, Accent, CatAccessory, CatColor, Coat, CorgiColor, FalkColor, Mascot, MascotPlay,
+    OctopusColor, Surface, WindowPalette, WindowTheme,
 };
 use crate::tiles::{CustomKind, CustomProblem, CustomTile, LABEL_MAX, ShortcutTiles, TARGET_MAX};
 use crate::captions::prefs::CaptionPrefs;
@@ -185,11 +185,12 @@ pub enum Action {
     Greeting(bool),
     SleepReminder(bool),
     /// Settings → Maskot: the mascot, each mascot's own coat, the accessory
-    /// (shared by all three), "Ikuti kursor" and "Mengecil jadi mata".
+    /// (shared by all four), "Ikuti kursor" and "Mengecil jadi mata".
     Mascot(Mascot),
     CatColor(CatColor),
     FalkColor(FalkColor),
     OctopusColor(OctopusColor),
+    CorgiColor(CorgiColor),
     CatAccessory(CatAccessory),
     CatFollow(bool),
     NotchPeek(bool),
@@ -619,6 +620,7 @@ pub struct Model {
     pub mascot: Mascot,
     pub falk_color: FalkColor,
     pub octopus_color: OctopusColor,
+    pub corgi_color: CorgiColor,
     pub cat_accessory: CatAccessory,
     pub cat_follow: bool,
     pub notch_peek: bool,
@@ -661,7 +663,13 @@ pub struct Model {
 impl Model {
     /// The chosen mascot's own coat.
     pub fn coat(&self) -> Coat {
-        Coat::from_parts(self.mascot, self.cat_color, self.falk_color, self.octopus_color)
+        Coat::from_parts(
+            self.mascot,
+            self.cat_color,
+            self.falk_color,
+            self.octopus_color,
+            self.corgi_color,
+        )
     }
 
     /// A Maskot choice, as the owner saves it to the config: each action
@@ -674,6 +682,7 @@ impl Model {
             Action::CatColor(v) => self.cat_color = v,
             Action::FalkColor(v) => self.falk_color = v,
             Action::OctopusColor(v) => self.octopus_color = v,
+            Action::CorgiColor(v) => self.corgi_color = v,
             Action::CatAccessory(v) => self.cat_accessory = v,
             _ => return false,
         }
@@ -720,6 +729,7 @@ impl Model {
             mascot: cfg.mascot,
             falk_color: cfg.falk_color,
             octopus_color: cfg.octopus_color,
+            corgi_color: cfg.corgi_color,
             cat_accessory: cfg.cat_accessory,
             cat_follow: cfg.cat_follow_pointer,
             notch_peek: cfg.notch_peek,
@@ -1872,6 +1882,7 @@ impl Settings {
             mascot: m.mascot,
             falk_color: m.falk_color,
             octopus_color: m.octopus_color,
+            corgi_color: m.corgi_color,
             cat_accessory: m.cat_accessory,
             cat_follow: m.cat_follow,
             notch_peek: m.notch_peek,
@@ -2308,6 +2319,7 @@ impl Settings {
             color: self.model.cat_color,
             falk: self.model.falk_color,
             octopus: self.model.octopus_color,
+            corgi: self.model.corgi_color,
             accessory: self.model.cat_accessory,
         };
         let island = theme::island(
@@ -2833,6 +2845,7 @@ impl Settings {
             Hit::CatColor(v) if v != m.cat_color => post(Action::CatColor(v)),
             Hit::FalkColor(v) if v != m.falk_color => post(Action::FalkColor(v)),
             Hit::OctopusColor(v) if v != m.octopus_color => post(Action::OctopusColor(v)),
+            Hit::CorgiColor(v) if v != m.corgi_color => post(Action::CorgiColor(v)),
             Hit::CatAccessory(v) if v != m.cat_accessory => post(Action::CatAccessory(v)),
             Hit::CatFollow => post(Action::CatFollow(!m.cat_follow)),
             Hit::NotchPeek => post(Action::NotchPeek(!m.notch_peek)),
@@ -3231,6 +3244,7 @@ impl Settings {
             | Hit::CatColor(_)
             | Hit::FalkColor(_)
             | Hit::OctopusColor(_)
+            | Hit::CorgiColor(_)
             | Hit::CatAccessory(_)
             | Hit::NotchFill(_)
             | Hit::UiFont(_)
@@ -5050,6 +5064,7 @@ pub fn run_demo(args: &[String]) {
             | Action::CatColor(_)
             | Action::FalkColor(_)
             | Action::OctopusColor(_)
+            | Action::CorgiColor(_)
             | Action::CatAccessory(_) => {
                 m.apply(action);
             }
@@ -5438,6 +5453,22 @@ mod tests {
     }
 
     #[test]
+    fn picking_a_corgi_coat_keeps_the_other_coats() {
+        let cfg = crate::config::Config {
+            corgi_color: CorgiColor::Krem,
+            falk_color: FalkColor::Grey,
+            ..crate::config::Config::default()
+        };
+        let mut m = Model::from_config(&cfg);
+        assert_eq!(m.corgi_color, CorgiColor::Krem);
+        assert!(m.apply(Action::CorgiColor(CorgiColor::Merle)));
+        assert_eq!(
+            (m.corgi_color, m.falk_color, m.cat_color, m.mascot),
+            (CorgiColor::Merle, FalkColor::Grey, CatColor::Terracotta, Mascot::Cat)
+        );
+    }
+
+    #[test]
     fn picking_a_mascot_keeps_each_coat() {
         let mut m = Model::from_config(&crate::config::Config::default());
         m.apply(Action::Mascot(Mascot::Falk));
@@ -5452,6 +5483,13 @@ mod tests {
         assert_eq!(m.coat(), Coat::Octopus(OctopusColor::Red));
         m.apply(Action::Mascot(Mascot::Falk));
         assert_eq!(m.coat(), Coat::Falk(FalkColor::Grey));
+        m.apply(Action::CorgiColor(CorgiColor::Merle));
+        m.apply(Action::Mascot(Mascot::Corgi));
+        assert_eq!(m.coat(), Coat::Corgi(CorgiColor::Merle));
+        m.apply(Action::Mascot(Mascot::Octopus));
+        assert_eq!(m.coat(), Coat::Octopus(OctopusColor::Red));
+        m.apply(Action::Mascot(Mascot::Corgi));
+        assert_eq!(m.coat(), Coat::Corgi(CorgiColor::Merle), "the corgi keeps its own coat");
     }
 
     #[test]

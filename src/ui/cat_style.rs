@@ -37,7 +37,7 @@ use super::geometry::{Rect, ShapeKind};
 use super::mascot;
 use super::robot::{CREAM, EAR_STROKE, Ears, Ink, RobotPainter, Seg, Shape, Side, path};
 use crate::config::Config;
-use crate::theme::{CatAccessory, CatColor, FalkColor, Mascot, OctopusColor};
+use crate::theme::{CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, OctopusColor};
 
 /// The cat's colour and accessory, as the config holds them. Every caller of
 /// `RobotPainter::paint` passes the config's values.
@@ -47,6 +47,7 @@ pub struct CatLook {
     pub color: CatColor,
     pub falk: FalkColor,
     pub octopus: OctopusColor,
+    pub corgi: CorgiColor,
     pub accessory: CatAccessory,
 }
 
@@ -84,15 +85,17 @@ impl CatLook {
             color: cfg.cat_color,
             falk: cfg.falk_color,
             octopus: cfg.octopus_color,
+            corgi: cfg.corgi_color,
             accessory: cfg.cat_accessory,
         }
     }
 
-    /// Head and ears; the falk's egg, the octopus's coat.
+    /// Head and ears; the falk's egg, the octopus's and the corgi's coat.
     pub fn head_rgb(self) -> u32 {
         match self.mascot {
             Mascot::Falk => return mascot::falk_ink(self.falk).body,
             Mascot::Octopus => return mascot::octopus_rgb(self.octopus),
+            Mascot::Corgi => return mascot::corgi_ink(self.corgi).head,
             Mascot::Cat => {}
         }
         match self.color {
@@ -259,6 +262,19 @@ pub fn anchors(m: Mascot) -> Anchors {
             hp: (11.0, 53.0, 33.0, 3.0),
             eye_lift: mascot::OCT_EYE_LIFT,
         },
+        // The flower at the standing ear's base, the bow at the folded
+        // ear's, the scarf under the mouth (it ends at 51.8). `hp`'s band
+        // top is 16.4 (the cat's), not the spec's 14.5: at 14.5 its box
+        // covers the Music note's dot at (55.4, 13).
+        Mascot::Corgi => Anchors {
+            top: (32.0, 26.5),
+            left: (17.0, 28.0),
+            right: (47.0, 28.0),
+            band: (52.0, 57.0),
+            tie: (32.0, 58.0),
+            hp: (7.0, 57.0, 42.0, 16.4),
+            eye_lift: 0.0,
+        },
     }
 }
 
@@ -320,20 +336,21 @@ fn falk_band(y0: f32, y1: f32) -> Vec<Seg> {
 /// The pieces of `accessory` on mascot `m`, each with what it moves with, in
 /// paint order. The cat's seven keep their own geometry; the falk and the
 /// octopus wear the same things placed on their anchors (the mockup's
-/// `accessory()`), and all three wear the headphone, the sailor cap and the
-/// bow tie.
+/// `accessory()`), and all of them wear the headphone, the sailor cap, the
+/// bow tie and the bandana.
 pub fn pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
     match accessory {
         CatAccessory::None => vec![],
-        CatAccessory::Headphone | CatAccessory::Sailor | CatAccessory::Bowtie => {
-            new_pieces(m, accessory)
-        }
+        CatAccessory::Headphone
+        | CatAccessory::Sailor
+        | CatAccessory::Bowtie
+        | CatAccessory::Bandana => new_pieces(m, accessory),
         _ if m == Mascot::Cat => cat_pieces(accessory),
         _ => mascot_pieces(m, accessory),
     }
 }
 
-/// Headphone, sailor cap and bow tie, from `anchors(m)`.
+/// Headphone, sailor cap, bow tie and bandana, from `anchors(m)`.
 fn new_pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
     use Seg::{Close, Cubic, Line as To, Move, Quad};
     let a = anchors(m);
@@ -424,11 +441,70 @@ fn new_pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
                 }),
             ]
         }
+        CatAccessory::Bandana => {
+            let (knot, drop) = bandana_fit(m);
+            bandana_pieces(knot, drop, BANDANA_DOT_R)
+                .into_iter()
+                .map(head)
+                .collect()
+        }
         _ => vec![],
     }
 }
 
 const NIGHTCAP_TIP_OCTOPUS: f32 = 6.5;
+
+/// How far the bandana's point hangs below its knot on the sheet.
+const BANDANA_DROP: f32 = 10.0;
+/// The radius of a dot on the bandana.
+const BANDANA_DOT_R: f32 = 0.9;
+/// The bandana's round edge, in the cloth's colour.
+const BANDANA_EDGE: f32 = 1.4;
+
+/// The bandana's knot (grid units) and drop (how far its point hangs below the
+/// knot) on mascot `m`. The box stays at or above 62.2, the depth of the cat
+/// scarf's tail that every clamp family passes; the octopus's point is held
+/// by `BARE_OCTOPUS_INK`; the corgi's knot is lifted 2.5 off its tie so the
+/// point hangs 6 over the chin instead of a flat 3.5 strip.
+pub(crate) fn bandana_fit(m: Mascot) -> ((f32, f32), f32) {
+    let (x, y) = anchors(m).tie;
+    let (lift, drop) = match m {
+        Mascot::Cat => (0.0, 10.0),
+        Mascot::Falk => (0.0, 9.0),
+        Mascot::Octopus => (0.0, 8.5),
+        Mascot::Corgi => (2.5, 6.0),
+    };
+    ((x, y - lift), drop)
+}
+
+/// The sheet's neckerchief knotted at `knot`, its point shortened to `drop`
+/// (the whole shape scaled vertically about the knot), then its three dots.
+fn bandana_pieces((x, y): (f32, f32), drop: f32, dot_r: f32) -> Vec<Piece> {
+    use Seg::{Close, Line, Move, Quad};
+    let s = drop / BANDANA_DROP;
+    let dot = |cx: f32, cy: f32| Piece::Dot {
+        cx,
+        cy,
+        r: dot_r,
+        tone: fixed(BOW_KNOT),
+    };
+    vec![
+        Piece::Shape {
+            segs: vec![
+                Move(x - 15.0, y - 2.5 * s),
+                Quad(x, y + 1.5 * s, x + 15.0, y - 2.5 * s),
+                Line(x + 2.0, y + 8.5 * s),
+                Quad(x, y + 10.0 * s, x - 2.0, y + 8.5 * s),
+                Close,
+            ],
+            fill: fixed(RASPBERRY),
+            edge: Some(BANDANA_EDGE),
+        },
+        dot(x - 5.0, y + 1.5 * s),
+        dot(x + 4.0, y + 2.5 * s),
+        dot(x, y + 5.5 * s),
+    ]
+}
 
 /// The cat's seven accessories, re-placed on the falk or the octopus. Every
 /// piece rides the head (`Anchor::Head`), the glasses the eyes.
@@ -584,7 +660,8 @@ fn cat_pieces(accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
         CatAccessory::None
         | CatAccessory::Headphone
         | CatAccessory::Sailor
-        | CatAccessory::Bowtie => vec![],
+        | CatAccessory::Bowtie
+        | CatAccessory::Bandana => vec![],
         CatAccessory::Glasses => vec![
             (
                 Anchor::Eyes,
@@ -859,7 +936,8 @@ pub const FACE_EDGE_DIP: f32 = 1.0;
 /// the thought dots 7.7 up.
 pub const FACE_HALF_W: f32 = 23.5;
 pub const FACE_HALF_H: f32 = 8.0;
-/// The same down with the bow tie under the eyes (it reaches 9.8).
+/// The same down with the bow tie (it reaches 9.8) or the bandana (10.3)
+/// under the eyes.
 pub const FACE_HALF_H_TIE: f32 = 10.5;
 /// The eyes alone, every expression open and shut, in grid units from the
 /// eyes' centre (32, 40): 13 across each way and 7 up (the thinking eyes look
@@ -870,6 +948,12 @@ pub const FACE_EYES_UP: f32 = 7.0;
 /// below the eye line its knot sits, in grid units.
 const FACE_TIE_K: f32 = 0.55;
 const FACE_TIE_DY: f32 = 7.5;
+/// The bandana under the eyes: its size against the head's, how far below the
+/// eye line its knot sits (grid units), its dots' radius (cloth units, so
+/// they read).
+const FACE_BANDANA_K: f32 = 0.36;
+const FACE_BANDANA_DY: f32 = 6.4;
+const FACE_BANDANA_DOT_R: f32 = 1.6;
 /// The earcups: their size against the head's, how far in from the notch's
 /// ends (dip).
 const FACE_CUP_K: f32 = 0.7;
@@ -1001,7 +1085,8 @@ impl FacePiece {
     }
 
     /// The face's fill and each calico patch that reaches the box
-    /// `(l, t, r, b)` (dip), on `look`'s face this piece is worn on.
+    /// `(l, t, r, b)` (dip), on `look`'s face this piece is worn on, and the
+    /// corgi's white where its box reaches.
     pub fn colours_under_box(&self, look: CatLook, (l, t, r, b): (f32, f32, f32, f32)) -> Vec<u32> {
         use super::peek_face::PeekMark;
         use super::robot::{FaceBoxKind, face_coat};
@@ -1014,6 +1099,15 @@ impl FacePiece {
                 if (nx - px).powi(2) + (ny - py).powi(2) < pr * pr {
                     under.push(rgb);
                 }
+            }
+        }
+        for m in super::peek_face::peek_face(look, 0).fur {
+            let PeekMark::CorgiFur { rgb } = m else { continue };
+            let (fl, ft, fr, fb) = super::peek_face::mark_boxes(&[m])[0];
+            let at = |x: f32, y: f32| (ex + (x - 32.0) * u, ey + (y - 40.0) * u);
+            let ((fl, ft), (fr, fb)) = (at(fl, ft), at(fr, fb));
+            if fl < r && l < fr && ft < b && t < fb {
+                under.push(rgb);
             }
         }
         under
@@ -1047,12 +1141,12 @@ impl FacePiece {
 
 /// Half the box (across, down), in grid units from the eyes' centre, that
 /// the face's marks and the pieces of `accessory` worn on the face (the
-/// glasses, the bow tie) stay in, edges aside (`geometry::face_scale` keeps
-/// room for those). The corner pieces sit outside it, in the notch's corner,
+/// glasses, the bow tie and the bandana) stay in, edges aside
+/// (`geometry::face_scale` keeps room for those). The corner pieces sit outside it, in the notch's corner,
 /// so they never make the face smaller.
 pub fn face_half(accessory: CatAccessory) -> (f32, f32) {
     match accessory {
-        CatAccessory::Bowtie => (FACE_HALF_W, FACE_HALF_H_TIE),
+        CatAccessory::Bowtie | CatAccessory::Bandana => (FACE_HALF_W, FACE_HALF_H_TIE),
         _ => (FACE_HALF_W, FACE_HALF_H),
     }
 }
@@ -1093,6 +1187,7 @@ pub fn face_wears(accessory: CatAccessory, kind: ShapeKind) -> bool {
             accessory,
             CatAccessory::Glasses
                 | CatAccessory::Bowtie
+                | CatAccessory::Bandana
                 | CatAccessory::Headphone
                 | CatAccessory::Nightcap
                 | CatAccessory::Crown
@@ -1106,7 +1201,7 @@ pub fn face_wears(accessory: CatAccessory, kind: ShapeKind) -> bool {
 ///
 /// - Glasses: on the eyes.
 /// - Headphone: two earcups at the notch's left and right ends (no band).
-/// - Bow tie: small, under the eyes.
+/// - Bow tie, bandana: small, under the eyes.
 /// - Scarf: a band along the notch's bottom edge, past both ends (clipped),
 ///   its tail hanging from it.
 /// - Bow, flower: in the notch's left corner, left of the face.
@@ -1152,6 +1247,17 @@ pub fn face_pieces(
                 .map(|p| {
                     let knot = matches!(p, Piece::Dot { .. });
                     make(p, anchors(Mascot::Cat).tie, FACE_TIE_K * unit, 0.0, at, FaceAnchor::Face, knot)
+                })
+                .collect()
+        }
+        CatAccessory::Bandana => {
+            let at = (eyes.0, eyes.1 + FACE_BANDANA_DY * unit);
+            let knot = anchors(Mascot::Cat).tie;
+            bandana_pieces(knot, BANDANA_DROP, FACE_BANDANA_DOT_R)
+                .into_iter()
+                .map(|p| {
+                    let dot = matches!(p, Piece::Dot { .. });
+                    make(p, knot, FACE_BANDANA_K * unit, 0.0, at, FaceAnchor::Face, dot)
                 })
                 .collect()
         }
@@ -1863,6 +1969,31 @@ pub(super) fn solid(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
 mod tests {
     use super::*;
     use crate::ui::robot::{Expr, Part, face, mark_bounds};
+
+    #[test]
+    fn the_corgi_wears_things_on_its_own_anchors() {
+        assert_eq!(
+            anchors(Mascot::Corgi),
+            Anchors {
+                top: (32.0, 26.5),
+                left: (17.0, 28.0),
+                right: (47.0, 28.0),
+                band: (52.0, 57.0),
+                tie: (32.0, 58.0),
+                hp: (7.0, 57.0, 42.0, 16.4),
+                eye_lift: 0.0,
+            }
+        );
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Krem, ..CatLook::default() };
+        assert_eq!((look.head_rgb(), look.eye_rgb(), look.rim()), (0xEEC68C, 0x17120F, None));
+    }
+
+    #[test]
+    fn the_look_carries_the_corgi_coat() {
+        let cfg = Config { corgi_color: CorgiColor::Merle, ..Config::default() };
+        assert_eq!(CatLook::of(&cfg).corgi, CorgiColor::Merle);
+        assert_eq!(CatLook::default().corgi, CorgiColor::Jeruk);
+    }
     use windows::Win32::Graphics::Direct2D::{
         D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory, ID2D1Factory,
     };
@@ -1942,6 +2073,7 @@ mod tests {
                     crate::theme::Coat::Cat(x) => l.color = x,
                     crate::theme::Coat::Falk(x) => l.falk = x,
                     crate::theme::Coat::Octopus(x) => l.octopus = x,
+                    crate::theme::Coat::Corgi(x) => l.corgi = x,
                 }
                 v.push(l);
             }
@@ -1982,7 +2114,7 @@ mod tests {
                 let pieces = face_pieces(accessory, ShapeKind::Idle, shape, eyes, unit);
                 assert_eq!(pieces.is_empty(), accessory == CatAccessory::None, "{accessory:?}");
                 let coats = every_coat(accessory);
-                assert_eq!(coats.len(), 11);
+                assert_eq!(coats.len(), 15);
                 for look in coats {
                     let outline: Vec<&FacePiece> = pieces.iter().filter(|p| !p.inner).collect();
                     assert!(accessory == CatAccessory::None || !outline.is_empty());
@@ -2063,6 +2195,21 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_on_the_corgis_white_is_edged_against_it() {
+        use crate::theme::CorgiColor;
+        let corgi = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Jeruk, ..CatLook::default() };
+        let white = crate::ui::mascot::corgi_ink(CorgiColor::Jeruk).white;
+        // The Sailor brim runs along the top edge over the blaze's strip.
+        let (shape, eyes, unit) = idle_face(crate::config::Style::Notch, crate::ui::geometry::NotchSize::DEFAULT, CatAccessory::Sailor);
+        let brim = face_pieces(CatAccessory::Sailor, ShapeKind::Idle, shape, eyes, unit);
+        assert!(brim.iter().filter(|p| !p.inner).any(|p| p.colours_under(corgi).contains(&white)));
+        // An earcup at the notch's end does not reach it.
+        let (shape, eyes, unit) = idle_face(crate::config::Style::Notch, crate::ui::geometry::NotchSize::DEFAULT, CatAccessory::Headphone);
+        let cups = face_pieces(CatAccessory::Headphone, ShapeKind::Idle, shape, eyes, unit);
+        assert!(cups.iter().filter(|p| !p.inner).all(|p| !p.colours_under(corgi).contains(&white)));
+    }
+
+    #[test]
     fn a_piece_on_a_calico_patch_is_edged_against_the_patch() {
         use crate::ui::notch_colour::contrast;
         // The raspberry bow straight on the orange patch (top-left of the
@@ -2118,6 +2265,45 @@ mod tests {
         assert!(highest <= FACE_EYES_UP, "{highest}");
         // Tight: the box is the eyes', not a guess.
         assert!(FACE_EYES_HALF_W - widest < 0.5 && FACE_EYES_UP - highest < 0.5);
+    }
+
+    #[test]
+    fn the_face_bandana_hangs_under_the_eyes_like_the_bow_tie() {
+        use crate::config::Style;
+        use crate::ui::geometry::NotchSize;
+        for kind in [ShapeKind::Idle, ShapeKind::MediaCompact, ShapeKind::MediaLyric, ShapeKind::PomodoroCompact, ShapeKind::RecordCompact] {
+            assert!(face_wears(CatAccessory::Bandana, kind), "{kind:?}");
+            assert_eq!(face_wears(CatAccessory::Bandana, kind), face_wears(CatAccessory::Bowtie, kind));
+        }
+        assert_eq!(face_half(CatAccessory::Bandana), (FACE_HALF_W, FACE_HALF_H_TIE));
+        assert_eq!(face_half(CatAccessory::Bandana), face_half(CatAccessory::Bowtie));
+        let (shape, eyes, unit) = idle_face(Style::Notch, NotchSize::DEFAULT, CatAccessory::Bandana);
+        let v = face_pieces(CatAccessory::Bandana, ShapeKind::Idle, shape, eyes, unit);
+        assert_eq!(v.len(), 4);
+        for p in &v {
+            assert_eq!(p.anchor, FaceAnchor::Face);
+            assert_eq!(p.origin, (32.0, 51.5));
+            assert!((p.k - 0.36 * unit).abs() < 1e-5);
+            assert!((p.at.0 - eyes.0).abs() < 1e-4 && (p.at.1 - (eyes.1 + 6.4 * unit)).abs() < 1e-4);
+        }
+        let look = CatLook { accessory: CatAccessory::Bandana, ..CatLook::default() };
+        assert!(!v[0].inner && v[0].main_rgb(look) == 0xD23F6A);
+        for p in &v[1..] {
+            assert!(p.inner && p.main_rgb(look) == 0xF07A9A);
+            assert!(matches!(p.piece, Piece::Dot { r, .. } if r == 1.6));
+        }
+        // In face grid units below the eyes' centre: no higher than the bow tie,
+        // inside the bow tie's box.
+        let down = |p: &FacePiece, k: f32, dy: f32| {
+            let (l, t, r, b) = piece_bounds(&p.piece);
+            ((t - p.origin.1) * k + dy, (b - p.origin.1) * k + dy, (r - l) / 2.0 * k)
+        };
+        let (top, bottom, half) = down(&v[0], 0.36, 6.4);
+        let tie = face_pieces(CatAccessory::Bowtie, ShapeKind::Idle, shape, eyes, unit);
+        let tie_top = tie.iter().map(|p| down(p, 0.55, 7.5).0).fold(f32::MAX, f32::min);
+        assert!(top >= tie_top - 1e-4, "{top} above the bow tie's {tie_top}");
+        assert!(bottom <= FACE_HALF_H_TIE && bottom > 10.0, "{bottom}");
+        assert!((half - 5.652).abs() < 1e-3, "{half}");
     }
 
     #[test]
@@ -2215,7 +2401,7 @@ mod tests {
     #[test]
     fn every_accessory_has_pieces_on_the_right_anchor() {
         assert!(pieces(Mascot::Cat, CatAccessory::None).is_empty());
-        assert_eq!(CatAccessory::ALL.len(), 10);
+        assert_eq!(CatAccessory::ALL.len(), 11);
         for &a in &CatAccessory::ALL[1..] {
             assert!(!pieces(Mascot::Cat, a).is_empty(), "{a:?}");
             assert!(
@@ -2248,6 +2434,7 @@ mod tests {
             CatAccessory::Nightcap,
             CatAccessory::Scarf,
             CatAccessory::Crown,
+            CatAccessory::Bandana,
         ] {
             assert!(anchors(a).iter().all(|x| *x == Anchor::Head), "{a:?}");
         }
@@ -2468,7 +2655,7 @@ mod tests {
                 assert!(Rc::ptr_eq(&built, &p.extras(m, a)), "{m:?} {a:?} is kept");
             }
         }
-        assert_eq!(p.extras.borrow().len(), 27);
+        assert_eq!(p.extras.borrow().len(), 40);
     }
 
     /// A literal copy of the cat's pieces before the mascots arrived.
@@ -2479,7 +2666,8 @@ mod tests {
             CatAccessory::None
             | CatAccessory::Headphone
             | CatAccessory::Sailor
-            | CatAccessory::Bowtie => vec![],
+            | CatAccessory::Bowtie
+            | CatAccessory::Bandana => vec![],
             CatAccessory::Glasses => vec![
                 (
                     Anchor::Eyes,
@@ -2688,6 +2876,71 @@ mod tests {
         }
     }
 
+    /// The deepest a bandana's box may reach: a hair above the cat scarf
+    /// tail's 62.3, which every clamp family passes.
+    const BANDANA_FLOOR: f32 = 62.2;
+
+    #[test]
+    fn the_cats_bandana_is_the_sheets_neckerchief() {
+        use Seg::{Close, Line, Move, Quad};
+        let dot = |cx, cy| (Anchor::Head, Piece::Dot { cx, cy, r: 0.9, tone: Tone::Fixed(0xF07A9A) });
+        assert_eq!(
+            pieces(Mascot::Cat, CatAccessory::Bandana),
+            vec![
+                (
+                    Anchor::Head,
+                    Piece::Shape {
+                        segs: vec![
+                            Move(17.0, 49.0),
+                            Quad(32.0, 53.0, 47.0, 49.0),
+                            Line(34.0, 60.0),
+                            Quad(32.0, 61.5, 30.0, 60.0),
+                            Close,
+                        ],
+                        fill: Tone::Fixed(0xD23F6A),
+                        edge: Some(1.4),
+                    },
+                ),
+                dot(27.0, 53.0),
+                dot(36.0, 54.0),
+                dot(32.0, 57.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_bandana_hangs_under_the_chin_above_the_floor() {
+        let fits: Vec<_> = Mascot::ALL.iter().map(|m| bandana_fit(*m)).collect();
+        assert_eq!(fits, [((32.0, 51.5), 10.0), ((32.0, 52.5), 9.0), ((32.0, 45.5), 8.5), ((32.0, 55.5), 6.0)]);
+        let want_top = [48.3, 49.55, 42.675, 53.3];
+        let want_bottom = [62.2, 62.2, 54.7, 62.2];
+        let p = painter();
+        for (i, &m) in Mascot::ALL.iter().enumerate() {
+            let ((kx, ky), drop) = bandana_fit(m);
+            let tie = anchors(m).tie;
+            assert_eq!(kx, tie.0, "{m:?}");
+            assert!(ky <= tie.1 && drop >= 6.0 && drop <= 10.0, "{m:?}");
+            let v = pieces(m, CatAccessory::Bandana);
+            assert_eq!(v.len(), 4, "{m:?}");
+            assert!(v.iter().all(|(a, _)| *a == Anchor::Head), "{m:?}");
+            assert!(matches!(v[0].1, Piece::Shape { fill: Tone::Fixed(0xD23F6A), edge: Some(e), .. } if e == 1.4));
+            let (l, t, r, b) = bounds_of(&v);
+            assert!((l - 16.3).abs() < 1e-3 && (r - 47.7).abs() < 1e-3, "{m:?}: {l}..{r}");
+            assert!((t - want_top[i]).abs() < 1e-3, "{m:?}: top {t}");
+            assert!((b - want_bottom[i]).abs() < 1e-3 && b <= BANDANA_FLOOR + 1e-3, "{m:?}: bottom {b}");
+            // The three dots lie wholly on the cloth, however short the point.
+            let built = p.extras(m, CatAccessory::Bandana);
+            let cloth = built[0].geom.as_ref().expect("the shape's path");
+            for (_, piece) in &v[1..] {
+                let Piece::Dot { cx, cy, r, tone } = *piece else { panic!("{m:?}: {piece:?}") };
+                assert_eq!((r, tone), (0.9, Tone::Fixed(0xF07A9A)), "{m:?}");
+                for (x, y) in [(cx - r, cy), (cx + r, cy), (cx, cy - r), (cx, cy + r)] {
+                    assert!(contains(cloth, x, y), "{m:?}: dot edge ({x}, {y}) off the cloth");
+                }
+            }
+        }
+    }
+
     #[test]
     fn caps_sit_on_each_mascots_top() {
         for m in Mascot::ALL {
@@ -2699,6 +2952,10 @@ mod tests {
             );
         }
         assert_eq!(anchors(Mascot::Octopus).top, (32.0, 9.0));
+        let c = anchors(Mascot::Corgi);
+        assert_eq!((c.top, c.tie, c.hp, c.eye_lift), ((32.0, 26.5), (32.0, 58.0), (7.0, 57.0, 42.0, 16.4), 0.0));
+        // The flower and the bow at the ears' bases, the scarf under the mouth.
+        assert_eq!((c.left, c.right, c.band), ((17.0, 28.0), (47.0, 28.0), (52.0, 57.0)));
     }
 
     #[test]

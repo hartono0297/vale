@@ -172,6 +172,7 @@ pub fn shot(stage: &Stage) -> Shot {
         bare_octopus: false,
         flush: 0.0,
         alpha: 1.0,
+        ear_flap: 0.0,
     };
     let beak = beak_at(&head, rest, k);
     let pivot = (rest.0 + head.dx, rest.1 + head.dy);
@@ -478,6 +479,7 @@ mod tests {
             bare_octopus: false,
             flush: 0.0,
             alpha: 1.0,
+            ear_flap: 0.0,
         };
         let base = Pose { glance_x: 1.0, head_dx_dip: 3.0, ..Pose::default() };
         let pose = m.pose(base);

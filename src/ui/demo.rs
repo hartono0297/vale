@@ -62,16 +62,18 @@
 //!   accessories, five faces and the notch's 26 px, in the chosen coat, on
 //!   the palette `DI_SURFACE` and `DI_ACCENT` pick) show them side by side
 //!   (`--demo-robot`, or `DI_DEMO_STEP=bata-colors` in `--demo`).
-//! - `DI_MASCOT=falk` (`cat`, `falk`, `octopus`) picks the mascot, with its
+//! - `DI_MASCOT=falk` (`cat`, `falk`, `octopus`, `corgi`) picks the mascot, with its
 //!   coat from `DI_FALK_COLOR=grey` (`lutino`, `grey` = Kuning, `whiteface`) or
-//!   `DI_OCTOPUS_COLOR=blue` (`coral`, `red`, `purple`, `blue`); `DI_CAT_COLOR`
+//!   `DI_OCTOPUS_COLOR=blue` (`coral`, `red`, `purple`, `blue`) or
+//!   `DI_CORGI_COLOR=merle` (`jeruk`, `karamel`, `merle`, `krem`); `DI_CAT_COLOR`
 //!   and `DI_CAT_ACCESSORY` go on as above. Names are case-insensitive, an
-//!   unknown one is the default. `bata-sheet` draws the chosen mascot's eleven
-//!   faces and `bata-colors` its own coats, each on the surface `auto` gives
-//!   it. `--demo-robot` also runs `maskot-falk` and `maskot-gurita` (the
-//!   eleven faces of each), `maskot-warna` (every coat of the three on its
-//!   `auto` surface) and `maskot-ekstra` (the falk's hop at its top, the
-//!   octopus flushed, asleep coiled, and both waving).
+//!   unknown one is the default. `bata-sheet` draws the chosen mascot's
+//!   fourteen faces and `bata-colors` its own coats, each on the surface
+//!   `auto` gives it. `--demo-robot` also runs `maskot-falk`, `maskot-gurita`
+//!   and `maskot-corgi` (the fourteen faces of each), `maskot-warna` (the 15
+//!   coats of the four on their `auto` surface) and `maskot-ekstra` (the
+//!   falk's hop at its top, the octopus flushed, asleep coiled, the falk, the
+//!   octopus and the corgi waving, and the corgi's ear flap at its widest).
 //! - The falk's Maling angka story, frozen at five moments, always with the
 //!   falk (its coat and `DI_CAT_ACCESSORY` as above): `bata-maling-angka-ketuk`
 //!   (2.46 s, the second tap), `-bawa` (4.1 s, the digit carried home),
@@ -145,6 +147,20 @@
 //!   feet from the lip below its slot, wings folded, as in its Kelelawar
 //!   story. Always the falk (its coat from `DI_FALK_COLOR`, `DI_CAT_ACCESSORY`
 //!   as above).
+//! - The corgi's three stories, each frozen at two moments, always with the
+//!   corgi (its coat from `DI_CORGI_COLOR`, `DI_CAT_ACCESSORY` as above):
+//!   - Zoomies: `bata-play-zoomies-turn` (1.85 s, turning at the clock, the
+//!     island swaying) and `bata-play-zoomies-sploot` (5.5 s, flat in a
+//!     sploot, panting, the lip dented).
+//!   - Ambil angka: `bata-play-ambil-bow` (2.55 s, the play bow, the rump
+//!     wiggling) and `bata-play-ambil-carry` (3.8 s, carrying the digit in
+//!     its mouth to the clock).
+//!   - Pantat di lubang: `bata-play-pantat-wiggle` (3.0 s, the rump hanging
+//!     under the island, wiggling) and `bata-play-pantat-kick` (4.75 s, the
+//!     hind legs kicking, the lip dented).
+//! - `bata-play-corgi-body`: the corgi standing beside the island at rest,
+//!   its side-view body under its front-facing head, always the corgi (its
+//!   coat from `DI_CORGI_COLOR`, `DI_CAT_ACCESSORY` as above).
 //! - `DI_FONT=mono` sets the UI typeface to JetBrains Mono in every scene
 //!   that builds a renderer (`--demo`, `--demo-cli`, `--demo-robot`,
 //!   `--demo-devices`, `--demo-arrange`) and in `--settings`; unset or an
@@ -293,7 +309,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::cat_style::CatLook;
 use super::dock::{self, DockFrame};
 use super::geometry::{
-    ANIM_MS, IdleLayout, NOTCH_OPACITY_DEFAULT, NotchSize, ShapeKind, ShapeRect, TOAST_SLOT_EXTRA, Under,
+    ANIM_MS, IdleLayout, NOTCH_OPACITY_DEFAULT, NotchSize, ROBOT_COMPACT, ShapeKind, ShapeRect, TOAST_SLOT_EXTRA, Under,
     ease_out_back, idle_layout_lead, idle_shape_typing, lerp_shape, lyric_box_w, lyric_max_w, lyric_scroll_offset,
     lyric_shape_sized, lyric_slot_width, lyric_width_min, shape_with_robot_sized, typing_lead,
     with_face_extra, with_rec_caption, with_toast_slot, face_content_trim, FACE_EXTRA,
@@ -311,15 +327,16 @@ use super::render::{
 };
 use super::play::shape::{Deform, Dent};
 use super::play::state::{Beat, spread_offsets};
-use super::mascot::CrestPose;
+use super::mascot::{CrestPose, corgi_ink};
 use super::play::art::cat::{CatPose, Paw, Tail, cat_at};
+use super::play::art::corgi::{BodyPose, Figure, figure_items};
 use super::play::art::falk::{BirdPose, WingPose, bird, bird_at, bird_parts};
 use super::play::art::octopus;
 use super::play::art::tube::{along, catmull_rom, curl, plen};
 use super::play::rim::rim;
 use super::play::stories::{self, Layer, MascotShot, Part, Slot, Stage};
 use super::play::trigger::Story;
-use super::robot::{Expr, EyesPose, Motion, PAW_LIFT, Pose};
+use super::robot::{Expr, EyesPose, GRID, Motion, PAW_LIFT, Pose};
 use super::shelf_motion::{SHELF_ENTER_MS, SHELF_MOVE_MS, SHELF_STAGGER_MS, ShelfMotion};
 use super::window::IslandWindow;
 use crate::calendar::{CalEvent, CalStatus, CalendarSnapshot, EventTime};
@@ -347,7 +364,8 @@ use crate::reminders::{Reminder, Repeat};
 use crate::state::{IslandState, MolePhase};
 use crate::system::{Alert, Drive, GIB, ProcUsage, SampleKind, SystemSample, alert_notice};
 use crate::theme::{
-    self, Accent, CatAccessory, CatColor, FalkColor, Mascot, OctopusColor, Palette, Surface,
+    self, Accent, CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, OctopusColor, Palette,
+    Surface,
 };
 use crate::tiles::{CustomKind, CustomTile, ShortcutTiles};
 
@@ -597,8 +615,10 @@ enum CliDemo {
 /// `bata-play-digits`, the `bata-maling-angka-*`, `bata-play-syal-*`,
 /// `bata-play-petak-*`, `bata-play-bantal-*`, `bata-play-piano-*`,
 /// `bata-play-penasaran-*`, `bata-play-bungee-*`, `bata-play-kelelawar-*` and
-/// `bata-play-terbang-*` moments, `bata-play-peluk-hug`, `bata-play-cat-body`,
-/// `bata-play-octopus-arms`, `bata-play-falk-open`, `bata-play-falk-hang`).
+/// `bata-play-terbang-*`, `bata-play-zoomies-*`, `bata-play-ambil-*` and
+/// `bata-play-pantat-*` moments, `bata-play-peluk-hug`, `bata-play-cat-body`,
+/// `bata-play-octopus-arms`, `bata-play-falk-open`, `bata-play-falk-hang`,
+/// `bata-play-corgi-body`).
 #[derive(Clone, Copy, PartialEq)]
 enum DemoPlay {
     No,
@@ -643,6 +663,16 @@ enum DemoPlay {
     /// The falk hanging upside down from the lip below its slot, wings
     /// folded, as in Kelelawar; always the falk.
     FalkHang,
+    /// The corgi's Zoomies at this many seconds, always with the corgi.
+    Zoomies(f32),
+    /// The corgi's Ambil angka at this many seconds, always with the corgi.
+    AmbilAngka(f32),
+    /// The corgi's Pantat di lubang at this many seconds, always with the
+    /// corgi.
+    PantatLubang(f32),
+    /// The corgi standing beside the island's right end, below its lip,
+    /// always the corgi.
+    CorgiBody,
 }
 
 /// `View` without its payloads, so scenes can be `const`.
@@ -1184,6 +1214,7 @@ fn falk_scene(hang: bool, style: Style, shape: ShapeRect, coat: FalkColor) -> st
         bare_octopus: false,
         flush: 0.0,
         alpha: 1.0,
+        ear_flap: 0.0,
     };
     let wings = if hang { WingPose::FOLD } else { WingPose::SPREAD };
     let pose = BirdPose {
@@ -1303,6 +1334,41 @@ fn demo_play(
             let stage = Stage { style, shape, beat, look, layout, minute };
             return PlayFrame::of(stories::shot(Story::TerbangKeliling, &stage), beat);
         }
+        DemoPlay::Zoomies(t) => {
+            let beat = Beat { t, ..beat };
+            let look = CatLook { mascot: Mascot::Corgi, ..cat };
+            let stage = Stage { style, shape, beat, look, layout, minute };
+            return PlayFrame::of(stories::shot(Story::Zoomies, &stage), beat);
+        }
+        DemoPlay::AmbilAngka(t) => {
+            let beat = Beat { t, ..beat };
+            let look = CatLook { mascot: Mascot::Corgi, ..cat };
+            let stage = Stage { style, shape, beat, look, layout, minute };
+            return PlayFrame::of(stories::shot(Story::AmbilAngka, &stage), beat);
+        }
+        DemoPlay::PantatLubang(t) => {
+            let beat = Beat { t, ..beat };
+            let look = CatLook { mascot: Mascot::Corgi, ..cat };
+            let stage = Stage { style, shape, beat, look, layout, minute };
+            return PlayFrame::of(stories::shot(Story::PantatLubang, &stage), beat);
+        }
+        DemoPlay::CorgiBody => {
+            let beat = Beat { spread: 0.0, ..beat };
+            let u = ROBOT_COMPACT / GRID;
+            let f = Figure { face: 1.0, grow: 1.0, pose: BodyPose::STAND, head_dy: 0.0, head: MascotShot::REST };
+            let (body, head) = figure_items(&f, corgi_ink(cat.corgi));
+            // Standing on the screen beside the island's right end, below its lip.
+            let at = (shape.x + shape.w + 20.0, shape.y + shape.h + 6.0);
+            let mut shot = stories::Shot::rest(style, shape);
+            for item in [body, head] {
+                shot.parts.push(Part {
+                    layer: Layer::Back,
+                    draw: stories::Draw::Group { at, rot_deg: 0.0, scale: (u, u), pivot: (0.0, 0.0), items: vec![item] },
+                    alpha: 1.0,
+                });
+            }
+            return PlayFrame::of(shot, beat);
+        }
         DemoPlay::CatBody => {
             let beat = Beat { spread: 0.0, ..beat };
             let pose = CatPose {
@@ -1323,6 +1389,7 @@ fn demo_play(
                     bare_octopus: false,
                     flush: 0.0,
                     alpha: 1.0,
+                    ear_flap: 0.0,
                 },
                 paws: [Paw::default(), Paw { dx: 1.5, dy: -6.0, lift: 0.8, sq: 0.0 }],
                 tail: Some(Tail::default()),
@@ -1357,6 +1424,7 @@ fn demo_play(
                 bare_octopus: true,
                 flush: 0.0,
                 alpha: 1.0,
+                ear_flap: 0.0,
             });
             shot.parts = octopus_arms(style, shape, cat.octopus);
             return PlayFrame::of(shot, beat);
@@ -1593,7 +1661,7 @@ const fn arrange_page(name: &'static str, which: ArrangeDemo) -> Scene {
     }
 }
 
-const SCENES: [Scene; 248] = [
+const SCENES: [Scene; 256] = [
     Scene {
         name: "idle",
         kind: ShapeKind::Idle,
@@ -2214,6 +2282,11 @@ const SCENES: [Scene; 248] = [
         ..BASE
     },
     Scene {
+        name: "maskot-corgi",
+        sheet: Sheet::FacesOf(Mascot::Corgi),
+        ..BASE
+    },
+    Scene {
         name: "maskot-warna",
         sheet: Sheet::AllColors,
         ..BASE
@@ -2352,6 +2425,37 @@ const SCENES: [Scene; 248] = [
     Scene {
         play: DemoPlay::FalkHang,
         ..bata("bata-play-falk-hang", ShapeKind::Idle, View0::Idle, Expr::Idle)
+    },
+    // The corgi's stories, frozen: Zoomies turning at the clock and
+    // splooting, Ambil angka's play bow and the carry, Pantat di lubang's
+    // wiggle and kick; and the corgi's body alone.
+    Scene {
+        play: DemoPlay::Zoomies(1.85),
+        ..bata("bata-play-zoomies-turn", ShapeKind::Idle, View0::Idle, Expr::Idle)
+    },
+    Scene {
+        play: DemoPlay::Zoomies(5.5),
+        ..bata("bata-play-zoomies-sploot", ShapeKind::Idle, View0::Idle, Expr::Idle)
+    },
+    Scene {
+        play: DemoPlay::AmbilAngka(2.55),
+        ..bata("bata-play-ambil-bow", ShapeKind::Idle, View0::Idle, Expr::Idle)
+    },
+    Scene {
+        play: DemoPlay::AmbilAngka(3.8),
+        ..bata("bata-play-ambil-carry", ShapeKind::Idle, View0::Idle, Expr::Idle)
+    },
+    Scene {
+        play: DemoPlay::PantatLubang(3.0),
+        ..bata("bata-play-pantat-wiggle", ShapeKind::Idle, View0::Idle, Expr::Idle)
+    },
+    Scene {
+        play: DemoPlay::PantatLubang(4.75),
+        ..bata("bata-play-pantat-kick", ShapeKind::Idle, View0::Idle, Expr::Idle)
+    },
+    Scene {
+        play: DemoPlay::CorgiBody,
+        ..bata("bata-play-corgi-body", ShapeKind::Idle, View0::Idle, Expr::Idle)
     },
     Scene {
         clock: Some("23:48"),
@@ -2705,7 +2809,7 @@ pub fn run() {
 }
 
 /// The mascot look the demo's env vars name (`get` reads one, "" if unset):
-/// `DI_MASCOT`, `DI_CAT_COLOR`, `DI_FALK_COLOR`, `DI_OCTOPUS_COLOR`,
+/// `DI_MASCOT`, `DI_CAT_COLOR`, `DI_FALK_COLOR`, `DI_OCTOPUS_COLOR`, `DI_CORGI_COLOR`,
 /// `DI_CAT_ACCESSORY`; a missing or unknown value is the default.
 fn demo_look(get: impl Fn(&str) -> String) -> CatLook {
     CatLook {
@@ -2713,6 +2817,7 @@ fn demo_look(get: impl Fn(&str) -> String) -> CatLook {
         color: CatColor::from_name(&get("DI_CAT_COLOR")).unwrap_or_default(),
         falk: FalkColor::from_name(&get("DI_FALK_COLOR")).unwrap_or_default(),
         octopus: OctopusColor::from_name(&get("DI_OCTOPUS_COLOR")).unwrap_or_default(),
+        corgi: CorgiColor::from_name(&get("DI_CORGI_COLOR")).unwrap_or_default(),
         accessory: CatAccessory::from_name(&get("DI_CAT_ACCESSORY")).unwrap_or_default(),
     }
 }
@@ -2988,7 +3093,7 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
     let palette = theme::island(
         Accent::from_name(&name("DI_ACCENT")).unwrap_or_default(),
         chosen_surface.resolve(
-            theme::Coat::from_parts(cat.mascot, cat.color, cat.falk, cat.octopus),
+            theme::Coat::from_parts(cat.mascot, cat.color, cat.falk, cat.octopus, cat.corgi),
             true,
         ),
     );
@@ -3387,6 +3492,13 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 | DemoPlay::PelukPulau(_)
                 | DemoPlay::Bungee(_) => CatLook {
                     mascot: Mascot::Octopus,
+                    ..cat
+                },
+                DemoPlay::CorgiBody
+                | DemoPlay::Zoomies(_)
+                | DemoPlay::AmbilAngka(_)
+                | DemoPlay::PantatLubang(_) => CatLook {
+                    mascot: Mascot::Corgi,
                     ..cat
                 },
                 _ => cat,
@@ -5945,7 +6057,7 @@ fn demo_shelf_motion(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{FalkColor, Mascot, OctopusColor};
+    use crate::theme::{CorgiColor, FalkColor, Mascot, OctopusColor};
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> String + 'a {
         move |key| {
@@ -5971,23 +6083,36 @@ mod tests {
         let look = demo_look(env(&[
             ("DI_MASCOT", "octopus"),
             ("DI_OCTOPUS_COLOR", "blue"),
+            ("DI_CORGI_COLOR", "merle"),
             ("DI_FALK_COLOR", "whiteface"),
             ("DI_CAT_COLOR", "calico"),
             ("DI_CAT_ACCESSORY", "crown"),
         ]));
         assert_eq!(look.mascot, Mascot::Octopus);
         assert_eq!(look.octopus, OctopusColor::Blue);
+        assert_eq!(look.corgi, CorgiColor::Merle);
         assert_eq!(look.falk, FalkColor::WhiteFace);
         assert_eq!(look.color, CatColor::Calico);
         assert_eq!(look.accessory, CatAccessory::Crown);
+        let look = demo_look(env(&[("DI_MASCOT", "corgi"), ("DI_CORGI_COLOR", "merle")]));
+        assert_eq!(look, CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Merle, ..CatLook::default() });
         // Unknown or missing values give the defaults.
         let look = demo_look(env(&[
             ("DI_MASCOT", "dragon"),
             ("DI_FALK_COLOR", "plaid"),
             ("DI_OCTOPUS_COLOR", ""),
+            ("DI_CORGI_COLOR", "pudel"),
         ]));
         assert_eq!(look, CatLook::default());
         assert_eq!(demo_look(env(&[])), CatLook::default());
+    }
+
+    #[test]
+    fn maskot_corgi_is_a_faces_sheet() {
+        let s = SCENES.iter().find(|s| s.name == "maskot-corgi").expect("the scene");
+        assert!(matches!(s.sheet, Sheet::FacesOf(Mascot::Corgi)));
+        let at = |name| SCENES.iter().position(|s| s.name == name).unwrap();
+        assert_eq!(at("maskot-corgi"), at("maskot-gurita") + 1);
     }
 
     #[test]
@@ -6061,6 +6186,33 @@ mod tests {
                                 assert!(b.y >= s.y + s.h - 3.0, "{case}: {b:?}");
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_corgi_body_scene_draws_the_corgi_beside_the_island() {
+        use crate::theme::CorgiColor;
+        use crate::ui::geometry::{WINDOW_H, WINDOW_W};
+        use crate::ui::play::testing::shape;
+        for name in ["bata-play-zoomies-turn", "bata-play-zoomies-sploot", "bata-play-ambil-bow", "bata-play-ambil-carry", "bata-play-pantat-wiggle", "bata-play-pantat-kick", "bata-play-corgi-body"] {
+            assert!(SCENES.iter().any(|s| s.name == name), "{name}");
+        }
+        for style in [Style::Notch, Style::Pill] {
+            for (w, h) in [(160.0, 28.0), (190.0, 34.0), (300.0, 44.0)] {
+                let s = shape(style, w, h);
+                for coat in CorgiColor::ALL {
+                    let cat = CatLook { mascot: Mascot::Corgi, corgi: *coat, ..CatLook::default() };
+                    let frame = demo_play(DemoPlay::CorgiBody, style, s, cat, idle_layout_lead(s, true, true, 0.0), Some('2'));
+                    let case = format!("{style:?} {w}x{h} {coat:?}");
+                    // The body and its head, behind the island, beside its right end.
+                    assert_eq!(frame.parts.len(), 2, "{case}");
+                    assert!(frame.parts.iter().all(|p| p.layer == Layer::Back), "{case}");
+                    for p in &frame.parts {
+                        let b = p.draw.bounds();
+                        assert!(b.x >= s.x + s.w && b.x + b.w <= WINDOW_W && b.y + b.h <= WINDOW_H, "{case}: {b:?}");
                     }
                 }
             }

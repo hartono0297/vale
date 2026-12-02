@@ -67,12 +67,15 @@ const LOGO_EYE: u32 = 0x17120F;
 /// The equalizer of the preview, frozen mid-beat (the design's sample
 /// heights; the tallest is `BAR_MAX_H`).
 const PREVIEW_BARS: [f32; BAR_COUNT] = [5.0, 11.0, 8.0, 13.0, 6.0];
-/// A falk coat dot's colour and, when set, a centre in another colour at
-/// this fraction of the dot's radius.
+/// A coat dot's colour and, when set, a centre in another colour at this
+/// fraction of the dot's radius (the falk's Kuning), or a patch: its
+/// colour, its centre's offset across and down and its radius, each a
+/// fraction of the dot's radius (the corgi's Merle).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CoatDot {
     rgb: u32,
     centre: Option<(u32, f32)>,
+    patch: Option<(u32, f32, f32, f32)>,
 }
 
 const KUNING_CENTRE: f32 = 0.6;
@@ -84,9 +87,16 @@ fn falk_dot(c: theme::FalkColor) -> CoatDot {
     let face = super::mascot::falk_ink(c).face;
     if c == theme::FalkColor::Grey {
         let ring = Surface::Auto.resolve(Coat::Falk(c), true).rgb();
-        return CoatDot { rgb: ring, centre: Some((face, KUNING_CENTRE)) };
+        return CoatDot { rgb: ring, centre: Some((face, KUNING_CENTRE)), patch: None };
     }
-    CoatDot { rgb: face, centre: None }
+    CoatDot { rgb: face, centre: None, patch: None }
+}
+
+/// A corgi coat's dot: its head colour. Merle's dot shows one of its
+/// patches, top right, like the head.
+fn corgi_dot(c: theme::CorgiColor) -> CoatDot {
+    let ink = super::mascot::corgi_ink(c);
+    CoatDot { rgb: ink.head, centre: None, patch: ink.patch.map(|p| (p, 0.32, -0.28, 0.42)) }
 }
 
 /// A slider rail's thickness.
@@ -1339,12 +1349,13 @@ impl Painter<'_> {
     }
 
     /// A coat dot of any mascot: the cat's as `cat_swatch`, the falk's as
-    /// `falk_dot`, the octopus's its coat.
+    /// `falk_dot`, the octopus's its coat, the corgi's as `corgi_dot`.
     fn coat_swatch(&self, r: Rect, coat: Coat, selected: bool, hover: bool) {
         let dot = match coat {
             Coat::Cat(color) => return self.cat_swatch(r, color, selected, hover),
             Coat::Falk(c) => falk_dot(c),
-            Coat::Octopus(c) => CoatDot { rgb: super::mascot::octopus_rgb(c), centre: None },
+            Coat::Octopus(c) => CoatDot { rgb: super::mascot::octopus_rgb(c), centre: None, patch: None },
+            Coat::Corgi(c) => corgi_dot(c),
         };
         let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         let ring = r.w / 2.0 + SWATCH_RING_GAP + SWATCH_RING_W / 2.0;
@@ -1352,6 +1363,10 @@ impl Painter<'_> {
         self.circle(cx, cy, r.w / 2.0, dot.rgb, 1.0);
         if let Some((rgb, k)) = dot.centre {
             self.circle(cx, cy, r.w / 2.0 * k, rgb, 1.0);
+        }
+        if let Some((rgb, dx, dy, k)) = dot.patch {
+            let rad = r.w / 2.0;
+            self.circle(cx + dx * rad, cy + dy * rad, rad * k, rgb, 1.0);
         }
         self.coat_edge(cx, cy, r.w / 2.0);
     }
@@ -1368,7 +1383,7 @@ impl Painter<'_> {
     /// until one is picked) on the surface Auto gives that coat; the chosen
     /// one is outlined like an accessory tile.
     fn mascot_tile(&self, r: Rect, mascot: Mascot, selected: bool, hover: bool, s: &Scene) {
-        let coat = Coat::from_parts(mascot, s.cat.color, s.cat.falk, s.cat.octopus);
+        let coat = Coat::from_parts(mascot, s.cat.color, s.cat.falk, s.cat.octopus, s.cat.corgi);
         let fill = Surface::Auto.resolve(coat, true).rgb();
         self.fill_round(r, CONTROL_RADIUS, fill, 1.0);
         if selected {
@@ -2437,17 +2452,33 @@ mod tests {
     fn falk_coat_dots_keep_lutino_and_white_face_and_set_kuning_apart() {
         use crate::theme::FalkColor;
         use crate::ui::notch_colour::contrast;
-        assert_eq!(falk_dot(FalkColor::Lutino), CoatDot { rgb: 0xF6D04A, centre: None });
-        assert_eq!(falk_dot(FalkColor::WhiteFace), CoatDot { rgb: 0xF4EFE6, centre: None });
+        assert_eq!(falk_dot(FalkColor::Lutino), CoatDot { rgb: 0xF6D04A, centre: None, patch: None });
+        assert_eq!(falk_dot(FalkColor::WhiteFace), CoatDot { rgb: 0xF4EFE6, centre: None, patch: None });
         // Kuning's face is Lutino's to the eye (1.01:1), so its dot is its
         // face as a centre on the Night surface its notch gets.
         let k = falk_dot(FalkColor::Grey);
-        assert_eq!(k, CoatDot { rgb: Surface::Night.rgb(), centre: Some((0xF2D35A, KUNING_CENTRE)) });
+        assert_eq!(k, CoatDot { rgb: Surface::Night.rgb(), centre: Some((0xF2D35A, KUNING_CENTRE)), patch: None });
         assert_eq!(Surface::Auto.resolve(Coat::Falk(FalkColor::Grey), true), Surface::Night);
         assert!(contrast(k.rgb, 0xF6D04A) >= 3.0, "its ring stands off Lutino's dot");
         assert!(contrast(k.rgb, 0xF2D35A) >= 3.0, "its centre stands off its ring");
         // A ring wide enough to read at the 22 px swatch: 3 px or more.
         assert!(crate::ui::settings_layout::SWATCH / 2.0 * (1.0 - KUNING_CENTRE) >= 3.0);
+    }
+
+    #[test]
+    fn corgi_coat_dots_are_the_head_colour_and_merle_shows_a_patch() {
+        use crate::theme::CorgiColor;
+        use crate::ui::notch_colour::contrast;
+        for (c, rgb) in [(CorgiColor::Jeruk, 0xF5873A), (CorgiColor::Karamel, 0xDB9450), (CorgiColor::Krem, 0xEEC68C)] {
+            assert_eq!(corgi_dot(c), CoatDot { rgb, centre: None, patch: None });
+        }
+        let m = corgi_dot(CorgiColor::Merle);
+        assert_eq!(m, CoatDot { rgb: 0xA9B4C6, centre: None, patch: Some((0x4A5168, 0.32, -0.28, 0.42)) });
+        let (_, dx, dy, r) = m.patch.unwrap();
+        assert!((dx * dx + dy * dy).sqrt() + r < 0.9, "the patch stays inside the dot and its hairline");
+        assert!(contrast(0x4A5168, 0xA9B4C6) >= 3.0, "the patch reads on the coat");
+        // At the 22 px swatch the patch is at least 4 px across.
+        assert!(crate::ui::settings_layout::SWATCH * r >= 4.0);
     }
 
     fn r(x: f32, w: f32) -> Rect {
@@ -2561,6 +2592,20 @@ mod tests {
                     "{color:?} with {accessory:?}: a pixel is {worst} off the opaque cat faded"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_bandana_tile_shows_the_neckerchief_on_every_mascot() {
+        let near = |px: &[u8]| {
+            let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+            (r - 0xD2).abs() <= 6 && (g - 0x3F).abs() <= 6 && (b - 0x6A).abs() <= 6
+        };
+        for &mascot in Mascot::ALL {
+            let with = render_cat(1.0, CatLook { mascot, accessory: CatAccessory::Bandana, ..CatLook::default() }, 0x2A2140);
+            let without = render_cat(1.0, CatLook { mascot, ..CatLook::default() }, 0x2A2140);
+            assert!(with.chunks(4).filter(|p| near(p)).count() > 20, "{mascot:?}");
+            assert_eq!(without.chunks(4).filter(|p| near(p)).count(), 0, "{mascot:?}");
         }
     }
 

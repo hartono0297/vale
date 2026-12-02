@@ -116,12 +116,12 @@ named_enum! {
 
 named_enum! {
     /// What the notch cat wears.
-    CatAccessory { None, Glasses, Bow, Nightcap, Scarf, Flower, Crown, Headphone, Sailor, Bowtie }
+    CatAccessory { None, Glasses, Bow, Nightcap, Scarf, Flower, Crown, Headphone, Sailor, Bowtie, Bandana }
 }
 
 named_enum! {
     /// Which mascot lives in the notch.
-    Mascot { Cat, Falk, Octopus }
+    Mascot { Cat, Falk, Octopus, Corgi }
 }
 
 named_enum! {
@@ -145,31 +145,45 @@ named_enum! {
     OctopusColor { Coral, Red, Purple, Blue }
 }
 
+named_enum! {
+    /// The corgi's coat. Stored names; the labels are i18n keys ("Merle" shows as "Merle biru").
+    CorgiColor { Jeruk, Karamel, Merle, Krem }
+}
+
 /// A mascot together with its own coat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coat {
     Cat(CatColor),
     Falk(FalkColor),
     Octopus(OctopusColor),
+    Corgi(CorgiColor),
 }
 
 impl Coat {
     /// The chosen mascot's own coat.
     pub fn of(cfg: &Config) -> Coat {
-        Coat::from_parts(cfg.mascot, cfg.cat_color, cfg.falk_color, cfg.octopus_color)
+        Coat::from_parts(
+            cfg.mascot,
+            cfg.cat_color,
+            cfg.falk_color,
+            cfg.octopus_color,
+            cfg.corgi_color,
+        )
     }
 
-    /// `mascot`'s coat out of the three kept side by side.
+    /// `mascot`'s coat out of the four kept side by side.
     pub fn from_parts(
         mascot: Mascot,
         cat: CatColor,
         falk: FalkColor,
         octopus: OctopusColor,
+        corgi: CorgiColor,
     ) -> Coat {
         match mascot {
             Mascot::Cat => Coat::Cat(cat),
             Mascot::Falk => Coat::Falk(falk),
             Mascot::Octopus => Coat::Octopus(octopus),
+            Mascot::Corgi => Coat::Corgi(corgi),
         }
     }
 
@@ -179,6 +193,7 @@ impl Coat {
             Mascot::Cat => CatColor::ALL.iter().map(|c| Coat::Cat(*c)).collect(),
             Mascot::Falk => FalkColor::ALL.iter().map(|c| Coat::Falk(*c)).collect(),
             Mascot::Octopus => OctopusColor::ALL.iter().map(|c| Coat::Octopus(*c)).collect(),
+            Mascot::Corgi => CorgiColor::ALL.iter().map(|c| Coat::Corgi(*c)).collect(),
         }
     }
 }
@@ -243,7 +258,8 @@ impl Surface {
     /// The concrete surface: `Auto` follows the mascot's coat (cat: Terracotta
     /// -> Espresso, Calico -> Sea, White -> Night, Black -> Plum; falk: Lutino
     /// -> Espresso, Grey -> Night, WhiteFace -> Plum; octopus: Coral ->
-    /// Espresso, Red -> Graphite, Purple -> Night, Blue -> Sea; the mascot off
+    /// Espresso, Red -> Graphite, Purple -> Night, Blue -> Sea; corgi: Jeruk ->
+    /// Night, Karamel -> Sea, Merle -> Night, Krem -> Plum; the mascot off
     /// -> Espresso), every other value is itself.
     pub fn resolve(self, coat: Coat, robot_on: bool) -> Surface {
         match self {
@@ -260,6 +276,10 @@ impl Surface {
                 Coat::Octopus(OctopusColor::Red) => Surface::Graphite,
                 Coat::Octopus(OctopusColor::Purple) => Surface::Night,
                 Coat::Octopus(OctopusColor::Blue) => Surface::Sea,
+                Coat::Corgi(CorgiColor::Jeruk) => Surface::Night,
+                Coat::Corgi(CorgiColor::Karamel) => Surface::Sea,
+                Coat::Corgi(CorgiColor::Merle) => Surface::Night,
+                Coat::Corgi(CorgiColor::Krem) => Surface::Plum,
             },
             other => other,
         }
@@ -674,6 +694,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn corgi_coats_keep_their_stored_names() {
+        let names: Vec<_> = CorgiColor::ALL.iter().map(|c| c.name()).collect();
+        assert_eq!(names, ["Jeruk", "Karamel", "Merle", "Krem"]);
+        assert_eq!(CorgiColor::default(), CorgiColor::Jeruk);
+        assert_eq!(CorgiColor::from_name("merle"), Some(CorgiColor::Merle));
+        assert_eq!(CorgiColor::from_name("Pudel"), None);
+    }
+
+    #[test]
     fn accents_match_the_pinned_hex_values() {
         let hex: Vec<(Accent, u32)> = Accent::ALL.iter().map(|a| (*a, a.rgb())).collect();
         assert_eq!(
@@ -861,17 +890,24 @@ mod tests {
     #[test]
     fn each_mascot_has_its_own_coat() {
         use Coat::*;
-        let (cat, falk, oct) = (CatColor::Black, FalkColor::Grey, OctopusColor::Blue);
-        assert_eq!(Coat::from_parts(Mascot::Cat, cat, falk, oct), Cat(cat));
-        assert_eq!(Coat::from_parts(Mascot::Falk, cat, falk, oct), Falk(falk));
-        assert_eq!(Coat::from_parts(Mascot::Octopus, cat, falk, oct), Octopus(oct));
+        let (cat, falk, oct, corgi) =
+            (CatColor::Black, FalkColor::Grey, OctopusColor::Blue, CorgiColor::Merle);
+        assert_eq!(Coat::from_parts(Mascot::Cat, cat, falk, oct, corgi), Cat(cat));
+        assert_eq!(Coat::from_parts(Mascot::Falk, cat, falk, oct, corgi), Falk(falk));
+        assert_eq!(Coat::from_parts(Mascot::Octopus, cat, falk, oct, corgi), Octopus(oct));
+        assert_eq!(Coat::from_parts(Mascot::Corgi, cat, falk, oct, corgi), Corgi(corgi));
+        let names: Vec<_> = Mascot::ALL.iter().map(|m| m.name()).collect();
+        assert_eq!(names, ["Cat", "Falk", "Octopus", "Corgi"]);
         let counts = Mascot::ALL.iter().map(|m| Coat::all_of(*m).len());
-        assert_eq!(counts.collect::<Vec<_>>(), [4, 3, 4]);
+        assert_eq!(counts.collect::<Vec<_>>(), [4, 3, 4, 4]);
         for m in Mascot::ALL {
             for c in Coat::all_of(*m) {
                 let own = matches!(
                     (m, c),
-                    (Mascot::Cat, Cat(_)) | (Mascot::Falk, Falk(_)) | (Mascot::Octopus, Octopus(_))
+                    (Mascot::Cat, Cat(_))
+                        | (Mascot::Falk, Falk(_))
+                        | (Mascot::Octopus, Octopus(_))
+                        | (Mascot::Corgi, Corgi(_))
                 );
                 assert!(own, "{m:?} {c:?}");
             }
@@ -893,6 +929,10 @@ mod tests {
             (Octopus(OctopusColor::Red), Surface::Graphite),
             (Octopus(OctopusColor::Purple), Surface::Night),
             (Octopus(OctopusColor::Blue), Surface::Sea),
+            (Corgi(CorgiColor::Jeruk), Surface::Night),
+            (Corgi(CorgiColor::Karamel), Surface::Sea),
+            (Corgi(CorgiColor::Merle), Surface::Night),
+            (Corgi(CorgiColor::Krem), Surface::Plum),
         ];
         for (coat, want) in cases {
             assert_eq!(Surface::Auto.resolve(coat, true), want, "{coat:?}");
@@ -907,7 +947,7 @@ mod tests {
         let names: Vec<_> = CatAccessory::ALL.iter().map(|a| a.name()).collect();
         assert_eq!(
             names,
-            ["None", "Glasses", "Bow", "Nightcap", "Scarf", "Flower", "Crown", "Headphone", "Sailor", "Bowtie"]
+            ["None", "Glasses", "Bow", "Nightcap", "Scarf", "Flower", "Crown", "Headphone", "Sailor", "Bowtie", "Bandana"]
         );
     }
 
@@ -956,7 +996,7 @@ mod tests {
         assert_eq!(Surface::from_name("Black"), Some(Surface::Espresso));
         assert_eq!(CatColor::default(), CatColor::Terracotta);
         assert_eq!(CatAccessory::default(), CatAccessory::None);
-        assert_eq!(CatAccessory::ALL.len(), 10);
+        assert_eq!(CatAccessory::ALL.len(), 11);
     }
 
     #[test]

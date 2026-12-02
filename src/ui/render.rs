@@ -1286,6 +1286,25 @@ fn art_store<B>(cache: &mut Vec<CachedArt<B>>, key: ArtKey, pixels: u32, bitmap:
     );
 }
 
+/// The columns of the accessories sheet: each one's cell in `card` and
+/// the face size drawn in it (56, or the cell's width when that is less,
+/// so the columns stand apart).
+#[cfg(debug_assertions)]
+fn accessory_sheet_columns(card: Rect, n: usize) -> Vec<(Rect, f32)> {
+    let col = (card.w - 24.0) / n as f32;
+    (0..n)
+        .map(|c| {
+            let cell = Rect {
+                x: card.x + 12.0 + c as f32 * col + 3.0,
+                y: card.y + 14.0,
+                w: col - 6.0,
+                h: card.h - 28.0,
+            };
+            (cell, 56.0f32.min(cell.w))
+        })
+        .collect()
+}
+
 impl Renderer {
     /// Needs COM initialized on the calling thread (for WIC).
     pub fn new() -> Result<Self> {
@@ -1627,8 +1646,8 @@ impl Renderer {
         self.present(win, 1.0, Plan::Full).map(|_| ())
     }
 
-    /// `maskot-warna`: every coat of the cat, the falk and the octopus, six
-    /// to a row, each on the surface `chosen` gives it, with three faces.
+    /// `maskot-warna`: every coat of the four mascots, eight to a row, each
+    /// on the surface `chosen` gives it, with three faces.
     #[cfg(debug_assertions)]
     fn paint_all_colors_sheet(&self, chosen: crate::theme::Surface, base: CatLook) {
         use super::robot::Expr;
@@ -1641,11 +1660,8 @@ impl Renderer {
         };
         self.set_color(self.palette.surface, 1.0);
         self.fill_round(card, radius::PANEL);
-        let coats: Vec<Coat> = [Mascot::Cat, Mascot::Falk, Mascot::Octopus]
-            .into_iter()
-            .flat_map(Coat::all_of)
-            .collect();
-        let per_row = 6;
+        let coats: Vec<Coat> = Mascot::ALL.iter().copied().flat_map(Coat::all_of).collect();
+        let per_row = coats.len().div_ceil(2);
         let col = (card.w - 24.0) / per_row as f32;
         let row_h = (card.h - 24.0) / 2.0;
         let faces = [Expr::Idle, Expr::Happy, Expr::Sleep];
@@ -1695,11 +1711,12 @@ impl Renderer {
     }
 
     /// `maskot-ekstra`: the falk at the top of its hop, the octopus flushed,
-    /// the octopus asleep (coiled), and the falk and the octopus waving at
-    /// the top of the swing, in the chosen coats on the demo's palette.
+    /// the octopus asleep (coiled), the falk and the octopus waving at the
+    /// top of the swing, the corgi's ear flap at its widest and the corgi
+    /// waving, in the chosen coats on the demo's palette, four to a row.
     #[cfg(debug_assertions)]
     fn paint_extras_sheet(&self, base: CatLook) {
-        use super::robot::{Expr, HOP_PX};
+        use super::robot::{Expr, FLAP_DEG, HOP_PX};
         use crate::theme::Mascot;
         let card = Rect {
             x: 20.0,
@@ -1715,7 +1732,7 @@ impl Renderer {
             wave: 1.0,
             ..Pose::default()
         };
-        let cells: [(Mascot, Expr, Pose, &str); 5] = [
+        let cells: [(Mascot, Expr, Pose, &str); 7] = [
             (
                 Mascot::Falk,
                 Expr::Happy,
@@ -1737,11 +1754,21 @@ impl Renderer {
             (Mascot::Octopus, Expr::Sleep, Pose::default(), "octopus sleep"),
             (Mascot::Falk, Expr::Wave, wave, "falk wave"),
             (Mascot::Octopus, Expr::Wave, wave, "octopus wave"),
+            (
+                Mascot::Corgi,
+                Expr::Happy,
+                Pose {
+                    ear_flap: FLAP_DEG,
+                    ..Pose::default()
+                },
+                "corgi ear flap",
+            ),
+            (Mascot::Corgi, Expr::Wave, wave, "corgi wave"),
         ];
-        let col = (card.w - 24.0) / 3.0;
+        let col = (card.w - 24.0) / 4.0;
         let row_h = (card.h - 24.0) / 2.0;
         for (i, (mascot, expr, pose, label)) in cells.into_iter().enumerate() {
-            let (row, c) = (i / 3, i % 3);
+            let (row, c) = (i / 4, i % 4);
             let cell = Rect {
                 x: card.x + 12.0 + c as f32 * col + 4.0,
                 y: card.y + 12.0 + row as f32 * row_h + 4.0,
@@ -1848,8 +1875,8 @@ impl Renderer {
         self.cat.set(base);
     }
 
-    /// `bata-accessories`: every accessory on the cat in the chosen colour
-    /// (`DI_CAT_COLOR`), on the demo's palette (`self.palette`: `DI_SURFACE`,
+    /// `bata-accessories`: every accessory, eleven columns, on the chosen
+    /// mascot (`DI_MASCOT`) in its coat (`DI_CAT_COLOR`), on the demo's palette (`self.palette`: `DI_SURFACE`,
     /// `DI_ACCENT`, `Auto` following the coat), the idle, sad (ears turned),
     /// alert (ears up) and sleeping faces, and at the notch's 26 px.
     #[cfg(debug_assertions)]
@@ -1866,21 +1893,13 @@ impl Renderer {
         let pal = self.palette;
         self.set_color(pal.surface, 1.0);
         self.fill_round(card, radius::PANEL);
-        let n = CatAccessory::ALL.len() as f32;
-        let col = (card.w - 24.0) / n;
         let faces = [Expr::Idle, Expr::Sad, Expr::Alert, Expr::Sleep, Expr::Happy];
-        for (c, accessory) in CatAccessory::ALL.iter().copied().enumerate() {
-            let cell = Rect {
-                x: card.x + 12.0 + c as f32 * col + 3.0,
-                y: card.y + 14.0,
-                w: col - 6.0,
-                h: card.h - 28.0,
-            };
+        let columns = accessory_sheet_columns(card, CatAccessory::ALL.len());
+        for (accessory, (cell, size)) in CatAccessory::ALL.iter().copied().zip(columns) {
             self.set_color(pal.raised, 1.0);
             self.fill_round(cell, radius::NOTICE / 1.5);
             self.cat.set(CatLook { accessory, ..base });
             for (row, expr) in faces.into_iter().enumerate() {
-                let size = 56.0;
                 let area = Rect {
                     x: cell.x + (cell.w - size) / 2.0,
                     y: cell.y + 10.0 + row as f32 * 66.0,
@@ -3557,7 +3576,8 @@ impl Renderer {
             face.edge = None;
         }
         let (cx, cy) = eyes_centre(shape);
-        if !face.coat_marks.is_empty() || face.edge.is_some() {
+        let (dx, dy) = eyes_offset_in(style, shape, pose.dx_dip, pose.dy_dip, &face.face_marks);
+        if !face.coat_marks.is_empty() || !face.fur.is_empty() || face.edge.is_some() {
             if let Ok(outline) = self.shape_geometry(style, shape) {
                 self.push_mask(&outline, 1.0);
                 self.robot.paint_peek_marks(
@@ -3566,6 +3586,15 @@ impl Renderer {
                     eyes_area((cx, cy)),
                     alpha,
                     &face.coat_marks,
+                );
+                // The corgi's white slides with the eyes and runs off the
+                // pill: the outline cuts it.
+                self.robot.paint_peek_marks(
+                    &target.rt,
+                    &target.brush,
+                    eyes_area((cx + dx, cy + dy)),
+                    alpha,
+                    &face.fur,
                 );
                 if let Some(edge) = face.edge {
                     // Twice the line's width, half of it outside the mask:
@@ -3577,15 +3606,15 @@ impl Renderer {
             }
         }
         // Only the eyes and face marks sit under the shape's box: the coat
-        // marks and the edge above run under the outline mask alone, so the
-        // Notch's shoulders (outside the box) keep their line.
+        // marks, the fur (slid with the eyes) and the edge above run under
+        // the outline mask alone, so the Notch's shoulders (outside the box)
+        // keep their line.
         unsafe {
             target.rt.PushAxisAlignedClip(
                 &d2d_rect(shape_rect(shape)),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
         }
-        let (dx, dy) = eyes_offset_in(style, shape, pose.dx_dip, pose.dy_dip, &face.face_marks);
         let area = eyes_area((cx + dx, cy + dy));
         self.robot
             .paint_eyes(&target.rt, &target.brush, area, alpha, pose.blink, &face);
@@ -5879,6 +5908,11 @@ fn coat_look(coat: crate::theme::Coat, base: CatLook) -> CatLook {
             octopus,
             ..base
         },
+        Coat::Corgi(corgi) => CatLook {
+            mascot: Mascot::Corgi,
+            corgi,
+            ..base
+        },
     }
 }
 
@@ -5890,6 +5924,7 @@ fn coat_name(coat: crate::theme::Coat) -> &'static str {
         Coat::Cat(c) => c.name(),
         Coat::Falk(f) => f.name(),
         Coat::Octopus(o) => o.name(),
+        Coat::Corgi(c) => c.name(),
     }
 }
 
@@ -7326,6 +7361,33 @@ mod tests {
         assert_eq!(gap(&there, &pill_alone), (0, 0));
     }
 
+    #[test]
+    fn the_shrunk_corgi_shows_its_muzzle_inside_the_pill_only() {
+        use crate::theme::{CorgiColor, Mascot};
+        use crate::ui::geometry::{NotchSize, shape_sized};
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Jeruk, ..CatLook::default() };
+        let pill = shape_sized(Style::Notch, NotchSize::DEFAULT, ShapeKind::Eyes);
+        let dip = (crate::ui::geometry::WINDOW_W, pill.y + pill.h + 4.0);
+        let mut r = renderer();
+        let robot = RobotFrame { expr: Expr::Idle, pose: Pose::default() };
+        let px = with_frame_tweaked(None, Some("12:34".into()), Some(robot), 1.0, |f| {
+            f.cat = look;
+            f.eyes = true;
+            f.peek_mix = 1.0;
+            f.transit.content_alpha = 1.0;
+        }, |frame| {
+            r.palette = frame.palette;
+            r.cat.set(frame.cat);
+            painted(&mut r, dip, |r| r.paint_island(Style::Notch, pill, frame).unwrap())
+        });
+        let k = r.scale;
+        let cx = pill.x + pill.w / 2.0;
+        // The muzzle: right of the nose, 1.5 dip above the pill's bottom edge.
+        assert!(near_rgb(rgb_at(&px, k, cx + 3.0, pill.y + 12.5), 0xFFFAF3, 8));
+        // The cheeks run off the bottom: clipped, nothing white under the pill.
+        assert!(!near_rgb(rgb_at(&px, k, cx + 3.0, pill.y + pill.h + 1.5), 0xFFFAF3, 40));
+    }
+
     /// Jadi muka's edge pieces (earcups, scarf, hats) move with the face's
     /// full look, glance and nod without cutting it, so they run past the
     /// island's outline: the outline clips them. Nowhere the island leaves
@@ -8510,6 +8572,7 @@ mod tests {
                     bare_octopus: false,
                     flush: 0.0,
                     alpha: 1.0,
+                    ear_flap: 0.0,
                 };
                 let head = Draw::Head { at: (s.x + s.w / 2.0, s.y + s.h + 45.0), shot };
                 let b = head.bounds();
@@ -8563,7 +8626,7 @@ mod tests {
         for &mascot in Mascot::ALL {
             for &accessory in CatAccessory::ALL {
                 r.cat.set(CatLook { mascot, accessory, ..CatLook::default() });
-                for (expr, crest) in [(Expr::Idle, 1.0), (Expr::Alert, 1.75), (Expr::Happy, 0.7)] {
+                for (expr, crest, flap) in [(Expr::Idle, 1.0, 0.0), (Expr::Alert, 1.75, 26.0), (Expr::Happy, 0.7, -16.0)] {
                     for (rot_deg, size) in [(0.0, 1.0), (35.0, 0.86), (-80.0, 1.3), (180.0, 1.0)] {
                         let shot = MascotShot {
                             dx: 0.0,
@@ -8579,6 +8642,7 @@ mod tests {
                             bare_octopus: false,
                             flush: 0.0,
                             alpha: 1.0,
+                            ear_flap: flap,
                         };
                         let head = Draw::Head { at: (90.0, 110.0), shot };
                         let b = head.bounds();
@@ -8639,6 +8703,7 @@ mod tests {
                         bare_octopus: false,
                         flush: 0.0,
                         alpha: 1.0,
+                        ear_flap: 0.0,
                     };
                     let head = Draw::Head { at, shot };
                     let with = draw(&mut r, PlayFrame { parts: vec![Part { layer: Layer::Front, draw: head, alpha: 1.0 }], ..play_frame(1.0) });
@@ -8691,6 +8756,22 @@ mod tests {
     }
 
     #[test]
+    fn the_accessories_sheet_has_eleven_columns_apart() {
+        use crate::theme::CatAccessory;
+        let card = Rect { x: 20.0, y: 8.0, w: 580.0, h: 440.0 };
+        let cols = accessory_sheet_columns(card, CatAccessory::ALL.len());
+        assert_eq!(cols.len(), 11);
+        for (cell, size) in &cols {
+            assert_eq!(*size, 56.0f32.min(cell.w));
+            assert!(*size >= 40.0 && cell.w >= crate::ui::geometry::ROBOT_COMPACT, "{cell:?}");
+            assert!(cell.x >= card.x && cell.right() <= card.right() && cell.bottom() <= card.bottom());
+        }
+        for pair in cols.windows(2) {
+            assert!(pair[0].0.right() < pair[1].0.x, "{:?} / {:?}", pair[0].0, pair[1].0);
+        }
+    }
+
+    #[test]
     fn a_seated_cat_carries_its_accessory_outside_the_island() {
         // The cat sitting beside the island in the back layer, with the bow:
         // its head comes from the app's painter, so the raspberry bow
@@ -8723,6 +8804,7 @@ mod tests {
                         bare_octopus: false,
                         flush: 0.0,
                         alpha: 1.0,
+                        ear_flap: 0.0,
                     },
                     paws: [Paw::default(), Paw { dx: 1.5, dy: -6.0, lift: 0.8, sq: 0.0 }],
                     tail: Some(Tail::default()),
@@ -8803,6 +8885,7 @@ mod tests {
                 bare_octopus: false,
                 flush: 0.0,
                 alpha: 1.0,
+                ear_flap: 0.0,
             },
             tail_rot: 0.0,
             tail_spread: 0.0,

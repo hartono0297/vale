@@ -4,7 +4,10 @@
 //! paints or owns a timer. The accessory never changes it.
 
 use super::cat_style::{CatLook, PATCH_DARK, PATCH_ORANGE};
-use super::mascot::{FALK_BEAK, falk_ink, octopus_rgb, shade};
+use super::mascot::{
+    CORGI_MINI_BLUSH, CORGI_MINI_BLUSH_R, CORGI_MINI_PATCHES, FALK_BEAK, corgi_ink, falk_ink,
+    octopus_rgb, shade,
+};
 use super::robot::Seg;
 use crate::theme::{CatColor, FalkColor, Mascot};
 
@@ -15,6 +18,15 @@ pub enum PeekMark {
     Dot { cx: f32, cy: f32, r: f32, rgb: u32 },
     /// The falk's beak, the spec's path, in the eyes' grid.
     Beak { rgb: u32 },
+    /// The corgi's white: the blaze with its strip up past the top edge, the
+    /// muzzle, the cheeks and the chin. Runs off the pill and the notch;
+    /// painted under the island outline's mask and never clamped
+    /// (`PeekFace::fur`).
+    CorgiFur { rgb: u32 },
+    /// The corgi's nose, `CORGI_MINI_DY` higher than on the head.
+    CorgiNose { rgb: u32 },
+    /// The corgi's "w" mouth, as high as the nose moved; Jadi muka only.
+    CorgiMouth { rgb: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -25,8 +37,13 @@ pub struct PeekFace {
     pub edge: Option<u32>,
     /// Slide with the look and are clamped with the eyes (cheeks, beak).
     pub face_marks: Vec<PeekMark>,
-    /// Fixed to the pill and clipped to it (calico patches, octopus spots).
+    /// Fixed to the pill and clipped to it (calico patches, octopus spots,
+    /// Merle's patches).
     pub coat_marks: Vec<PeekMark>,
+    /// Slide with the look like `face_marks`, but run off the edge: painted
+    /// under the island outline's mask, never part of the clamp (the
+    /// corgi's white).
+    pub fur: Vec<PeekMark>,
 }
 
 /// The falk's beak: `M30.375 43 Q32 42 33.625 43 Q33.5 45.5 32 46.375
@@ -38,6 +55,16 @@ pub(crate) const BEAK_PATH: [Seg; 5] = [
     Seg::Quad(30.5, 45.5, 30.375, 43.0),
     Seg::Close,
 ];
+
+/// The corgi's mini nose box: the nose path's control points, raised by
+/// `CORGI_MINI_DY`.
+const CORGI_NOSE_BOX: (f32, f32, f32, f32) = (29.5, 42.7, 34.5, 46.6);
+/// The corgi's mini mouth box: its points and controls raised by
+/// `CORGI_MINI_DY`, padded by half the 1.2 stroke (0.6) each side.
+const CORGI_MOUTH_BOX: (f32, f32, f32, f32) = (28.7, 45.8, 35.3, 50.2);
+/// The corgi's white: the strip's top (14), the chin's sides and bottom
+/// (32 +- 17, 59.5 + 4.5).
+const CORGI_FUR_BOX: (f32, f32, f32, f32) = (15.0, 14.0, 49.0, 64.0);
 
 const fn dot(cx: f32, cy: f32, r: f32, rgb: u32) -> PeekMark {
     PeekMark::Dot { cx, cy, r, rgb }
@@ -106,6 +133,7 @@ pub fn peek_face(look: CatLook, surface: u32) -> PeekFace {
         edge,
         face_marks: Vec::new(),
         coat_marks: Vec::new(),
+        fur: Vec::new(),
     };
     match look.mascot {
         Mascot::Cat => {
@@ -142,6 +170,25 @@ pub fn peek_face(look: CatLook, surface: u32) -> PeekFace {
                 ..plain(fill, look.eye_rgb(), None)
             }
         }
+        // The white muzzle and cheeks reach the pill's bottom edge: the 1 dip
+        // surface edge keeps them off a white title bar, on every coat.
+        Mascot::Corgi => {
+            let ink = corgi_ink(look.corgi);
+            let coat_marks = ink.patch.map_or(Vec::new(), |p| {
+                CORGI_MINI_PATCHES.iter().map(|&(cx, cy, r)| dot(cx, cy, r, p)).collect()
+            });
+            let mut face_marks: Vec<PeekMark> = CORGI_MINI_BLUSH
+                .iter()
+                .map(|&(cx, cy)| dot(cx, cy, CORGI_MINI_BLUSH_R, ink.blush))
+                .collect();
+            face_marks.push(PeekMark::CorgiNose { rgb: ink.nose });
+            PeekFace {
+                face_marks,
+                coat_marks,
+                fur: vec![PeekMark::CorgiFur { rgb: ink.white }],
+                ..plain(ink.head, look.eye_rgb(), Some(surface))
+            }
+        }
     }
 }
 
@@ -174,6 +221,9 @@ pub fn mark_boxes(marks: &[PeekMark]) -> Vec<(f32, f32, f32, f32)> {
                 }
                 b
             }
+            PeekMark::CorgiFur { .. } => CORGI_FUR_BOX,
+            PeekMark::CorgiNose { .. } => CORGI_NOSE_BOX,
+            PeekMark::CorgiMouth { .. } => CORGI_MOUTH_BOX,
         })
         .collect()
 }
@@ -181,7 +231,7 @@ pub fn mark_boxes(marks: &[PeekMark]) -> Vec<(f32, f32, f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{CatAccessory, OctopusColor};
+    use crate::theme::{CatAccessory, CorgiColor, OctopusColor};
     use crate::ui::cat_style::{AMBER, EYES_DARK, RIM, solid};
     use crate::ui::geometry::Rect;
     use crate::ui::robot::RobotPainter;
@@ -302,11 +352,32 @@ mod tests {
             );
             assert!(f.face_marks.is_empty());
         }
+
+        // The corgi: its head colour with the surface's edge (the white
+        // muzzle reaches the pill's bottom), blush and nose that slide,
+        // Merle's patches fixed, and the white as fur.
+        for &corgi in CorgiColor::ALL {
+            let f = peek_face(CatLook { corgi, ..look(Mascot::Corgi) }, SURFACE);
+            let ink = corgi_ink(corgi);
+            eq(&f, ink.head, EYES_DARK, Some(SURFACE));
+            assert_eq!(f.face_marks, vec![dot(18.75, 44.0, 2.2, ink.blush), dot(45.25, 44.0, 2.2, ink.blush), PeekMark::CorgiNose { rgb: 0x33231C }]);
+            assert_eq!(f.fur, vec![PeekMark::CorgiFur { rgb: ink.white }]);
+            let patches = if corgi == CorgiColor::Merle {
+                vec![dot(13.0, 33.0, 5.0, 0x4A5168), dot(51.0, 36.0, 3.5, 0x4A5168), dot(-8.0, 45.0, 4.2, 0x4A5168)]
+            } else {
+                vec![]
+            };
+            assert_eq!(f.coat_marks, patches, "{corgi:?}");
+        }
+        // Nobody else has fur.
+        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+            assert!(peek_face(look(m), SURFACE).fur.is_empty());
+        }
     }
 
     #[test]
     fn the_accessory_does_not_change_the_face() {
-        for mascot in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &mascot in Mascot::ALL {
             let base = peek_face(look(mascot), SURFACE);
             for &accessory in CatAccessory::ALL {
                 let l = CatLook { accessory, ..look(mascot) };
@@ -422,6 +493,56 @@ mod tests {
         let blink = eyes_of(falk(FalkColor::Lutino), true);
         assert_near(px(&blink, 24, 40), EYES_DARK);
         assert_near(px(&blink, 24, 36), 0x000000);
+    }
+
+    #[test]
+    fn the_corgi_mark_boxes_fit_the_pill_with_the_full_look_down() {
+        let b = mark_boxes(&[PeekMark::CorgiNose { rgb: 0 }, PeekMark::CorgiMouth { rgb: 0 }, PeekMark::CorgiFur { rgb: 0 }]);
+        let near = |a: (f32, f32, f32, f32), w: (f32, f32, f32, f32)| [a.0 - w.0, a.1 - w.1, a.2 - w.2, a.3 - w.3].iter().all(|d| d.abs() < 1e-3);
+        assert!(near(b[0], (29.5, 42.7, 34.5, 46.6)), "{:?}", b[0]);
+        assert!(near(b[1], (28.7, 45.8, 35.3, 50.2)), "{:?}", b[1]);
+        assert!(near(b[2], (15.0, 14.0, 49.0, 64.0)), "{:?}", b[2]);
+        // The pill's bottom is grid 48.75; the look goes 1.5 dip (1.875 units) down.
+        assert!(b[0].3 + 1.5 / 0.8 <= 48.75);
+    }
+
+    #[test]
+    fn the_shrunk_corgi_paints_its_mini_face() {
+        let jeruk = CatLook { corgi: CorgiColor::Jeruk, ..look(Mascot::Corgi) };
+        let img = eyes_of(jeruk, false);
+        assert_near(px(&img, 24, 40), EYES_DARK);
+        assert_near(px(&img, 18, 44), corgi_ink(CorgiColor::Jeruk).blush);
+        assert_near(px(&img, 32, 44), 0x33231C); // the nose, 2.4 higher than on the head
+        let face = peek_face(jeruk, SURFACE);
+        let fur = render(|painter, rt, brush| {
+            painter.paint_peek_marks(rt, brush, Rect { x: 0.0, y: 0.0, w: 64.0, h: 64.0 }, 1.0, &face.fur);
+        });
+        assert_near(px(&fur, 32, 20), 0xFFFAF3); // the strip up to the edge
+        assert_near(px(&fur, 32, 33), 0xFFFAF3); // the blaze
+        assert_near(px(&fur, 35, 46), 0xFFFAF3); // the muzzle, moved up
+        assert_near(px(&fur, 40, 47), 0xFFFAF3); // a cheek
+        assert_near(px(&fur, 20, 30), 0x000000); // nothing beside the blaze
+    }
+
+    #[test]
+    fn the_corgi_face_notch_paints_blaze_nose_and_mouth() {
+        use crate::ui::robot::{Expr, Pose};
+        let face = |c| {
+            let look = CatLook { corgi: c, ..look(Mascot::Corgi) };
+            // Scale 1.25: one grid unit per px, the eyes' centre at (32, 40).
+            render(|painter, rt, brush| {
+                painter.paint_face(rt, brush, (32.0, 40.0), 1.25, Expr::Idle, &Pose::default(), look, 1.0).unwrap();
+            })
+        };
+        let img = face(CorgiColor::Jeruk);
+        assert_near(px(&img, 32, 20), 0xFFFAF3); // the blaze runs up to the top
+        assert_near(px(&img, 24, 40), EYES_DARK);
+        assert_near(px(&img, 32, 44), 0x33231C); // the nose
+        assert_near(px(&img, 18, 44), corgi_ink(CorgiColor::Jeruk).blush);
+        assert_near(px(&img, 35, 46), 0xFFFAF3); // the muzzle beside the mouth
+        assert!((px(&img, 32, 47) >> 16) < 0xC0, "the mouth's stem darkens the muzzle");
+        let merle = face(CorgiColor::Merle);
+        assert_near(px(&merle, 13, 33), 0x4A5168); // a patch, fixed to the face
     }
 
     #[test]

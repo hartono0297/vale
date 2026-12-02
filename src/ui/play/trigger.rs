@@ -34,6 +34,9 @@ pub enum Story {
     Kelelawar,
     MalingAngka,
     TerbangKeliling,
+    Zoomies,
+    AmbilAngka,
+    PantatLubang,
 }
 
 impl Story {
@@ -42,6 +45,7 @@ impl Story {
             Self::PetakUmpet | Self::BantalAngka | Self::PianoEkor | Self::SyalEkor => Mascot::Cat,
             Self::PenasaranJam | Self::PelukPulau | Self::Bungee => Mascot::Octopus,
             Self::Kelelawar | Self::MalingAngka | Self::TerbangKeliling => Mascot::Falk,
+            Self::Zoomies | Self::AmbilAngka | Self::PantatLubang => Mascot::Corgi,
         }
     }
 
@@ -50,7 +54,11 @@ impl Story {
     pub fn needs_clock(self) -> bool {
         matches!(
             self,
-            Self::BantalAngka | Self::PianoEkor | Self::PenasaranJam | Self::MalingAngka
+            Self::BantalAngka
+                | Self::PianoEkor
+                | Self::PenasaranJam
+                | Self::MalingAngka
+                | Self::AmbilAngka
         )
     }
 
@@ -65,6 +73,8 @@ impl Story {
             Self::Kelelawar => 7.6,
             Self::MalingAngka => 7.8,
             Self::TerbangKeliling => 7.9,
+            Self::Zoomies | Self::AmbilAngka => 8.6,
+            Self::PantatLubang => 7.6,
         }
     }
 
@@ -74,11 +84,12 @@ impl Story {
             Mascot::Cat => Self::SyalEkor,
             Mascot::Octopus => Self::PelukPulau,
             Mascot::Falk => Self::TerbangKeliling,
+            Mascot::Corgi => Self::Zoomies,
         }
     }
 }
 
-pub(crate) const ALL: [Story; 10] = [
+pub(crate) const ALL: [Story; 13] = [
     Story::PetakUmpet,
     Story::BantalAngka,
     Story::PianoEkor,
@@ -89,6 +100,9 @@ pub(crate) const ALL: [Story; 10] = [
     Story::Kelelawar,
     Story::MalingAngka,
     Story::TerbangKeliling,
+    Story::Zoomies,
+    Story::AmbilAngka,
+    Story::PantatLubang,
 ];
 
 pub fn presence_ok(since_input: Duration) -> bool {
@@ -231,7 +245,7 @@ mod tests {
     #[test]
     fn every_mascot_owns_at_least_two_stories_without_the_clock() {
         // By design, once every story is ready (Part 2).
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             assert!(owned(m, true).len() >= 3, "{m:?}");
             assert!(owned(m, false).len() >= 2, "{m:?} without the clock");
             assert!(owned(m, false).iter().all(|s| !s.needs_clock()), "{m:?}");
@@ -242,7 +256,7 @@ mod tests {
     fn with_the_clock_off_every_mascot_keeps_two_stories() {
         // The real pool, ready stories only: the four clock stories drop out
         // and each mascot still has two to choose between.
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             let pool = pool(m, false);
             assert!(pool.len() >= 2, "{m:?}: {pool:?}");
             assert!(pool.iter().all(|s| !s.needs_clock()), "{m:?}: {pool:?}");
@@ -252,7 +266,7 @@ mod tests {
 
     #[test]
     fn only_ready_stories_are_in_the_pool() {
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             for clock_on in [true, false] {
                 let want: Vec<Story> = owned(m, clock_on).into_iter().filter(|s| ready(*s)).collect();
                 assert_eq!(pool(m, clock_on), want, "{m:?} clock_on={clock_on}");
@@ -261,7 +275,7 @@ mod tests {
         // Derived, no per-mascot lists (P27): every story is ready, so the
         // pool is all the mascot owns, never empty and never a clock story
         // with the clock off.
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             for clock_on in [true, false] {
                 assert_eq!(pool(m, clock_on), owned(m, clock_on), "{m:?} clock_on={clock_on}");
                 assert!(!pool(m, clock_on).is_empty(), "{m:?} clock_on={clock_on}");
@@ -272,12 +286,13 @@ mod tests {
 
     #[test]
     fn has_ready_says_whether_the_pool_has_a_story() {
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             for clock_on in [true, false] {
                 assert_eq!(has_ready(m, clock_on), !pool(m, clock_on).is_empty(), "{m:?} clock_on={clock_on}");
             }
         }
         assert!(has_ready(Mascot::Falk, true));
+        assert!(has_ready(Mascot::Corgi, false));
     }
 
     #[test]
@@ -291,34 +306,23 @@ mod tests {
     }
 
     #[test]
-    fn the_clock_stories_are_exactly_the_four_with_digits() {
-        let all = [
-            Story::PetakUmpet,
-            Story::BantalAngka,
-            Story::PianoEkor,
-            Story::SyalEkor,
-            Story::PenasaranJam,
-            Story::PelukPulau,
-            Story::Bungee,
-            Story::Kelelawar,
-            Story::MalingAngka,
-            Story::TerbangKeliling,
-        ];
-        let clock: Vec<Story> = all.into_iter().filter(|s| s.needs_clock()).collect();
+    fn the_clock_stories_are_exactly_the_five_with_digits() {
+        let clock: Vec<Story> = ALL.into_iter().filter(|s| s.needs_clock()).collect();
         assert_eq!(
             clock,
             [
                 Story::BantalAngka,
                 Story::PianoEkor,
                 Story::PenasaranJam,
-                Story::MalingAngka
+                Story::MalingAngka,
+                Story::AmbilAngka
             ]
         );
     }
 
     #[test]
     fn a_pick_never_repeats_the_last_story() {
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             for clock_on in [true, false] {
                 let p = owned(m, clock_on);
                 for &last in &p {
@@ -338,7 +342,7 @@ mod tests {
 
     #[test]
     fn a_pick_reaches_every_other_story_in_the_pool() {
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             let p = owned(m, true);
             let last = Some(p[0]);
             let seen: std::collections::HashSet<Story> = (0..50)
@@ -367,6 +371,8 @@ mod tests {
                 pick(Mascot::Falk, false, None, Moment::Greeting, roll),
                 Story::TerbangKeliling
             );
+            assert_eq!(pick(Mascot::Corgi, false, None, Moment::Greeting, roll), Story::Zoomies);
+            assert_eq!(pick(Mascot::Corgi, true, None, Moment::Hour, roll), Story::AmbilAngka);
         }
         assert!(
             !pick(Mascot::Cat, false, None, Moment::Hour, 0).needs_clock(),
@@ -473,7 +479,7 @@ mod tests {
     #[test]
     fn each_story_lasts_as_long_as_the_mockup() {
         let secs: Vec<f32> = ALL.iter().map(|s| s.secs()).collect();
-        assert_eq!(secs, [7.8, 8.6, 8.4, 8.4, 7.6, 7.8, 7.4, 7.6, 7.8, 7.9]);
+        assert_eq!(secs, [7.8, 8.6, 8.4, 8.4, 7.6, 7.8, 7.4, 7.6, 7.8, 7.9, 8.6, 8.6, 7.6]);
     }
 
     #[test]
@@ -498,6 +504,19 @@ mod tests {
     }
 
     #[test]
+    fn the_corgi_owns_three_stories_two_without_the_clock() {
+        let corgi = [Story::Zoomies, Story::AmbilAngka, Story::PantatLubang];
+        assert!(corgi.iter().all(|s| s.mascot() == Mascot::Corgi));
+        assert_eq!(owned(Mascot::Corgi, true), corgi.to_vec());
+        assert_eq!(owned(Mascot::Corgi, false), vec![Story::Zoomies, Story::PantatLubang]);
+        assert_eq!(corgi.map(Story::secs), [8.6, 8.6, 7.6]);
+        assert_eq!(Story::warm(Mascot::Corgi), Story::Zoomies);
+        assert_eq!(pool(Mascot::Corgi, true), corgi.to_vec());
+        assert_eq!(pool(Mascot::Corgi, false), vec![Story::Zoomies, Story::PantatLubang]);
+        assert!(has_ready(Mascot::Corgi, true) && has_ready(Mascot::Corgi, false));
+    }
+
+    #[test]
     fn all_holds_every_story_once() {
         // An exhaustive match with no wildcard: adding a variant to `Story`
         // stops this compiling until it is added here and to `ALL` too.
@@ -513,12 +532,15 @@ mod tests {
                 Story::Kelelawar => 7,
                 Story::MalingAngka => 8,
                 Story::TerbangKeliling => 9,
+                Story::Zoomies => 10,
+                Story::AmbilAngka => 11,
+                Story::PantatLubang => 12,
             }
         }
-        let mut count = [0; 10];
+        let mut count = [0; 13];
         for s in ALL {
             count[index(s)] += 1;
         }
-        assert_eq!(count, [1; 10], "each story must appear in ALL exactly once");
+        assert_eq!(count, [1; 13], "each story must appear in ALL exactly once");
     }
 }

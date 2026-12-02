@@ -2,16 +2,20 @@
 //! the mascot at any moment of its timeline (`Shot`). Pure: the renderer
 //! paints a shot, nothing here touches Direct2D.
 
+pub mod ambil_angka;
 pub mod bantal_angka;
 pub mod bungee;
+mod corgi_cast;
 pub mod kelelawar;
 pub mod maling_angka;
+pub mod pantat_lubang;
 pub mod peluk_pulau;
 pub mod penasaran_jam;
 pub mod petak_umpet;
 pub mod piano_ekor;
 pub mod syal_ekor;
 pub mod terbang_keliling;
+pub mod zoomies;
 
 use std::f32::consts::{PI, TAU};
 
@@ -43,6 +47,9 @@ pub fn ready(story: Story) -> bool {
             | Story::Bungee
             | Story::Kelelawar
             | Story::TerbangKeliling
+            | Story::Zoomies
+            | Story::AmbilAngka
+            | Story::PantatLubang
     )
 }
 
@@ -488,6 +495,9 @@ pub struct MascotShot {
     /// How much of the head shows, 0 to 1: the slot head and its halo fade
     /// as one through a layer (a head part fades by its part's alpha).
     pub alpha: f32,
+    /// The corgi's ears turn this many degrees further outward on top of the
+    /// face's ear pose (negative turns them in); the other mascots ignore it.
+    pub ear_flap: f32,
 }
 
 impl MascotShot {
@@ -507,6 +517,7 @@ impl MascotShot {
         bare_octopus: false,
         flush: 0.0,
         alpha: 1.0,
+        ear_flap: 0.0,
     };
 
     /// `base` (the app's pose: its look, its lift) with the story's face on it.
@@ -517,6 +528,7 @@ impl MascotShot {
             beak_open: Some(self.beak_open),
             bare_octopus: self.bare_octopus,
             flush: base.flush.max(self.flush),
+            ear_flap: base.ear_flap + self.ear_flap,
             glance_x: base.glance_x + self.glance.0,
             glance_y: base.glance_y + self.glance.1,
             ..base
@@ -571,6 +583,9 @@ pub fn shot(story: Story, stage: &Stage) -> Shot {
         Story::Bungee => bungee::shot(stage),
         Story::Kelelawar => kelelawar::shot(stage),
         Story::TerbangKeliling => terbang_keliling::shot(stage),
+        Story::Zoomies => zoomies::shot(stage),
+        Story::AmbilAngka => ambil_angka::shot(stage),
+        Story::PantatLubang => pantat_lubang::shot(stage),
     };
     debug_assert!(bare_heads_fit(story, &shot), "{story:?} draws a bare head");
     shot
@@ -833,6 +848,7 @@ pub(crate) fn near_rest(shot: &Shot, tol: f32) -> Result<(), String> {
             let off = [
                 m.dx, m.dy, m.rot_deg, m.sx - r.sx, m.sy - r.sy, m.glance.0, m.glance.1, m.flush,
                 m.crest.rot_deg - r.crest.rot_deg, m.crest.scale - r.crest.scale, m.alpha - r.alpha,
+                m.ear_flap,
             ];
             if off.iter().any(|v| v.abs() > tol) || m.expr != r.expr || m.blink || m.beak_open {
                 return Err(format!("the slot head is not at rest: {m:?}"));
@@ -1230,9 +1246,60 @@ mod tests {
     }
 
     #[test]
+    fn a_shot_adds_its_ear_flap_to_the_pose() {
+        let base = Pose { ear_flap: 4.0, ..Pose::default() };
+        let s = MascotShot { ear_flap: 10.0, ..MascotShot::REST };
+        assert_eq!(s.pose(base).ear_flap, 14.0);
+        assert_eq!(MascotShot::REST.ear_flap, 0.0);
+        let st = crate::ui::play::testing::shape(Style::Pill, 190.0, 34.0);
+        let mut at = Shot::rest(Style::Pill, st);
+        at.slot = Slot::Story(MascotShot::REST);
+        assert!(near_rest(&at, 0.0).is_ok());
+        at.slot = Slot::Story(MascotShot { ear_flap: 1.0, ..MascotShot::REST });
+        assert!(near_rest(&at, 0.0).is_err());
+        assert_eq!(Pose::default().tongue, None);
+    }
+
+    #[test]
+    fn the_corgi_stories_are_their_modules() {
+        let look = CatLook { mascot: Mascot::Corgi, ..Default::default() };
+        let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
+        for t in [0.5, 3.0, 6.0] {
+            let st = Stage::idle(Style::Notch, s, Beat { spread: 1.0, alpha: 1.0, t, cut_at: None }, look, true);
+            assert_eq!(shot(Story::Zoomies, &st), zoomies::shot(&st));
+            assert_eq!(shot(Story::AmbilAngka, &st), ambil_angka::shot(&st));
+            assert_eq!(shot(Story::PantatLubang, &st), pantat_lubang::shot(&st));
+        }
+    }
+
+    #[test]
+    fn a_shots_ear_flap_adds_to_the_apps_and_rest_has_none() {
+        assert_eq!(MascotShot::REST.ear_flap, 0.0);
+        assert_eq!(MascotShot::REST.pose(Pose::default()).ear_flap, 0.0);
+        let flap = MascotShot { ear_flap: 22.0, ..MascotShot::REST };
+        assert_eq!(flap.pose(Pose::default()).ear_flap, 22.0);
+        // The app's own flap (a happy notice) stays under the story's.
+        let base = Pose { ear_flap: 5.0, lift_px: 2.0, ..Pose::default() };
+        assert_eq!(flap.pose(base).ear_flap, 27.0);
+        // Nothing else of the pose changes.
+        assert_eq!(Pose { ear_flap: 0.0, ..flap.pose(base) }, Pose { ear_flap: 0.0, ..MascotShot::REST.pose(base) });
+    }
+
+    #[test]
+    fn a_flapping_slot_head_is_not_at_rest() {
+        let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
+        let rest = Shot::rest(Style::Notch, s);
+        let flap = |v: f32| Shot { slot: Slot::Story(MascotShot { ear_flap: v, ..MascotShot::REST }), ..rest.clone() };
+        assert!(near_rest(&flap(2e-3), 1e-3).is_err());
+        assert!(near_rest(&flap(5e-4), 1e-3).is_ok());
+        assert!(at_rest(Style::Notch, &flap(0.0)).is_ok());
+        assert!(at_rest(Style::Notch, &flap(1.0)).is_err());
+    }
+
+    #[test]
     fn every_story_is_ready() {
-        // All ten have a timeline: each is in the pool and moves something
-        // halfway through, its own mascot with the clock on.
+        // All thirteen have a timeline: each is in the pool and moves
+        // something halfway through, its own mascot with the clock on.
         for story in crate::ui::play::trigger::ALL {
             assert!(ready(story), "{story:?}");
             let look = CatLook { mascot: story.mascot(), ..Default::default() };
@@ -1428,6 +1495,7 @@ mod tests {
             bare_octopus: false,
             flush: 0.0,
             alpha: 1.0,
+            ear_flap: 0.0,
         };
         // The app's own pose has the arms, and a shot leaves them there.
         assert!(!Pose::default().bare_octopus);
@@ -1455,6 +1523,7 @@ mod tests {
             bare_octopus: false,
             flush: 0.0,
             alpha: 1.0,
+            ear_flap: 0.0,
         };
         assert_eq!(shot.pose(Pose::default()).flush, 0.0);
         assert_eq!(MascotShot { flush: 0.6, ..shot }.pose(Pose::default()).flush, 0.6);
@@ -1481,6 +1550,7 @@ mod tests {
             bare_octopus: false,
             flush: 0.0,
             alpha: 1.0,
+            ear_flap: 0.0,
         };
         let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
         // A bare head deep in a figure, or the slot head bare.
@@ -1526,6 +1596,7 @@ mod tests {
             bare_octopus: false,
             flush: 0.0,
             alpha: 1.0,
+            ear_flap: 0.0,
         };
         let at = (300.0, 100.0);
         let b = Draw::Head { at, shot }.bounds();

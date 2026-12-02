@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maskot corgi</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&display=swap" rel="stylesheet">
+<style>
+  /* Same paper and ink as the other mascot sheets (maskot-anjing.html, maskot-notch-v3.html). */
+  :root { --paper: #F4EDE4; --card: #FFFBF5; --ink: #231C18; --ink-2: #5E5045; --line: #D9CBBB; --focus: #2F4A7A; --wall: #4E5A66; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 "DM Sans", "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 72px; }
+  h1 { font-size: 36px; line-height: 1.08; margin: 0 0 10px; letter-spacing: -0.015em; }
+  h2 { font-size: 24px; line-height: 1.2; margin: 48px 0 6px; }
+  h3 { font-size: 16px; margin: 22px 0 8px; }
+  p { margin: 0 0 10px; max-width: 70ch; }
+  .lead { font-size: 17px; color: var(--ink-2); }
+  .muted { color: var(--ink-2); }
+  .bar { position: sticky; top: 0; z-index: 5; background: var(--paper); border-bottom: 1px solid var(--line); padding: 10px 0; margin: 18px 0 8px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+  .bar .lbl { font-weight: 500; }
+  .seg { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+  button { font: inherit; color: var(--ink); background: var(--card); border: 1px solid #8C7B6C; border-radius: 8px; min-height: 36px; padding: 4px 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .chip { width: 16px; height: 16px; border-radius: 50%; display: inline-block; border: 1px solid #8C7B6C; }
+  .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+  .cell { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+  .cap { font-size: 13px; font-weight: 500; text-align: center; }
+  .sub { font-size: 12px; color: var(--ink-2); text-align: center; max-width: 22ch; }
+  .tile { width: 96px; height: 96px; border-radius: 14px; display: grid; place-items: center; }
+  .tile svg { width: 82px; height: 82px; overflow: visible; }
+  .tile.big { width: 200px; height: 200px; border-radius: 22px; }
+  .tile.big svg { width: 168px; height: 168px; }
+  .shelf { background: #D9CFC2; border-radius: 10px; padding: 8px 10px 10px; max-width: 100%; }
+  .shelf svg { display: block; max-width: 100%; height: auto; }
+  svg.gait { width: 300px; max-width: 100%; height: auto; display: block; }
+  svg.n15 { width: 321px; } svg.n1 { width: 214px; } svg.wide { width: 450px; } svg.peek3 { width: 120px; }
+  .hero { display: grid; grid-template-columns: auto 1fr; gap: 24px; align-items: start; margin-top: 8px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .story { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 14px; }
+  .stage { background: #241D19; border-radius: 12px; overflow: hidden; }
+  .stage svg { display: block; width: 100%; height: auto; }
+  .ctl { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+  .ctl input[type=range] { flex: 1 1 200px; accent-color: var(--ink); min-height: 36px; }
+  .ctl output { font-variant-numeric: tabular-nums; min-width: 4.5ch; }
+  ol.beats { margin: 0; padding-left: 0; list-style: none; }
+  ol.beats li { display: grid; grid-template-columns: 4.2ch 1fr; gap: 10px; padding: 3px 6px; border-radius: 6px; }
+  ol.beats li.now { background: #E9DDCF; }
+  ol.beats b { font-variant-numeric: tabular-nums; font-weight: 500; color: var(--ink-2); }
+  .board { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .board figure { margin: 0; }
+  .board svg { display: block; width: 100%; height: auto; border-radius: 8px; }
+  .board figcaption { font-size: 13px; color: var(--ink-2); margin-top: 3px; }
+  ul.ask { padding-left: 20px; } ul.ask li { margin: 0 0 8px; max-width: 72ch; }
+  .note { border-left: 0; background: #EADFD2; border-radius: 10px; padding: 10px 14px; }
+  @media (max-width: 640px) {
+    h1 { font-size: 29px; } .hero { grid-template-columns: 1fr; }
+    .tile.big { width: 160px; height: 160px; } .tile.big svg { width: 134px; height: 134px; }
+    svg.n15, svg.wide, svg.peek3 { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Maskot corgi</h1>
+  <p class="lead">Calon maskot keempat, digambar dengan aturan yang sama dengan kucing, falk dan gurita: satu siluet warna rata, mata pil yang sama, tanpa garis tepi. Ini bentuk B "Anak anjing" dengan palet Cerah: satu telinga berdiri, satu lagi terlipat di ujungnya seperti corgi bayi, kepala dengan pipi tembam, garis putih lebar di dahi, pipi putih menggembung, semburat merah, dan senyum kecil "w" yang bisa kamu nyalakan atau matikan di bar atas.</p>
+  <div class="bar" role="group" aria-label="Pengaturan lembar">
+    <span class="lbl" id="coat-lbl">Warna bulu</span>
+    <div class="seg" id="coat-pick" role="group" aria-labelledby="coat-lbl"></div>
+    <button type="button" id="mouth" aria-pressed="true">Senyum "w"</button>
+    <button type="button" id="pause-all" aria-pressed="false">Jeda semua animasi</button>
+  </div>
+  <p class="muted" id="rm-note" hidden>Perangkatmu minta gerakan dikurangi, jadi animasi mulai dalam keadaan jeda. Tekan tombol jeda di atas untuk memutarnya.</p>
+  <div id="out"></div>
+</main>
+
+<script>
+// ---------- drawing kit: the app's 64-unit mascot grid ----------
+(function () {
+  const INK = '#17120F', CR = '#F4EDE4', NAVY = '#2F4A7A', PINK = '#E8818F';
+  const SURF = { Espresso: '#17120F', Graphite: '#221B17', Sea: '#132321', Night: '#151C2E', Plum: '#2A2140' };
+  let uid = 0; const nid = p => (p || 'k') + (++uid);
+  const pill = (x, y, w, h, c) => `<rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="${Math.min(w, h) / 2}" fill="${c}"/>`;
+  const dot = (x, y, r, c, o) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${c}"${o != null ? ` opacity="${o}"` : ''}/>`;
+  const st = (d, w, c, o = 1) => `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" opacity="${o}"/>`;
+  const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const mix = (a, b, t) => { const A = hex(a), B = hex(b); return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join(''); };
+  const lum = h => { const [r, g, b] = hex(h).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const ease = p => p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+  const seg = (t, a, b) => ease(clamp((t - a) / (b - a)));
+  const lerp = (a, b, p) => a + (b - a) * p;
+
+  // Eyes at the cat's places: L (24, 40), R (40, 40).
+  function eyes(state, ink) {
+    switch (state) {
+      case 'blink': return st('M20.6 40.8h6.8M36.6 40.8h6.8', 2.4, ink);
+      case 'happy': return st('M20.2 41.8Q24 36.4 27.8 41.8M36.2 41.8Q40 36.4 43.8 41.8', 2.4, ink);
+      case 'sleep': return st('M20.4 40Q24 43.4 27.6 40M36.4 40Q40 43.4 43.6 40', 2.2, ink);
+      case 'alert': return dot(24, 40, 4.6, ink) + dot(40, 40, 4.6, ink);
+      case 'sad': return pill(24, 42.5, 5.6, 5, ink) + pill(40, 42.5, 5.6, 5, ink);
+      case 'focus': return pill(24, 41, 6, 4, ink) + pill(40, 41, 6, 4, ink);
+      case 'think': return pill(26, 37.5, 5.6, 9, ink) + pill(42, 37.5, 5.6, 9, ink);
+      default: return pill(24, 40, 5.6, 10, ink) + pill(40, 40, 5.6, 10, ink);
+    }
+  }
+  const zz = (o = 0.85) => st('M55 3h5l-5 5.5h5M62 -4h3.6l-3.6 4h3.6', 1.5, CR, o);
+  const note = (x, y, o = 1) => `<g opacity="${o}">${st(`M${x} ${y}v-8l5 -1.5v8`, 1.6, CR)}${dot(x - 1.6, y, 1.9, CR)}${dot(x + 3.4, y - 1.5, 1.9, CR)}</g>`;
+  const heart = (x, y) => `<path d="M${x} ${y + 1.2}C${x - 1.4} ${y - 1} ${x - 4.6} ${y - 0.4} ${x - 4.4} ${y + 2.4}C${x - 4.2} ${y + 4.8} ${x - 1.4} ${y + 6.4} ${x} ${y + 7.8}C${x + 1.4} ${y + 6.4} ${x + 4.2} ${y + 4.8} ${x + 4.4} ${y + 2.4}C${x + 4.6} ${y - 0.4} ${x + 1.4} ${y - 1} ${x} ${y + 1.2}Z" fill="${CR}"/>`;
+  const thinkDots = () => dot(58, 6, 1.4, CR) + dot(62, 3, 1.8, CR) + dot(66, 0, 2.2, CR);
+
+  // Accessories, placed through the mascot's anchors (same pieces as maskot-anjing.html).
+  function accessory(name, a) {
+    if (name === 'bowtie') {
+      const [x, y] = a.tie;
+      return `<g fill="${NAVY}" stroke="${NAVY}" stroke-width="1.2" stroke-linejoin="round"><path d="M${x} ${y}L${x - 6} ${y - 3.6}L${x - 6} ${y + 3.6}Z"/><path d="M${x} ${y}L${x + 6} ${y - 3.6}L${x + 6} ${y + 3.6}Z"/></g>${dot(x, y, 1.6, '#5878AE')}`;
+    }
+    if (name === 'headphone') {
+      const [x0, x1, y, top] = a.hp;
+      return st(`M${x0 + 1} ${y - 3}C${x0} ${top} ${x1} ${top} ${x1 - 1} ${y - 3}`, 2.6, CR) +
+        `<rect x="${x0 - 3}" y="${y - 6}" width="7" height="12" rx="3" fill="${CR}"/><rect x="${x0 - 1.4}" y="${y - 3.5}" width="3.8" height="7" rx="1.6" fill="${NAVY}"/>` +
+        `<rect x="${x1 - 4}" y="${y - 6}" width="7" height="12" rx="3" fill="${CR}"/><rect x="${x1 - 2.4}" y="${y - 3.5}" width="3.8" height="7" rx="1.6" fill="${NAVY}"/>`;
+    }
+    if (name === 'sailor') {
+      const [tx, ty] = a.top;
+      return `<path d="M${tx - 11} ${ty + 1.5}Q${tx - 12} ${ty - 8} ${tx} ${ty - 9}Q${tx + 12} ${ty - 8} ${tx + 11} ${ty + 1.5}Z" fill="#F6F1EA"/>` +
+        `<rect x="${tx - 11.2}" y="${ty - 2.4}" width="22.4" height="3.6" fill="${NAVY}"/><rect x="${tx - 13}" y="${ty + 0.6}" width="26" height="2.4" rx="1.2" fill="${NAVY}"/>`;
+    }
+    if (name === 'bandana') {
+      const [x, y] = a.tie;
+      return `<path d="M${x - 15} ${y - 2.5}Q${x} ${y + 1.5} ${x + 15} ${y - 2.5}L${x + 2} ${y + 8.5}Q${x} ${y + 10} ${x - 2} ${y + 8.5}Z" fill="#D23F6A" stroke="#D23F6A" stroke-width="1.4" stroke-linejoin="round"/>` +
+        dot(x - 5, y + 1.5, 0.9, '#F07A9A') + dot(x + 4, y + 2.5, 0.9, '#F07A9A') + dot(x, y + 5.5, 0.9, '#F07A9A');
+    }
+    return '';
+  }
+
+  // Notch outline (Notch style): from x L to R, h tall, 12 shoulders, 16 bottom radius.
+  // bump = [x, depth] pushes the bottom edge down around x (a story's dent).
+  function notchPath(L, R, h, bump) {
+    let bottom = `L${R - 16} ${h}`;
+    if (bump && Math.abs(bump[1]) > 0.01) {
+      const [bx, d] = bump, w = 15;
+      bottom = `L${bx - w} ${h}Q${bx} ${h + 2 * d} ${bx + w} ${h}L${R - 16} ${h}`;
+    }
+    return `M${L - 12} 0A12 12 0 0 1 ${L} 12L${L} ${h - 16}A16 16 0 0 0 ${L + 16} ${h}${bottom}A16 16 0 0 0 ${R} ${h - 16}L${R} 12A12 12 0 0 1 ${R + 12} 0Z`;
+  }
+  const clockText = (x, c, y = 22.5, s = '09.41') => `<text x="${x}" y="${y}" text-anchor="middle" font-family="DM Sans, Segoe UI, sans-serif" font-weight="600" font-size="16" fill="${c}">${s}</text>`;
+
+  window.KIT = { INK, CR, NAVY, PINK, SURF, nid, pill, dot, st, mix, contrast, clamp, ease, seg, lerp, eyes, zz, note, heart, thinkDots, accessory, notchPath, clockText };
+})();
+</script>
+
+<script>
+// ---------- the corgi: shape B "Anak anjing" with the "Cerah" palette (owner's pick, 2026-12-01) ----------
+(function () {
+  const K = window.KIT, { dot, pill, st, mix } = K;
+
+  // Head: round with full cheeks, widest low. Eyes stay at the shared places (24, 40) / (40, 40).
+  const HEAD = 'M7 44Q7 26.5 32 26.5Q57 26.5 57 44Q57 51 51 55Q44 58.5 32 58.5Q20 58.5 13 55Q7 51 7 44Z';
+  // Left ear stands; the right ear folds at y ~16 and its tip hangs outward (a puppy ear).
+  const EAR_L = 'M10 38C7 28 8 15 12 9.5Q14.5 6.5 17.2 9.2C22.5 14.5 26.5 20 29 28Z';
+  const IN_L = 'M13.6 32.5C11.5 26 11.8 17.5 13.8 14Q15 12.4 16.4 13.8C20 17.5 23 22 24.6 28Z';
+  const EAR_R = 'M54 38C57 28 56.6 21 55.4 16.6L48.6 13.6C44 18 38 22 35 28Z';
+  const FLAP = 'M55.4 16.6L48.6 13.6C52 11.6 57.5 13 61.8 19.8Q63.4 22.6 61 23.4C59 23.4 57.4 20 55.4 16.6Z';
+  const IN_R = 'M50.4 32.5C52.5 26 52.6 21.5 52 18.6L48.6 17C45.6 20.6 41.4 23.6 39.4 28Z';
+  const PIV_L = [19, 31], PIV_R = [45, 31];
+  // White: a wide blaze, a bridge to the nose, two puffy cheeks and the chin.
+  const WHITE = '<path d="M29 26Q32 24.6 35 26L35.4 40Q34 44.6 32 44.6Q30 44.6 28.6 40Z"/><ellipse cx="32" cy="47.6" rx="5" ry="4.5"/><circle cx="25.2" cy="53" r="7.4"/><circle cx="38.8" cy="53" r="7.4"/><ellipse cx="32" cy="59.5" rx="17" ry="4.5"/>';
+  const NOSE = 'M29.7 46.2Q32 45.1 34.3 46.2Q34.5 48 32 49Q29.5 48 29.7 46.2Z';
+  const TONGUE = 'M30.9 51.4Q32 51.1 33.1 51.4Q33.4 54.4 32 54.6Q30.6 54.4 30.9 51.4Z';
+  const MOUTH = 'M32 48.8V50.4M29.3 50.2Q30.65 52 32 50.4Q33.35 52 34.7 50.2';
+
+  const COATS = {
+    jeruk: { label: 'Jeruk', surf: 'Night', head: '#F5873A', inner: '#FFC2A2', white: '#FFFAF3', eye: K.INK, nose: '#33231C' },
+    karamel: { label: 'Karamel', surf: 'Sea', head: '#DB9450', inner: '#F6C99E', white: '#FFF8EE', eye: K.INK, nose: '#33231C' },
+    merle: { label: 'Merle biru', surf: 'Night', head: '#A9B4C6', patch: '#4A5168', inner: '#EFC3C9', white: '#FFFAF3', eye: K.INK, nose: '#33231C' },
+    krem: { label: 'Krem', surf: 'Plum', head: '#EEC68C', inner: '#FFC4B4', white: '#FFFBF4', eye: K.INK, nose: '#33231C' },
+  };
+  const ANCHORS = { top: [32, 26.5], tie: [32, 58], hp: [7, 57, 42, 14.5] };
+  const opt = { mouth: true };
+
+  // Ear pose per face: up stretches the ears from their base, rot turns them outward (degrees).
+  const EARS = { alert: { up: 4, rot: 0 }, sleep: { up: 0, rot: 24 }, sad: { up: 0, rot: 32 }, happy: { up: 0, rot: 6 } };
+  const BOB = { alert: -1.5, sleep: 1.5, sad: 1.5 };
+
+  function ear(c, side, up, rot, rimOnly) {
+    const piv = side === 'L' ? PIV_L : PIV_R, r = side === 'L' ? -rot : rot;
+    const tr = `rotate(${r} ${piv[0]} ${piv[1]}) translate(0 ${piv[1]}) scale(1 ${1 + up / 26}) translate(0 ${-piv[1]})`;
+    const outer = side === 'R' && c.patch ? c.patch : c.head;
+    if (rimOnly) return `<g transform="${tr}" fill="${c.rim}" stroke="${c.rim}" stroke-width="6" stroke-linejoin="round"><path d="${side === 'L' ? EAR_L : EAR_R}"/>${side === 'R' ? `<path d="${FLAP}"/>` : ''}</g>`;
+    if (side === 'L') {
+      return `<g transform="${tr}"><path d="${EAR_L}" fill="${outer}" stroke="${outer}" stroke-width="2.5" stroke-linejoin="round"/><path d="${IN_L}" fill="${c.inner}"/></g>`;
+    }
+    const innerCol = c.patch ? mix(c.patch, c.inner, 0.45) : c.inner, fold = mix(outer, '#000000', 0.14);
+    return `<g transform="${tr}"><path d="${EAR_R}" fill="${outer}" stroke="${outer}" stroke-width="2.5" stroke-linejoin="round"/><path d="${IN_R}" fill="${innerCol}"/>` +
+      `<path d="${FLAP}" fill="${fold}" stroke="${fold}" stroke-width="2.5" stroke-linejoin="round"/></g>`;
+  }
+  const ears = (c, up, rot, rimOnly) => ear(c, 'L', up, rot, rimOnly) + ear(c, 'R', up, rot, rimOnly);
+
+  function marks(c, id) {
+    return c.patch ? `<g clip-path="url(#${id})"><ellipse cx="15" cy="33" rx="6.5" ry="4.6" transform="rotate(-20 15 33)" fill="${c.patch}"/><ellipse cx="49" cy="37" rx="3.6" ry="2.8" fill="${c.patch}"/><ellipse cx="44.5" cy="30.5" rx="2.4" ry="1.8" fill="${c.patch}"/></g>` : '';
+  }
+  const blush = c => `<g fill="${mix(c.head, '#E8607A', 0.5)}"><ellipse cx="13.6" cy="49.2" rx="3.8" ry="2.4"/><ellipse cx="50.4" cy="49.2" rx="3.8" ry="2.4"/></g>`;
+  const mouth = c => opt.mouth ? st(MOUTH, 1.2, c.nose) : '';
+
+  // One corgi head on the 64 grid.
+  // o: state, look [dx, dy] (grid units, -4..4), flap (extra ear turn, degrees), earUp, tongue, acc, tilt, bob, extra.
+  function head(k, o = {}) {
+    const c = COATS[k], s = o.state || 'idle', id = K.nid('h');
+    const ep = EARS[s] || { up: 0, rot: 0 };
+    const up = ep.up + (o.earUp || 0), rot = ep.rot + (o.flap || 0);
+    const [lx, ly] = o.look || [0, 0];
+    const bob = (BOB[s] || 0) + (o.bob || 0);
+    const eyeState = s === 'music' || s === 'sing' || s === 'wave' ? 'happy' : s === 'typing' ? (o.blink ? 'blink' : 'idle') : (o.blink && ['idle', 'focus', 'alert', 'think', 'sad'].includes(s) ? 'blink' : s);
+    const shift = s === 'typing' ? [-3.5, 1] : [0, 0];
+    const fx = lx + shift[0], fy = ly + shift[1];
+    const tongue = o.tongue != null ? o.tongue : s === 'happy';
+    let g = '';
+    if (c.rim) g += ears(c, up, rot, true) + `<path d="${HEAD}" fill="none" stroke="${c.rim}" stroke-width="3.2"/>`;
+    g += `<g transform="translate(${lx * 0.15} 0)">${ears(c, up, rot)}</g>`;
+    g += `<g transform="translate(${lx * 0.25} 0)"><defs><clipPath id="${id}"><path d="${HEAD}"/></clipPath></defs><path d="${HEAD}" fill="${c.head}"/></g>`;
+    g += `<g transform="translate(${fx * 0.7} ${fy * 0.5})">${marks(c, id)}${blush(c)}<g fill="${c.white}" clip-path="url(#${id})">${WHITE}</g></g>`;
+    g += `<g transform="translate(${fx} ${fy})">${K.eyes(eyeState, c.eye)}</g>`;
+    g += `<g transform="translate(${fx * 0.7} ${fy * 0.5})">${tongue ? `<path d="${TONGUE}" fill="${K.PINK}"/>` : ''}${mouth(c)}<path d="${NOSE}" fill="${c.nose}"/></g>`;
+    if (o.acc) g += K.accessory(o.acc, ANCHORS);
+    // Extras beside the head (they do not tilt with it).
+    let x = '';
+    if (s === 'sleep') x += K.zz(o.zzA != null ? o.zzA : 0.85);
+    if (s === 'music') x += K.note(57, 13 + (o.noteDy || 0));
+    if (s === 'sing') x += K.note(57, 13 + (o.noteDy || 0)) + K.note(64, 3 + (o.noteDy || 0) * 0.6);
+    if (s === 'think') x += K.thinkDots();
+    if (s === 'wave') x += K.heart(4, 1);
+    const tilt = o.tilt != null ? o.tilt : (s === 'wave' ? -7 : s === 'typing' ? -4 : 0);
+    return `<g transform="translate(0 ${bob})"><g transform="rotate(${tilt} 32 52)">${g}</g>${x}${o.extra || ''}</g>`;
+  }
+
+  // Paw with a white sock (corgis have white feet). Centre (x, y), turned by r about its base.
+  const paw = (c, x, y, r = 0) => `<g transform="rotate(${r} ${x} ${y + 6})"><ellipse cx="${x}" cy="${y}" rx="4.6" ry="6.4" fill="${c.head}"/><ellipse cx="${x}" cy="${y - 3.2}" rx="4.2" ry="3.2" fill="${c.white}"/></g>`;
+  // Laptop at the cat's place (robot.rs LAPTOP_BASE, LID, LID_EDGE, LAPTOP_LOGO).
+  const laptop = () => `<rect x="-27" y="53" width="36" height="3.4" rx="1.5" fill="#8F857C"/>` +
+    `<polygon points="-23,54 -17.5,54 -20.5,27.5 -25.6,28.2" fill="#4A423C"/><polygon points="-20.5,27.5 -18.4,27.3 -15.3,53.6 -17.5,54" fill="#9CC8E8" opacity="0.55"/>` + K.dot(-21.6, 40.5, 1.5, K.CR, 0.85);
+  const typingPaws = (c, lift) => `<ellipse cx="1" cy="${52.6 - lift[0]}" rx="3.8" ry="2.4" fill="${c.white}"/><ellipse cx="9.5" cy="${52.6 - lift[1]}" rx="3.8" ry="2.4" fill="${c.white}"/>`;
+
+  // Side-view body for the stories, in the same grid as the head, facing right (rear at negative x).
+  // Feet rest on y 74 (the island floor). Legs are two segments that bend while they swing forward.
+  // pose: phase (gait phase in radians, null when standing), speed (0 walk .. 1 run), sploot, bow, sit,
+  //       wiggle (-1..1, rump), wag (tail on), t (ms, for breathing and the tail).
+  const clamp = K.clamp;
+  function rig(p = {}) {
+    const t = p.t || 0, moving = p.phase != null, ph = p.phase || 0, spd = p.speed != null ? p.speed : 0.6;
+    const sp = p.sploot || 0, bow = p.bow || 0, sit = p.sit || 0;
+    const fP = clamp(sp / 0.6), rP = clamp((sp - 0.35) / 0.65);
+    // Two bounces per stride while moving; slow breathing while still.
+    const bob = moving ? -(0.6 + 1.1 * spd) * Math.abs(Math.sin(ph)) : 0.35 * Math.sin(t / 700);
+    const frontDrop = 7 * fP + 7 * bow, rearDrop = 6 * rP + 6 * sit - 3 * bow;
+    return { t, moving, ph, spd, sp, bow, sit, fP, rP, bob, frontDrop, rearDrop };
+  }
+  // Where the head goes with the body: down with the chest, a small counter-bob and an ear bounce.
+  function headFollow(p = {}) {
+    const r = rig(p);
+    const dy = r.frontDrop * 0.85 + (r.moving ? 0.55 * r.bob + 0.6 * Math.sin(2 * r.ph - 0.8) : r.bob * 0.5);
+    const flap = r.moving ? (4 + 6 * r.spd) * Math.sin(2 * r.ph + 0.4) : 0;
+    return { dy, flap };
+  }
+  function body(k, p = {}) {
+    const c = COATS[k], id = K.nid('b'), r = rig(p);
+    const far = mix(c.head, '#000000', 0.2), farSock = mix(c.white, '#000000', 0.12);
+    const A = 16 + 18 * r.spd, B = 30 + 30 * r.spd;
+    // One leg from its hip (x0, y0): thigh angle a (degrees from straight down, positive toward the rear),
+    // knee bend b (the shin folds back). 6 + 6 units long, round ends, white sock on the last part.
+    const leg = (x0, y0, a, b, col, sock) => {
+      const ra = a * Math.PI / 180, rb = (a + b) * Math.PI / 180;
+      const kx = x0 - 7.5 * Math.sin(ra), ky = y0 + 7.5 * Math.cos(ra);
+      const fx = kx - 7.5 * Math.sin(rb), fy = ky + 7.5 * Math.cos(rb);
+      const sx = kx + (fx - kx) * 0.5, sy = ky + (fy - ky) * 0.5;
+      return `<path d="M${x0} ${y0}L${kx} ${ky}L${sx} ${sy}" fill="none" stroke="${col}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `<path d="M${sx} ${sy}L${fx} ${fy}" stroke="${sock}" stroke-width="8" stroke-linecap="round"/>`;
+    };
+    // Gait: a trot, diagonal pairs (near front with far rear). A leg swinging forward bends its knee.
+    const gait = (off) => {
+      if (!r.moving) return [0, 0];
+      const q = r.ph + off;
+      return [A * Math.sin(q), B * Math.max(0, -Math.cos(q))];
+    };
+    const [nfA, nfB] = gait(0), [ffA, ffB] = gait(Math.PI), [nrA, nrB] = gait(Math.PI), [frA, frB] = gait(0);
+    // Poses on top of the gait.
+    const frontA = a => a - 80 * r.fP - 42 * r.bow;
+    const rearA = a => a + 88 * r.rP - 58 * r.sit;
+    const rearB = b => b * (1 - r.rP) + 118 * r.sit;
+    // Hips sit 55 units down: with 7.5 + 7.5 legs and round ends the feet rest on y 74, and about
+    // 10 units of leg show under the belly.
+    const yF = 55 + r.bob + r.frontDrop, yR = 55 + r.bob + r.rearDrop;
+    const tilt = Math.atan2(r.frontDrop - r.rearDrop, 62) * 180 / Math.PI;
+    const breath = r.moving ? 0 : 0.012 * Math.sin(r.t / 650);
+    const wig = p.wiggle || 0;
+    const wag = (p.wag || r.moving) ? 22 * Math.sin(r.t / 85) : 6 * Math.sin(r.t / 400);
+    let g = '';
+    // Far legs (shaded), behind the torso.
+    g += leg(-15, yR, rearA(frA), rearB(frB), far, farSock) + leg(33, yF, frontA(ffA), ffB * (1 - r.fP), far, farSock);
+    // Torso: a soft bean with a round rump and a fluffy tail stub, tilted by the poses, breathing.
+    // The chest stays tucked under the chin (x <= 45), so nothing sticks out past the head.
+    const TORSO = 'M38 41C22 37 -6 37 -20 40C-30 42 -34 50 -32 58C-30 65 -22 67 -14 67C0 68 18 68 30 67C39 66 45 61 45 53C45 47 42 43 38 41Z';
+    g += `<g transform="translate(0 ${r.bob + (r.frontDrop + r.rearDrop) / 2 - 3}) rotate(${tilt} 8 56) translate(8 62) scale(1 ${1 + breath}) translate(-8 -62)">`;
+    g += `<defs><clipPath id="${id}"><path d="${TORSO}"/><circle cx="-24" cy="52" r="14"/></clipPath></defs>`;
+    g += `<g transform="rotate(${wig * 7} -14 60)"><ellipse cx="-39" cy="43.5" rx="5.6" ry="4.6" fill="${c.head}" transform="rotate(${wag} -35 46)"/><circle cx="-24" cy="52" r="14" fill="${c.head}"/></g>`;
+    g += `<path d="${TORSO}" fill="${c.head}"/>`;
+    if (c.patch) g += `<g clip-path="url(#${id})"><ellipse cx="-10" cy="44" rx="9" ry="5" fill="${c.patch}"/><ellipse cx="-28" cy="53" rx="5" ry="4" fill="${c.patch}"/><ellipse cx="13" cy="43" rx="5" ry="3" fill="${c.patch}"/></g>`;
+    // White trousers, belly and chest, all cut to the body's own outline.
+    g += `<g clip-path="url(#${id})" fill="${c.white}"><ellipse cx="-29" cy="61" rx="8.5" ry="6.5"/><ellipse cx="8" cy="67" rx="24" ry="4"/><ellipse cx="38" cy="58" rx="10" ry="9"/></g>`;
+    g += `</g>`;
+    // Near legs, over the torso.
+    g += leg(-23, yR, rearA(nrA), rearB(nrB), c.head, c.white) + leg(25, yF, frontA(nfA), nfB * (1 - r.fP), c.head, c.white);
+    return g;
+  }
+
+  // Jadi muka and peek marks (face grid): the blaze runs up to the notch top.
+  function faceMarks(k) {
+    const c = COATS[k];
+    const s = c.patch ? `<ellipse cx="13" cy="33" rx="7" ry="5" transform="rotate(-20 13 33)" fill="${c.patch}"/><ellipse cx="51" cy="36" rx="4" ry="3" fill="${c.patch}"/><ellipse cx="-8" cy="45" rx="5" ry="3.6" fill="${c.patch}"/>` : '';
+    return s + blush(c) + `<g fill="${c.white}"><rect x="29.2" y="14" width="5.6" height="16"/>${WHITE}</g>`;
+  }
+  const faceOver = (k, o = {}) => { const c = COATS[k]; return (o.tongue ? `<path d="${TONGUE}" fill="${K.PINK}"/>` : '') + mouth(c) + `<path d="${NOSE}" fill="${c.nose}"/>`; };
+
+  window.CORGI = { COATS, ANCHORS, head, body, headFollow, paw, laptop, typingPaws, faceMarks, faceOver, HEAD, opt };
+})();
+</script>
+
+<script>
+// ---------- reference mascots (cat, falk, octopus), copied from maskot-anjing.html ----------
+(function () {
+  const K = window.KIT, { dot, st, mix } = K;
+  const CAT_HEAD = 'M7 50L7 41Q7 24 32 24Q57 24 57 41L57 50Q57 54 53 54L11 54Q7 54 7 50Z';
+  const FALK = 'M9 43Q9 22 32 22Q55 22 55 43Q55 57 32 57Q9 57 9 43Z';
+  const CREST = ['M28 27Q26.80 19.04 27 11Q21.21 19.39 28 27Z', 'M30.5 26Q30.98 14.15 35 3Q24.70 12.93 30.5 26Z', 'M33 26Q35.86 15.26 42 6Q30.02 12.64 33 26Z', 'M35.5 27Q40.05 19.93 46 14Q36.00 16.67 35.5 27Z'];
+  const MANTLE = 'M32 9C50 9 55 25 50 37Q47 45 40 46L24 46Q17 45 14 37C9 25 14 9 32 9Z';
+  window.REF = [
+    { label: 'Kucing', surf: 'Espresso', head: () => `<g fill="#E2683C" stroke="#E2683C" stroke-width="5" stroke-linejoin="round"><polygon points="9,37 12,10 27,26"/><polygon points="55,37 52,10 37,26"/></g><path d="${CAT_HEAD}" fill="#E2683C"/>` + K.eyes('idle', K.INK) },
+    { label: 'Falk', surf: 'Espresso', head: () => {
+      const id = K.nid('f');
+      return `<g transform="rotate(10 32 27)" fill="#F6D04A"><ellipse cx="32" cy="26" rx="5.5" ry="4"/>${CREST.map(d => `<path d="${d}"/>`).join('')}</g>` +
+        `<defs><clipPath id="${id}"><path d="${FALK}"/></clipPath></defs><path d="${FALK}" fill="#F1E4A2"/><ellipse cx="32" cy="33" rx="22" ry="17" fill="#F6D04A" clip-path="url(#${id})"/>` +
+        dot(15.5, 44.5, 4.4, '#EC6B3A') + dot(48.5, 44.5, 4.4, '#EC6B3A') + K.eyes('idle', K.INK) + '<path d="M29.4 44.2Q32 42.4 34.6 44.2Q34.4 48.4 32 49.8Q29.6 48.4 29.4 44.2Z" fill="#D9978F"/>';
+    } },
+    { label: 'Gurita', surf: 'Espresso', head: () => {
+      const col = '#E87C8E', shade = mix(col, '#000000', 0.18);
+      const L = [[19, 42, 8, 51, 3, 54, -1], [24, 45, 15, 57, 9.5, 57.5, -1], [29, 46, 27, 58, 21, 58.5, 1]];
+      let arms = '';
+      [-1, 1].forEach(side => L.forEach(([sx, sy, cx, cy, ex, ey, o]) => {
+        const X = v => side < 0 ? v : 64 - v, d = side < 0 ? o : -o, e = X(ex), mx = e + d * 3.2, my = ey - 3.2;
+        arms += st(`M${X(sx)} ${sy}Q${X(cx)} ${cy} ${e} ${ey}Q${e + d * 3.4} ${ey + 0.2} ${mx} ${my}Q${mx - 0.2} ${my - 2.4} ${mx - d * 2.4} ${my - 2.2}`, 5, col);
+      }));
+      return arms + `<path d="${MANTLE}" fill="${col}"/>` + dot(22, 20, 2.2, shade) + dot(40, 15, 1.6, shade) + dot(45, 24, 1.3, shade) + `<g transform="translate(0 -3)">${K.eyes('idle', K.INK)}</g>`;
+    } },
+  ];
+})();
+</script>
+
+<script>
+// ---------- the sheet ----------
+(function () {
+  const K = window.KIT, C = window.CORGI, R = window.REF, out = document.getElementById('out');
+  const { seg, lerp, clamp, mix, contrast } = K;
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const state = { coat: 'jeruk', paused: reduce, t0: performance.now() };
+  if (reduce) document.getElementById('rm-note').hidden = false;
+
+  const views = [];          // { el, draw(t), live }
+  const view = (draw, live = false) => { const id = 'v' + views.length; views.push({ id, draw, live }); return `<span class="v" id="${id}"></span>`; };
+  const cell = (inner, cap, sub = '') => `<div class="cell">${inner}<div class="cap">${cap}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+  const svg = (vb, inner, label, cls = '') => `<svg class="${cls}" viewBox="${vb}" role="img" aria-label="${label}">${inner}</svg>`;
+  const coat = () => C.COATS[state.coat];
+  const surfOf = k => K.SURF[C.COATS[k].surf];
+
+  // Pointer look: -1..1 across the window, like "Ikuti kursor".
+  const look = { x: 0, y: 0, tx: 0, ty: 0 };
+  window.addEventListener('pointermove', e => { look.tx = clamp(e.clientX / innerWidth * 2 - 1, -1, 1); look.ty = clamp(e.clientY / innerHeight * 2 - 1, -1, 1); });
+
+  // Blink every 4 s; the ear twitch rides the same moment (no extra timer in the app).
+  const blinkAt = (t, period = 4000, off = 0) => ((t + off) % period) > period - 150;
+  const twitchAt = (t, period = 4000, off = 0) => { const p = ((t + off) % period) - (period - 380); return p > 0 ? Math.sin(p / 380 * Math.PI) * 14 : 0; };
+
+  const tile = (k, o, cls = 'tile', label = 'Corgi') => `<span class="${cls}" style="background:${surfOf(k)}">${svg('-6 -10 76 78', C.head(k, o), label)}</span>`;
+
+  // Idle notch, Polos: 190 x 34, head in a 26 dip square beside the clock.
+  const NP = K.notchPath(12, 202, 34);
+  function idleNotch(k, o = {}, cls = 'n15') {
+    const surf = K.SURF[C.COATS[k].surf];
+    const ex = o.typing ? `<g transform="translate(62 4) scale(0.40625)">${C.laptop()}</g>` : '';
+    const hx = o.typing ? 70 : 68;
+    return svg('0 0 214 34', `<path d="${NP}" fill="${surf}"/>${ex}<g transform="translate(${hx} ${4 - (o.lift || 0)}) scale(0.40625)">${C.head(k, o)}${o.typing ? C.typingPaws(C.COATS[k], o.paws || [0, 0]) : ''}</g>${K.clockText(o.typing ? 128 : 124, K.CR)}`, 'Corgi di notch', cls);
+  }
+  function refNotch(m, cls) {
+    return svg('0 0 214 34', `<path d="${NP}" fill="${K.SURF[m.surf]}"/><g transform="translate(68 4) scale(0.40625)">${m.head()}</g>${K.clockText(124, K.CR)}`, m.label + ' di notch', cls);
+  }
+
+  // Jadi muka: the notch is the face (no head, no ears). Grid unit = 1.28 dip.
+  function faceNotch(k, o = {}, cls = 'n15') {
+    const c = C.COATS[k], id = K.nid('f'), fill = c.head, s = o.state || 'idle';
+    const ink = contrast(K.INK, fill) >= 4.5 ? K.INK : K.CR;
+    const [lx, ly] = o.look || [0, 0];
+    const T = `translate(81 17) scale(1.28) translate(-32 -40)`;
+    const edge = c.rim ? `<path d="${NP}" fill="none" stroke="${c.rim}" stroke-width="3" clip-path="url(#${id})"/>` : '';
+    let acc = '';
+    if (o.acc === 'headphone') {
+      const cup = x => `<rect x="${x - 3.15}" y="11.6" width="6.3" height="10.8" rx="2.7" fill="${K.CR}"/><rect x="${x - 1.7}" y="13.8" width="3.4" height="6.4" rx="1.4" fill="${K.NAVY}"/>`;
+      acc = cup(18.65) + cup(195.35);
+    }
+    const z = s === 'sleep' ? `<g transform="${T}">${K.st('M50 32h4l-4 4.4h4M55.5 27h3l-3 3.2h3', 1.3, ink, 0.85)}</g>` : '';
+    const es = o.blink && s === 'idle' ? 'blink' : s;
+    return svg('0 0 214 34',
+      `<defs><clipPath id="${id}"><path d="${NP}"/></clipPath></defs><path d="${NP}" fill="${fill}"/>` +
+      `<g clip-path="url(#${id})"><g transform="${T}"><g transform="translate(${lx * 0.7} ${ly * 0.5})">${C.faceMarks(k)}</g><g transform="translate(${lx} ${ly})">${K.eyes(es, c.eye)}</g><g transform="translate(${lx * 0.7} ${ly * 0.5})">${C.faceOver(k, { tongue: s === 'happy' })}</g></g></g>` +
+      edge + acc + z + K.clockText(142.6, ink), 'Corgi jadi muka', cls);
+  }
+
+  // Peek: 34 x 14 pill with the mini face (grid unit = 0.8 dip).
+  function peekPill(k, o = {}) {
+    const c = C.COATS[k], id = K.nid('p'), [lx] = o.look || [0, 0];
+    const T = 'translate(17 7) scale(0.8) translate(-32 -40)';
+    const edge = c.rim ? `<rect x="0" y="0" width="34" height="14" rx="7" fill="none" stroke="${c.rim}" stroke-width="2.4" clip-path="url(#${id})"/>` : '';
+    return `<defs><clipPath id="${id}"><rect x="0" y="0" width="34" height="14" rx="7"/></clipPath></defs><rect x="0" y="0" width="34" height="14" rx="7" fill="${c.head}"/>` +
+      `<g clip-path="url(#${id})"><g transform="${T}"><g transform="translate(${lx * 0.7} 0)">${C.faceMarks(k)}</g><g transform="translate(${lx} 0)">${K.eyes(o.blink ? 'blink' : 'idle', c.eye)}</g><g transform="translate(${lx * 0.7} 0)">${C.faceOver(k)}</g></g></g>` + edge;
+  }
+
+  // ---------- coat picker ----------
+  const pick = document.getElementById('coat-pick');
+  pick.innerHTML = Object.entries(C.COATS).map(([k, c]) => `<button type="button" data-coat="${k}" aria-pressed="${k === state.coat}"><i class="chip" style="background:${c.head}"></i>${c.label}</button>`).join('');
+  pick.addEventListener('click', e => {
+    const b = e.target.closest('button[data-coat]'); if (!b) return;
+    state.coat = b.dataset.coat;
+    pick.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+    drawAll(true);
+  });
+  const mouthBtn = document.getElementById('mouth');
+  mouthBtn.addEventListener('click', () => {
+    C.opt.mouth = !C.opt.mouth;
+    mouthBtn.setAttribute('aria-pressed', C.opt.mouth);
+    drawAll(true);
+  });
+  const pauseBtn = document.getElementById('pause-all');
+  pauseBtn.setAttribute('aria-pressed', state.paused);
+  pauseBtn.textContent = state.paused ? 'Putar semua animasi' : 'Jeda semua animasi';
+  pauseBtn.addEventListener('click', () => {
+    state.paused = !state.paused;
+    pauseBtn.setAttribute('aria-pressed', state.paused);
+    pauseBtn.textContent = state.paused ? 'Putar semua animasi' : 'Jeda semua animasi';
+  });
+
+  let html = '';
+
+  // ---------- 1. face ----------
+  html += `<h2>Wajahnya</h2>
+  <p class="muted">Gerakkan kursor di halaman ini: kepala, telinga dan mata ikut menoleh, seperti setelan "Ikuti kursor". Tiap kedip, satu telinga ikut berkedut sedikit.</p>
+  <div class="hero">${view(t => tile(state.coat, { look: [look.x * 4, look.y * 2], blink: blinkAt(t), flap: twitchAt(t) }, 'tile big'), true)}
+    <div>
+      <h3>Di notch, dibanding maskot yang sudah ada (diperbesar 1,5x)</h3>
+      <div class="row">
+        ${cell(`<div class="shelf">${view(t => idleNotch(state.coat, { look: [look.x * 4, look.y * 2], blink: blinkAt(t, 4000, 900), flap: twitchAt(t, 4000, 900) }), true)}</div>`, 'Corgi')}
+        ${R.map(m => cell(`<div class="shelf">${refNotch(m, 'n15')}</div>`, m.label, 'sudah ada')).join('')}
+      </div>
+    </div>
+  </div>
+  <h3>Ukuran asli di layar</h3>
+  <div class="row">${cell(`<div class="shelf">${view(t => idleNotch(state.coat, { blink: blinkAt(t, 4000, 1700) }, 'n1'), true)}</div>`, 'Corgi')}${R.map(m => cell(`<div class="shelf">${refNotch(m, 'n1')}</div>`, m.label)).join('')}</div>`;
+
+  // ---------- 2. coats ----------
+  html += `<h2>Warna bulu</h2>
+  <p class="muted">Palet Cerah, dengan Krem menggantikan Hitam & jeruk. Latar notch ikut otomatis (Auto): Jeruk dan Merle biru di Night, Karamel di Sea, Krem di Plum. Merle biru punya satu telinga gelap.</p>
+  <div class="row">${Object.entries(C.COATS).map(([k, c]) => cell(view(t => tile(k, { blink: blinkAt(t, 4000, 400 * k.length) })), c.label, 'latar ' + c.surf)).join('')}</div>
+  <div class="grid2" style="margin-top:12px">${Object.entries(C.COATS).map(([k, c]) => cell(`<div class="shelf">${view(() => idleNotch(k))}</div>`, c.label + ', Polos')).join('')}</div>`;
+
+  // ---------- 3. expressions ----------
+  const beatOf = t => Math.abs(Math.sin(Math.PI * t / 600));
+  const EXPR = [
+    ['Diam', 'Kedip tiap beberapa detik, satu telinga ikut berkedut.', t => ({ state: 'idle', blink: blinkAt(t, 3000), flap: twitchAt(t, 3000) })],
+    ['Senang', 'Saat kursor di atas notch: naik 2 dip, lidah keluar.', t => ({ state: 'happy', bob: -1.2 * (0.5 + 0.5 * Math.sin(t / 260)) })],
+    ['Fokus', 'Pomodoro jalan.', t => ({ state: 'focus', blink: blinkAt(t, 3600, 500) })],
+    ['Mendengar', 'Musik main: mengangguk ikut ketukan, telinga memantul.', t => { const b = beatOf(t); return { state: 'music', bob: 1.4 * b, flap: 6 * b, noteDy: -2 * b }; }],
+    ['Bernyanyi', 'Baris lirik tampil.', t => { const b = beatOf(t); return { state: 'sing', bob: 1.4 * b, tilt: 4 * Math.sin(Math.PI * t / 1200), noteDy: -2 * b }; }],
+    ['Kaget', 'Pengingat, Claude butuh respon: telinga naik tinggi.', t => { const p = (t % 2400) / 2400; return { state: p < 0.55 ? 'alert' : 'idle', earUp: p < 0.55 ? 1.5 * Math.sin(Math.min(p / 0.12, 1) * Math.PI / 2) : 0 }; }],
+    ['Mikir', 'Ada di lembar demo.', t => ({ state: 'think', blink: blinkAt(t, 3400, 1200) })],
+    ['Tidur', 'Telinga jatuh ke samping seperti sayap pesawat, napas pelan.', t => ({ state: 'sleep', bob: 0.8 * Math.sin(t / 900), zzA: 0.5 + 0.35 * Math.sin(t / 700) })],
+    ['Lesu', 'Baterai atau disk tinggal sedikit.', t => ({ state: 'sad', blink: blinkAt(t, 4200, 2000) })],
+    ['Menyapa', 'Sapaan pagi dan seterusnya: miring, hati, kaki depan melambai.', t => {
+      const p = (t % 3200) / 3200, w = p < 0.3 ? Math.sin(p / 0.3 * Math.PI * 3) : 0;
+      return { state: 'wave', extra: C.paw(coat(), 55, 48 - 3 * Math.min(1, p / 0.06), -18 + 22 * w) };
+    }],
+    ['Mengetik', 'Claude, CLI atau Mole sedang kerja: mengetik di laptop.', t => null],
+  ];
+  html += `<h2>Ekspresi</h2>
+  <p class="muted">Sebelas wajah yang sama dengan kucing, falk dan gurita. Bedanya cuma di telinga: telinga corgi besar, jadi telinga yang membawa suasana hatinya (seperti jambul falk).</p>
+  <div class="row">${EXPR.map(([l, d, f], i) => cell(view(t => {
+    if (l === 'Mengetik') {
+      const k = state.coat, c = coat(), ph = Math.floor(t / 180) % 2, lift = ph ? [1.6, 0] : [0, 1.6];
+      return `<span class="tile" style="background:${surfOf(k)}">${svg('-30 -10 96 78', C.laptop() + C.head(k, { state: 'typing', blink: blinkAt(t, 3800, 700) }) + C.typingPaws(c, lift), 'Corgi mengetik')}</span>`;
+    }
+    return tile(state.coat, f(t));
+  }, true), l, d)).join('')}</div>`;
+
+  // ---------- 4. moments ----------
+  // Notice view: a 40 px badge (robot square) beside a title and a line.
+  function noticeNotch(t) {
+    const k = state.coat, surf = surfOf(k), P = K.notchPath(12, 288, 52);
+    const p = (t % 2600) / 2600;
+    const flap = p < 0.3 ? 26 * Math.abs(Math.sin(p / 0.3 * Math.PI * 3)) : 0;
+    const hop = p < 0.3 ? 0 : 0;
+    return svg('0 0 300 52', `<path d="${P}" fill="${surf}"/><g transform="translate(26 ${6 - hop}) scale(0.625)">${C.head(k, { state: 'happy', flap, tongue: true })}</g>` +
+      `<text x="76" y="24" font-family="DM Sans, Segoe UI, sans-serif" font-weight="700" font-size="14" fill="${K.CR}">Claude selesai</text>` +
+      `<text x="76" y="41" font-family="DM Sans, Segoe UI, sans-serif" font-size="12" fill="#B9AE9F">Sesi siap kamu cek</text>`, 'Notifikasi dengan corgi kibas telinga', 'wide');
+  }
+  function musicNotch(t) {
+    const k = state.coat, surf = surfOf(k), P = K.notchPath(12, 262, 34), b = beatOf(t);
+    let bars = '';
+    for (let i = 0; i < 5; i++) { const h = 4 + 10 * Math.abs(Math.sin(t / (170 + 37 * i) + i)); bars += `<rect x="${226 + i * 5}" y="${17 - h / 2}" width="3" height="${h}" rx="1.5" fill="${K.CR}"/>`; }
+    return svg('0 0 274 34', `<path d="${P}" fill="${surf}"/><g transform="translate(22 4) scale(0.40625)">${C.head(k, { state: 'music', bob: 1.6 * b, tilt: 5 * Math.sin(Math.PI * t / 1200), flap: 7 * b, noteDy: -2 * b })}</g>` +
+      `<text x="56" y="15" font-family="DM Sans, Segoe UI, sans-serif" font-weight="700" font-size="11" fill="${K.CR}">Judul lagu</text><text x="56" y="28" font-family="DM Sans, Segoe UI, sans-serif" font-size="10" fill="#B9AE9F">Nama penyanyi</text>` + bars, 'Corgi joget ikut musik', 'wide');
+  }
+  html += `<h2>Gerakan khusus corgi</h2>
+  <p class="muted">Falk punya lompat kecil, gurita punya pipi memerah. Corgi dapat <b>kibas telinga</b>: tiga kali kepak telinga waktu notifikasi gembira baru muncul, cuma selama gerakan itu (tanpa timer baru).</p>
+  <div class="grid2">
+    ${cell(`<div class="shelf">${view(noticeNotch, true)}</div>`, 'Kibas telinga', 'Notifikasi gembira: Claude selesai, Disalin, pomodoro selesai')}
+    ${cell(`<div class="shelf">${view(musicNotch, true)}</div>`, 'Joget ikut musik', 'Mengangguk ikut bass, telinga memantul, not melayang')}
+    ${cell(`<div class="shelf">${view(t => { const ph = Math.floor(t / 180) % 2; return idleNotch(state.coat, { state: 'typing', typing: true, paws: ph ? [1.6, 0] : [0, 1.6], blink: blinkAt(t, 3800) }); }, true)}</div>`, 'Mengetik saat kerja', 'Notch melebar 12 dip ke kiri untuk laptop')}
+    ${cell(`<div class="shelf">${view(t => idleNotch(state.coat, { state: 'happy', lift: 2 * (0.5 + 0.5 * Math.sin(t / 300)), tongue: true }), true)}</div>`, 'Kursor di atas notch', 'Senang, naik 2 dip')}
+  </div>`;
+
+  // ---------- 5. peek morph ----------
+  function peekMorph(t) {
+    const k = state.coat, c = coat(), surf = surfOf(k);
+    const T = t % 5200, p = T < 1400 ? 0 : T < 1720 ? seg(T, 1400, 1720) : T < 3800 ? 1 : T < 4120 ? 1 - seg(T, 3800, 4120) : 0;
+    const w = lerp(190, 34, p), h = lerp(34, 14, p), x = 107 - w / 2, r = lerp(16, 7, p);
+    const fill = mix(surf, c.head, p);
+    const lx = T > 1800 && T < 3700 ? 3 * Math.sin((T - 1800) / 520) : 0;
+    const shape = p < 0.02 ? `<path d="${NP}" fill="${surf}"/>` : `<rect x="${x}" y="0" width="${w}" height="${h}" rx="${r}" fill="${fill}"/><rect x="${x}" y="0" width="${w}" height="${Math.min(h, r)}" fill="${fill}"/>`;
+    const headA = clamp(1 - p * 2.5), faceA = clamp((p - 0.6) / 0.4);
+    return svg('0 0 214 34', shape +
+      `<g opacity="${headA}"><g transform="translate(68 4) scale(0.40625)">${C.head(k, {})}</g>${K.clockText(124, K.CR)}</g>` +
+      `<g opacity="${faceA}" transform="translate(90 0)">${peekPill(k, { look: [lx, 0], blink: blinkAt(T, 5200, 2300) })}</g>`, 'Notch mengecil jadi mata corgi', 'n15');
+  }
+  html += `<h2>Mengecil jadi mata</h2>
+  <p class="muted">Kursor mendekat ke notch di atas jendela lain: notch mengecil jadi pil 34 x 14 dengan wajah mini corgi. Garis putih di tengah dan hidungnya yang membedakan dari kucing. Telinga tidak muat, pil menempel di tepi layar.</p>
+  <div class="row">${cell(`<div class="shelf">${view(peekMorph, true)}</div>`, 'Gerakan 320 ms, bolak-balik')}</div>
+  <h3>Wajah mini tiap warna (diperbesar 3x)</h3>
+  <div class="row">${Object.entries(C.COATS).map(([k, c]) => cell(`<div class="shelf">${view(t => svg('-3 -3 40 20', peekPill(k, { blink: blinkAt(t, 4000, 600 * k.length) }), c.label + ' mengecil', 'peek3'), true)}</div>`, c.label)).join('')}</div>`;
+
+  // ---------- 6. Jadi muka ----------
+  function faceCycle(t) {
+    const T = t % 9000;
+    if (T < 3000) return { state: 'idle', look: [3.5 * Math.sin(T / 600), 0], blink: blinkAt(T, 3000) };
+    if (T < 4800) return { state: 'happy' };
+    if (T < 7400) return { state: 'sleep' };
+    return { state: 'idle', look: [look.x * 4, 0], blink: blinkAt(T, 1600, 300) };
+  }
+  html += `<h2>Jadi muka</h2>
+  <p class="muted">Warna notch "Jadi muka": notch-nya sendiri jadi wajah corgi, tanpa kepala dan telinga. Yang tersisa: warna bulu, garis putih ke moncong, hidung, mata.</p>
+  <div class="row">${cell(`<div class="shelf">${view(t => faceNotch(state.coat, faceCycle(t)), true)}</div>`, 'Bergerak: melirik, senang, tidur')}</div>
+  <div class="grid2" style="margin-top:12px">${Object.entries(C.COATS).map(([k, c]) => cell(`<div class="shelf">${view(() => faceNotch(k))}</div>`, c.label + ', Jadi muka')).join('')}</div>`;
+
+  // ---------- 7. accessories ----------
+  const ACC = [['bowtie', 'Dasi kupu-kupu'], ['headphone', 'Headphone'], ['sailor', 'Topi pelaut'], ['bandana', 'Bandana (baru)']];
+  html += `<h2>Aksesori</h2>
+  <p class="muted">Aksesori dipakai bersama semua maskot. Corgi pakai sepuluh yang sudah ada lewat titik tempelnya sendiri. Di sini empat contoh, plus ide baru Bandana (corgi dan bandana sudah jadi pasangan ikonik).</p>
+  <div class="row">${ACC.map(([a, l]) => cell(view(t => tile(state.coat, { acc: a, blink: blinkAt(t, 4200, 300 * a.length) }), true), l)).join('')}
+    ${cell(`<div class="shelf">${view(() => faceNotch(state.coat, { acc: 'headphone' }))}</div>`, 'Jadi muka + Headphone')}</div>`;
+
+  // ---------- 7b. body motion ----------
+  // One figure in grid units on a strip of island floor (feet on y 74), drawn like the story stage.
+  function figure(k, g, t) {
+    const fc = g.face != null ? g.face : 1, sg = fc < 0 ? -1 : 1, grow = g.grow != null ? g.grow : 1;
+    const pose = Object.assign({ t }, g.pose || {}), hf = C.headFollow(pose);
+    const o = Object.assign({}, g.o || {});
+    o.flap = (o.flap || 0) + hf.flap;
+    o.look = [2.5 * sg, 0];
+    const gs = grow >= 1 ? 1 : 0.35 + 0.65 * (1 + 2.2 * Math.pow(grow - 1, 3) + 1.2 * Math.pow(grow - 1, 2));
+    return `<g transform="translate(32 0) scale(${fc} 1) translate(-32 0)"><g opacity="${clamp(grow * 2)}" transform="translate(34 60) scale(${gs}) translate(-34 -60)">${C.body(k, pose)}</g></g>` +
+      `<g transform="translate(${4 * fc} ${hf.dy})">${C.head(k, o)}</g>`;
+  }
+  const floor = (k, inner, label) => svg('-58 -4 182 82', `<rect x="-58" y="-4" width="182" height="78" rx="6" fill="${surfOf(k)}"/><rect x="-58" y="73.5" width="182" height="4.5" fill="${mix(surfOf(k), '#FFFFFF', 0.08)}"/>${inner}`, label, 'gait');
+  const cycle = (t, len) => (t % len) / len;
+  const MOVES = [
+    ['Jalan', 'Langkah diagonal, kaki menekuk waktu maju, badan naik-turun pelan.', (k, t) => figure(k, { pose: { phase: t / 520 * 2 * Math.PI, speed: 0.2 }, o: {} }, t)],
+    ['Lari', 'Kaki pendek berputar cepat, pantat memantul, telinga ikut terayun, ekor kibas.', (k, t) => figure(k, { pose: { phase: t / 240 * 2 * Math.PI, speed: 1, wag: true }, o: { state: 'happy', tongue: true } }, t)],
+    ['Berbalik', 'Badan berputar di bawah kepala, kepala tetap menghadap kamu.', (k, t) => { const p = cycle(t, 2400); const f = p < 0.4 ? 1 : p < 0.5 ? Math.cos(Math.PI * (p - 0.4) / 0.1) : p < 0.9 ? -1 : -Math.cos(Math.PI * (p - 0.9) / 0.1); return figure(k, { face: f, pose: {}, o: { blink: blinkAt(t, 2400, 600) } }, t); }],
+    ['Duduk', 'Pantat turun, kaki belakang terlipat, ekor menyapu lantai.', (k, t) => { const p = cycle(t, 3200); const s = Math.min(seg(p, 0.05, 0.25), 1 - seg(p, 0.75, 0.95)); return figure(k, { pose: { sit: s, wag: s > 0.8 } , o: { state: s > 0.8 ? 'happy' : 'idle' } }, t); }],
+    ['Sploot', 'Dada turun dulu, lalu pantat menyusul dengan kaki belakang lurus ke belakang.', (k, t) => { const p = cycle(t, 3600); const s = Math.min(seg(p, 0.08, 0.38), 1 - seg(p, 0.78, 0.95)); return figure(k, { pose: { sploot: s }, o: { state: s > 0.9 ? 'happy' : 'idle', tongue: s > 0.9 && Math.floor(t / 150) % 2 === 0 } }, t); }],
+    ['Play bow', 'Depan merunduk, pantat naik dan bergoyang, siap main.', (k, t) => { const p = cycle(t, 2600); const b = Math.min(seg(p, 0.05, 0.2), 1 - seg(p, 0.8, 0.95)); return figure(k, { pose: { bow: b, wiggle: b > 0.6 ? Math.sin(t / 60) : 0, wag: b > 0.6 }, o: { state: b > 0.6 ? 'happy' : 'idle' } }, t); }],
+    ['Muncul dari wajah', 'Badan tumbuh dari bawah dagu dengan sedikit pantulan, lalu kembali jadi wajah.', (k, t) => { const p = cycle(t, 2800); const gr = Math.min(seg(p, 0.15, 0.32), 1 - seg(p, 0.75, 0.9)); return figure(k, { grow: gr, pose: {}, o: {} }, t); }],
+  ];
+  html += `<h2>Gerak badan</h2>
+  <p class="muted">Badan untuk cerita, dilihat sendiri-sendiri. Kakinya dua ruas dan menekuk waktu melangkah, langkahnya diagonal seperti anjing asli (kaki depan kiri bareng kaki belakang kanan), badan memantul dua kali tiap langkah, kepala dan telinga ikut terayun sedikit telat. Diperbesar sekitar 5x.</p>
+  <div class="row">${MOVES.map(([l, d, f]) => cell(`<div class="shelf">${view(t => floor(state.coat, f(state.coat, t), 'Corgi ' + l.toLowerCase()), true)}</div>`, l, d)).join('')}</div>`;
+
+  // ---------- 8. stories ----------
+  html += `<h2>Cerita di sekitar pulau</h2>
+  <p class="muted">Tiga cerita baru, seperti empat cerita kucing, tiga gurita dan tiga falk. Aturannya sama: pulau kasih ruang dulu (maskot ke kiri, jam ke kanan dalam 200 ms), bagian yang masuk ke pulau dipotong (bukan ditutup), lalu semua kumpul lagi di tengah. Dua cerita jalan juga dengan jam dimatikan. Panggung diperbesar 3x, latar abu-abu itu wallpaper.</p>
+  <div id="stories"></div>`;
+
+  // ---------- 9. decisions ----------
+  html += `<h2>Yang perlu kamu putuskan</h2>
+  <ul class="ask">
+    <li><b>Corgi sebagai pengganti husky, pomeranian dan shiba</b>, atau di samping salah satunya.</li>
+    <li><b>Warna bulu:</b> empat ini (Jeruk, Karamel, Merle biru, Krem), atau dikurangi.</li>
+    <li><b>Telinga bagian dalam</b> yang lebih terang: maskot lain tidak punya, tapi telinga besar adalah ciri corgi. Tetap atau dibuang.</li>
+    <li><b>Hidung kecil dan senyum "w":</b> maskot lain tidak punya mulut. Hidung tetap (dianjurkan); senyumnya dipakai atau tidak.</li>
+    <li><b>Semburat merah di pipi:</b> tetap atau dibuang.</li>
+    <li><b>Kibas telinga</b> sebagai gerakan khusus. (Bandana sudah kamu setujui: jadi aksesori baru untuk semua maskot.)</li>
+    <li><b>Tiga cerita:</b> Zoomies, Ambil angka, Pantat di lubang. Ambil semua, ganti, atau kurangi.</li>
+    <li><b>Landing page:</b> ikut masuk ke pemilih maskot di hero atau belum.</li>
+  </ul>`;
+
+  out.innerHTML = html;
+
+  // ---------- story stage ----------
+  // Stage in dip: 300 x 100, notch from 55 to 245, 34 tall.
+  const NL = 55, NR = 245, NH = 34, S = 26 / 64;
+  const CLOCK = ['1', '4', ':', '0', '1'], CLOCK_DX = [-16.1, -6.9, 0, 6.9, 16.1];
+  const HOME_HEAD = 111, HOME_CLOCK = 167, ROOM_HEAD = 65, ROOM_CLOCK = 213;
+
+  // f(t) gives: room (0..1), headX, head opts, figure (null or {x, face, pose, opts, carry}), deform, digit fx, front (svg outside).
+  function stageSvg(story, t, k) {
+    const c = C.COATS[k], surf = K.SURF[c.surf];
+    const f = story.at(t, k);
+    const d = f.deform || {};
+    const room = f.room != null ? f.room : 1;
+    const clockX = lerp(HOME_CLOCK, ROOM_CLOCK, room);
+    const P = K.notchPath(NL, NR, NH, d.bump);
+    const id = K.nid('s');
+    const rigid = `rotate(${d.swing || 0} 150 0) translate(${d.shift || 0} 0)`;
+    let inside = '';
+    if (f.head) inside += `<g opacity="${f.head.a != null ? f.head.a : 1}" transform="translate(${f.head.x} ${4 + (f.head.dy || 0)}) scale(${S})">${C.head(k, f.head.o || {})}</g>`;
+    if (f.fig) {
+      // The body turns under the head (face runs -1..1 through 0); the head itself stays front-facing.
+      const g = f.fig, fc = g.face, sg = fc < 0 ? -1 : 1, grow = g.grow != null ? g.grow : 1;
+      const pose = Object.assign({ t }, g.pose || {}), hf = C.headFollow(pose);
+      const hx = 32 + ((g.hx || 0) + 0) * fc - 32, hy = (g.hy || 0) + hf.dy;
+      const o = Object.assign({}, g.o || {});
+      o.flap = (o.flap || 0) + hf.flap;
+      if (o.look) o.look = [Math.abs(o.look[0]) * sg, o.look[1]];
+      // The body grows out from under the chin when the figure appears (ease-out with a little overshoot).
+      const gs = grow >= 1 ? 1 : 0.35 + 0.65 * (1 + 2.2 * Math.pow(grow - 1, 3) + 1.2 * Math.pow(grow - 1, 2));
+      const bodySvg = `<g transform="translate(32 0) scale(${fc} 1) translate(-32 0)"><g opacity="${clamp(grow * 2)}" transform="translate(34 60) scale(${gs}) translate(-34 -60)">${C.body(k, pose)}</g></g>`;
+      // A carried digit sits in the mouth, lying sideways, with a dark edge so it shows on the white chest.
+      const carry = g.carry ? `<text x="0" y="0" text-anchor="middle" font-family="DM Sans, Segoe UI, sans-serif" font-weight="600" font-size="30" fill="${K.CR}" stroke="${K.INK}" stroke-width="3" paint-order="stroke" transform="translate(${32 + 4 * fc + hx} ${54 + hy}) rotate(90)">${g.carry}</text>` : '';
+      inside += `<g opacity="${g.a != null ? g.a : 1}" transform="translate(${g.x} ${4 + (g.dy || 0)}) scale(${S})">${bodySvg}<g transform="translate(${hx} ${hy})">${C.head(k, o)}</g>${carry}</g>`;
+    }
+    let clock = '';
+    if (story.clock !== false) {
+      CLOCK.forEach((ch, i) => {
+        const fx = (f.digit && f.digit.i === i) ? f.digit : null;
+        if (fx && fx.hide) return;
+        const x = clockX + CLOCK_DX[i] + (fx ? fx.dx : 0), y = 22.5 + (fx ? fx.dy : 0);
+        clock += `<text x="${x}" y="${y}" text-anchor="middle" font-family="DM Sans, Segoe UI, sans-serif" font-weight="600" font-size="16" fill="${K.CR}" transform="rotate(${fx ? fx.rot : 0} ${x} ${y - 6})">${ch}</text>`;
+      });
+    }
+    const loose = f.loose || '';
+    const front = f.front ? `<defs><clipPath id="${id}o" clip-rule="evenodd"><path clip-rule="evenodd" d="M-20 -20H320V140H-20Z ${P}"/></clipPath></defs><g clip-path="url(#${id}o)">${f.front}</g>` : '';
+    return `<rect x="0" y="0" width="300" height="100" fill="${getComputedStyle(document.documentElement).getPropertyValue('--wall').trim() || '#4E5A66'}"/>` +
+      `<rect x="0" y="0" width="300" height="1.5" fill="#0E0B0A"/>` +
+      `<g transform="${rigid}"><defs><clipPath id="${id}"><path d="${P}"/></clipPath></defs><path d="${P}" fill="${surf}"/>` +
+      `<g clip-path="url(#${id})">${inside}</g>${clock}${front}</g>${loose}`;
+  }
+
+  // Common beats.
+  const roomAt = (t, end) => Math.min(seg(t, 0, 200), 1 - seg(t, end - 200, end));
+  const idleHead = (t, end, x) => ({ x: x != null ? x : lerp(HOME_HEAD, ROOM_HEAD, roomAt(t, end)), o: { blink: blinkAt(t, 3000, 1000) } });
+
+  // Walk a figure along keyed stops: [time, x, facing]. Returns x, face (-1..1, turning smoothly
+  // over 240 ms where two stops at the same x change facing), moving, and a gait phase that only
+  // advances while moving (so the legs never snap).
+  function path(t, keys, stride) {
+    let x = keys[0][1], face = keys[0][2], moving = false, dist = 0;
+    for (let i = 0; i < keys.length - 1; i++) {
+      const [ta, xa, fa] = keys[i], [tb, xb, fb] = keys[i + 1];
+      if (t >= ta && t < tb) {
+        const p = (t - ta) / (tb - ta);
+        x = lerp(xa, xb, ease2(p)); moving = xa !== xb; dist += Math.abs(x - xa);
+        face = xa === xb && fa !== fb ? fa * Math.cos(Math.PI * clamp((t - ta) / Math.min(240, tb - ta))) : fa;
+        return { x, face, moving, phase: dist / stride * 2 * Math.PI };
+      }
+      if (t >= tb) { x = xb; face = fb; dist += Math.abs(xb - xa); }
+    }
+    return { x, face, moving, phase: dist / stride * 2 * Math.PI };
+  }
+  const HEAD_DX = 4 * S; // the figure's head sits 4 grid units right of its origin
+
+  const STORIES = [
+    {
+      id: 'zoomies', title: 'Zoomies', clock: true, dur: 9400,
+      blurb: 'Corgi tiba-tiba lari bolak-balik di dalam pulau dengan kaki pendeknya, makin lama makin cepat, tanpa pernah menabrak jam. Tiap belok, pulau ikut oleng sedikit. Habis itu dia rebahan tengkurap dengan kaki belakang lurus ke belakang (sploot), terengah, lalu jalan pulang dan jadi wajah lagi. Jalan juga tanpa jam.',
+      beats: [[0, 'Pulau kasih ruang: corgi ke kiri, jam ke kanan (200 ms)'], [0.5, 'Badan muncul, corgi berdiri menyamping di lantai pulau'], [1.0, 'Lari ke kanan, kaki pendek berputar cepat'], [2.0, 'Ngerem di depan jam dan berbalik, pulau oleng'], [2.3, 'Lari ke kiri'], [3.4, 'Lari lagi, lebih cepat'], [5.2, 'Rebahan sploot, pulau sedikit melendut'], [5.6, 'Terengah, lidah keluar-masuk, kedip'], [7.6, 'Bangun dan jalan pulang ke kiri'], [8.5, 'Badan hilang, wajah lagi'], [9.2, 'Corgi dan jam kumpul di tengah (200 ms)']],
+      at(t) {
+        const end = this.dur, room = roomAt(t, end), RX = 82;
+        const headOnly = { x: lerp(HOME_HEAD, RX + HEAD_DX, room), o: { blink: blinkAt(t, 3000, 1000) } };
+        if (t < 500 || t > 8800) return { room, head: headOnly };
+        const { x, face, moving, phase } = path(t, [[500, RX, 1], [1000, RX, 1], [2000, 146, 1], [2300, 146, -1], [3200, 88, -1], [3400, 88, 1], [4200, 146, 1], [4400, 146, -1], [5100, 112, -1], [7600, 112, -1], [8400, RX, -1]], 7);
+        const a = Math.min(seg(t, 500, 800), 1 - seg(t, 8450, 8750));
+        const sp = Math.min(seg(t, 5100, 5500), 1 - seg(t, 7200, 7500));
+        const speed = t < 2000 ? 1 : t < 3200 ? 1.2 : 1.5;
+        const pant = t > 5600 && t < 7300 && Math.floor(t / 140) % 2 === 0;
+        const turn = (t0, s) => t > t0 && t < t0 + 500 ? s * 1.8 * Math.sin((t - t0) / 500 * Math.PI) : 0;
+        const swing = turn(2000, 1) + turn(3200, -1) + turn(4200, 1.2);
+        const bump = sp > 0 ? [x + 14, 1.4 * sp] : null;
+        headOnly.a = 0;
+        return {
+          room, head: headOnly,
+          fig: { x, face, a: 1, grow: a, pose: { phase: moving ? phase : null, speed: t > 7600 ? 0.2 : Math.min(1, speed - 0.5), sploot: sp, wag: pant }, hx: 4, o: { state: moving || pant ? 'happy' : 'idle', tongue: pant || (moving && t < 7600), flap: moving && t < 7600 ? -6 : 0, blink: t > 6500 && t < 6650, look: [2.5, 0] } },
+          deform: { swing, bump },
+        };
+      },
+    },
+    {
+      id: 'ambil', title: 'Ambil angka', clock: true, dur: 10000,
+      blurb: 'Angka terakhir jam bergoyang lalu terlempar ke kiri seperti bola. Corgi kaget, membungkuk siap main (play bow) dengan pantat bergoyang, menerkam dan menggigit angkanya, lalu membawanya ke depan jam. Dia lempar balik ke tempatnya, angkanya mendarat miring. Corgi memiringkan kepala, menggonggong sekali, angkanya lurus sendiri. Goyang pantat senang. Cerita ini butuh jam.',
+      beats: [[0, 'Pulau kasih ruang (200 ms)'], [0.5, 'Angka terakhir bergoyang'], [0.9, 'Angka terlempar ke kiri dan memantul di lantai pulau'], [1.0, 'Corgi kaget, telinga naik, mata mengikuti angka'], [1.8, 'Badan muncul'], [2.2, 'Play bow: depan turun, pantat naik dan bergoyang'], [2.8, 'Menerkam, angka digigit'], [3.4, 'Membawa angka ke depan jam'], [4.8, 'Angka dilempar balik, mendarat miring'], [5.3, 'Kepala miring, mikir'], [5.9, 'Menggonggong sekali, angka lompat jadi lurus'], [6.3, 'Goyang pantat, telinga kibas'], [7.3, 'Jalan pulang ke kiri, jadi wajah lagi'], [9.8, 'Kumpul di tengah (200 ms)']],
+      at(t) {
+        const end = this.dur, room = roomAt(t, end), RX = 70;
+        const slot = 4, home = lerp(HOME_CLOCK, ROOM_CLOCK, room) + CLOCK_DX[slot];
+        const LAND = 124;
+        let digit = null, carry = null;
+        if (t > 500 && t < 900) digit = { i: slot, dx: 0, dy: 0, rot: 12 * Math.sin((t - 500) / 400 * Math.PI * 3) };
+        else if (t >= 900 && t < 3200) {
+          const p = clamp((t - 900) / 800);
+          let dy = lerp(0, 9, p) - 14 * Math.sin(Math.PI * p);
+          if (t > 1700) dy = 9 - 3 * Math.sin(Math.PI * clamp((t - 1700) / 400));
+          digit = { i: slot, dx: lerp(home, LAND, ease2(p)) - home, dy, rot: lerp(0, 90, clamp(p * 1.2)) };
+        } else if (t >= 3200 && t < 4800) { digit = { i: slot, hide: true }; carry = '1'; }
+        else if (t >= 4800 && t < 5300) {
+          const p = clamp((t - 4800) / 500), fx = 150 + 44 * S, fy = 4 + 60 * S;
+          digit = { i: slot, dx: lerp(fx, home, p) - home, dy: lerp(fy - 22.5, 0, p) - 10 * Math.sin(Math.PI * p), rot: lerp(90, 18, p) };
+        } else if (t >= 5300 && t < 6000) digit = { i: slot, dx: 0, dy: 0, rot: 18 };
+        else if (t >= 6000 && t < 6300) { const p = clamp((t - 6000) / 300); digit = { i: slot, dx: 0, dy: -4 * Math.sin(Math.PI * p), rot: lerp(18, 0, ease2(p)) }; }
+        const headOnly = { x: lerp(HOME_HEAD, RX + HEAD_DX, room), o: { blink: blinkAt(t, 3000, 800) } };
+        if (t > 1000 && t < 2100) {
+          const dx = digit && !digit.hide ? clamp((home + (digit.dx || 0) - 90) / 30, -1, 1) * 4 : 4;
+          headOnly.o = { state: 'alert', look: [dx, 1] };
+        }
+        if (t < 1800 || t > 9100) return { room, digit, head: headOnly };
+        const { x, face, moving, phase } = path(t, [[1800, RX, 1], [2800, RX, 1], [3200, 96, 1], [3400, 96, 1], [4800, 150, 1], [7200, 150, 1], [7500, 150, -1], [8700, RX, -1]], 9);
+        const a = Math.min(seg(t, 1800, 2100), 1 - seg(t, 8750, 9050));
+        const bow = Math.min(seg(t, 2200, 2400), 1 - seg(t, 2700, 2850));
+        const wig = (t > 2300 && t < 2800) || (t > 6300 && t < 7300) ? Math.sin(t / 55) : 0;
+        const hop = t > 2800 && t < 3200 ? -6 * Math.sin((t - 2800) / 400 * Math.PI) : 0;
+        const flap = t > 6300 && t < 6900 ? 22 * Math.abs(Math.sin((t - 6300) / 600 * Math.PI * 3)) : 0;
+        let mood = 'idle';
+        if (bow > 0.3 || (t > 6300 && t < 7300)) mood = 'happy';
+        if (t > 5300 && t < 5900) mood = 'think';
+        if (t > 5900 && t < 6300) mood = 'alert';
+        headOnly.a = 0;
+        return {
+          room, digit, head: headOnly,
+          fig: { x, face, a: 1, grow: a, dy: hop, carry, pose: { phase: moving ? phase : null, speed: 0.4, bow, wiggle: wig, wag: wig !== 0 }, hx: 4, o: { state: mood, tongue: carry ? false : undefined, flap, tilt: t > 5300 && t < 5900 ? 9 : undefined, look: [2.5, 0], blink: t > 4300 && t < 4450 } },
+        };
+      },
+    },
+    {
+      id: 'lubang', title: 'Pantat di lubang', clock: false, dur: 7600,
+      blurb: 'Corgi menyelam ke lantai pulau seperti masuk lubang. Yang tersisa di bawah pulau cuma pantat bulatnya, ekor pendek dan dua kaki belakang yang mengayuh. Pantatnya bergoyang, bibir pulau ikut melendut. Pop, dia lolos balik ke dalam dan nongol lagi dengan lidah keluar. Jalan juga tanpa jam.',
+      beats: [[0, 'Pulau kasih ruang (200 ms)'], [0.5, 'Kepala turun menembus lantai pulau'], [1.2, 'Pantat dan kaki belakang muncul di bawah bibir pulau'], [1.8, 'Pantat bergoyang, kaki mengayuh, pulau melendut'], [4.5, 'Satu tendangan, bibir pulau tertarik ke bawah'], [5.0, 'Pop: pantat tertarik masuk'], [5.6, 'Kepala nongol lagi dari bawah, senang, telinga kibas'], [7.2, 'Kumpul di tengah (200 ms)']],
+      at(t, k) {
+        const end = this.dur, room = roomAt(t, end), hx = lerp(HOME_HEAD, ROOM_HEAD + 22, room);
+        const c = C.COATS[k];
+        const sink = Math.min(seg(t, 500, 1000), 1 - seg(t, 5600, 6200));
+        const flap = t > 6200 && t < 6800 ? 22 * Math.abs(Math.sin((t - 6200) / 600 * Math.PI * 3)) : 0;
+        const head = { x: hx, dy: 34 * sink, o: { state: t > 5600 && t < 6900 ? 'happy' : (t > 300 && t < 1000 ? 'alert' : 'idle'), tongue: t > 5600 && t < 6900, flap, blink: blinkAt(t, 3000, 600) } };
+        const out = Math.min(seg(t, 1200, 1550), 1 - seg(t, 5000, 5200));
+        let front = '', bump = null;
+        if (out > 0) {
+          const ax = hx + 13, wig = t > 1800 && t < 4500 ? Math.sin(t / 110) : 0;
+          const kick = t > 4500 && t < 5000 ? Math.sin((t - 4500) / 500 * Math.PI) : 0;
+          bump = [ax, 2.2 * kick + 0.9 * out * Math.abs(wig)];
+          const s = S * 1.5, oy = NH - 3 - 44 * s * (1 - out);
+          const leg = (x, a, col) => `<g transform="rotate(${a} ${x} 22)"><rect x="${x - 4}" y="20" width="8" height="${20 + 5 * kick}" rx="4" fill="${col}"/><rect x="${x - 4}" y="${33 + 5 * kick}" width="8" height="7" rx="3.5" fill="${c.white}"/></g>`;
+          const legCol = c.tan || c.head;
+          front = `<g transform="translate(${ax} ${oy}) scale(${s}) rotate(${wig * 8} 0 0)">` +
+            leg(-17, 14 + 20 * Math.sin(t / 90), legCol) + leg(17, -14 + 20 * Math.sin(t / 90 + Math.PI), legCol) +
+            `<rect x="-15" y="-4" width="30" height="20" rx="6" fill="${c.head}"/>` +
+            `<circle cx="-10" cy="20" r="13.5" fill="${c.head}"/><circle cx="10" cy="20" r="13.5" fill="${c.head}"/>` +
+            (c.cap ? `<rect x="-15" y="-4" width="30" height="8" fill="${c.cap}"/>` : '') +
+            (c.patch ? `<ellipse cx="9" cy="16" rx="7" ry="5" fill="${c.patch}"/><ellipse cx="-8" cy="5" rx="4" ry="3" fill="${c.patch}"/>` : '') +
+            `<ellipse cx="-9" cy="27" rx="8" ry="6.5" fill="${c.white}"/><ellipse cx="9" cy="27" rx="8" ry="6.5" fill="${c.white}"/>` +
+            `<ellipse cx="0" cy="${33.5 + 1.5 * Math.abs(wig)}" rx="4.6" ry="3.8" fill="${c.head}" transform="rotate(${wig * 30} 0 30)"/></g>`;
+        }
+        return { room, head, front, deform: { bump } };
+      },
+    },
+  ];
+  function ease2(p) { return p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; }
+
+  const storiesEl = document.getElementById('stories');
+  const players = [];
+  STORIES.forEach(s => {
+    const sid = 'st-' + s.id;
+    storiesEl.insertAdjacentHTML('beforeend', `<section class="story card" aria-labelledby="${sid}-h">
+      <div><h3 id="${sid}-h" style="margin-top:0">${s.title}${s.clock === false ? ' <span class="muted" style="font-weight:400">(jalan juga tanpa jam)</span>' : ''}</h3><p>${s.blurb}</p></div>
+      <div class="stage"><svg id="${sid}-svg" viewBox="30 0 240 78" role="img" aria-label="Animasi cerita ${s.title}"></svg></div>
+      <div class="ctl">
+        <button type="button" id="${sid}-play" aria-pressed="false">Jeda</button>
+        <button type="button" id="${sid}-restart">Ulang dari awal</button>
+        <div class="seg" role="group" aria-label="Kecepatan"><button type="button" data-speed="1" aria-pressed="true">Normal</button><button type="button" data-speed="0.35" aria-pressed="false">Lambat</button></div>
+        <label for="${sid}-time" class="muted">Waktu</label><input type="range" id="${sid}-time" min="0" max="${s.dur}" step="10" value="0"><output id="${sid}-out" for="${sid}-time">0,0 s</output>
+      </div>
+      <ol class="beats" id="${sid}-beats">${s.beats.map(([b, txt]) => `<li data-t="${b * 1000}"><b>${b.toFixed(1).replace('.', ',')}</b><span>${txt}</span></li>`).join('')}</ol>
+      <div><h3>Storyboard</h3><div class="board" id="${sid}-board"></div></div>
+    </section>`);
+    const p = { s, sid, t: 0, playing: !reduce, speed: 1, hold: 0 };
+    const playBtn = document.getElementById(sid + '-play');
+    const setPlay = v => { p.playing = v; playBtn.textContent = v ? 'Jeda' : 'Putar'; playBtn.setAttribute('aria-pressed', !v); };
+    setPlay(p.playing);
+    playBtn.addEventListener('click', () => setPlay(!p.playing));
+    document.getElementById(sid + '-restart').addEventListener('click', () => { p.t = 0; p.hold = 0; setPlay(true); });
+    const sp = document.querySelector(`#${sid}-play`).parentElement.querySelector('.seg');
+    sp.addEventListener('click', e => { const b = e.target.closest('button[data-speed]'); if (!b) return; p.speed = +b.dataset.speed; sp.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+    const range = document.getElementById(sid + '-time');
+    range.addEventListener('input', () => { p.t = +range.value; setPlay(false); paintStory(p); });
+    players.push(p);
+  });
+
+  function paintStory(p) {
+    const s = p.s, sid = p.sid;
+    document.getElementById(sid + '-svg').innerHTML = stageSvg(s, p.t, state.coat);
+    const r = document.getElementById(sid + '-time'); if (document.activeElement !== r) r.value = Math.round(p.t);
+    document.getElementById(sid + '-out').textContent = (p.t / 1000).toFixed(1).replace('.', ',') + ' s';
+    let now = null; document.querySelectorAll(`#${sid}-beats li`).forEach(li => { if (+li.dataset.t <= p.t) now = li; li.classList.remove('now'); });
+    if (now) now.classList.add('now');
+  }
+  function paintBoards() {
+    players.forEach(p => {
+      document.getElementById(p.sid + '-board').innerHTML = p.s.beats.map(([b, txt]) => {
+        const tt = Math.min(b * 1000 + (b === 0 ? 120 : 250), p.s.dur - 1);
+        return `<figure><svg viewBox="40 0 220 70" role="img" aria-label="${txt}">${stageSvg(p.s, tt, state.coat)}</svg><figcaption>${b.toFixed(1).replace('.', ',')} s, ${txt}</figcaption></figure>`;
+      }).join('');
+    });
+  }
+
+  // ---------- loop ----------
+  function drawAll(force) {
+    const t = state.clock || 0;
+    look.x += (look.tx - look.x) * 0.18; look.y += (look.ty - look.y) * 0.18;
+    views.forEach(v => { if (force || v.live) { const el = document.getElementById(v.id); if (el) el.innerHTML = v.draw(t); } });
+    if (force) { paintBoards(); players.forEach(paintStory); }
+  }
+  state.clock = 0;
+  drawAll(true);
+  let last = performance.now(), acc = 0;
+  function frame(now) {
+    const dt = Math.min(now - last, 100); last = now; acc += dt;
+    if (acc >= 33) {
+      if (!state.paused) state.clock += acc;
+      drawAll(false);
+      players.forEach(p => {
+        if (p.playing && !state.paused) {
+          if (p.hold > 0) { p.hold -= acc; if (p.hold <= 0) p.t = 0; }
+          else { p.t += acc * p.speed; if (p.t >= p.s.dur) { p.t = p.s.dur; p.hold = 1200; } }
+        }
+        paintStory(p);
+      });
+      acc = 0;
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

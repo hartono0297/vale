@@ -4,7 +4,7 @@
 //! paints what these return; nothing here owns a timer or draws.
 
 use super::cat_style::CatLook;
-use super::mascot::{mix, octopus_rgb};
+use super::mascot::{corgi_ink, mix, octopus_rgb};
 use super::geometry::ShapeKind;
 use super::peek_face::peek_face;
 use crate::config::NotchStyle;
@@ -50,6 +50,7 @@ pub fn effective_style(style: NotchStyle, robot_on: bool) -> NotchStyle {
 }
 
 /// The coat's notch colour ("Warna dari"); the accent with the mascot off.
+/// The octopus and the corgi give their head colour.
 pub fn tint(look: CatLook, robot_on: bool, accent: u32) -> u32 {
     if !robot_on {
         return accent;
@@ -66,6 +67,7 @@ pub fn tint(look: CatLook, robot_on: bool, accent: u32) -> u32 {
             FalkColor::WhiteFace => 0x9A959C,
         },
         Mascot::Octopus => octopus_rgb(look.octopus),
+        Mascot::Corgi => corgi_ink(look.corgi).head,
     }
 }
 
@@ -186,7 +188,7 @@ pub fn needs_halo(head: u32, fill: u32, has_rim: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{Accent, Coat, OctopusColor, Surface, island};
+    use crate::theme::{Accent, Coat, CorgiColor, OctopusColor, Surface, island};
 
     fn looks() -> Vec<CatLook> {
         let mut v = Vec::new();
@@ -200,6 +202,7 @@ mod tests {
                     Coat::Cat(x) => l.color = x,
                     Coat::Falk(x) => l.falk = x,
                     Coat::Octopus(x) => l.octopus = x,
+                    Coat::Corgi(x) => l.corgi = x,
                 }
                 v.push(l);
             }
@@ -224,8 +227,8 @@ mod tests {
     }
 
     #[test]
-    fn there_are_eleven_coats_and_six_surfaces() {
-        assert_eq!(looks().len(), 11);
+    fn there_are_fifteen_coats_and_six_surfaces() {
+        assert_eq!(looks().len(), 15);
         assert_eq!(surfaces().len(), 6);
     }
 
@@ -253,6 +256,15 @@ mod tests {
             };
             assert_eq!(on(l), octopus_rgb(*o));
         }
+        for c in CorgiColor::ALL {
+            let l = CatLook { mascot: Mascot::Corgi, corgi: *c, ..CatLook::default() };
+            assert_eq!(on(l), crate::ui::mascot::corgi_ink(*c).head);
+        }
+        let corgi = |c| CatLook { mascot: Mascot::Corgi, corgi: c, ..CatLook::default() };
+        assert_eq!(on(corgi(CorgiColor::Jeruk)), 0xF5873A);
+        assert_eq!(on(corgi(CorgiColor::Karamel)), 0xDB9450);
+        assert_eq!(on(corgi(CorgiColor::Merle)), 0xA9B4C6);
+        assert_eq!(on(corgi(CorgiColor::Krem)), 0xEEC68C);
         for l in looks() {
             assert_eq!(tint(l, false, a), a);
         }

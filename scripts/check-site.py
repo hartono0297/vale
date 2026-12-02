@@ -29,11 +29,15 @@ site/*.html it checks:
     (sign and mascots alone carry .play-wide, so the six small cards fill rows
     of 1, 2 or 3 with no empty cell), and
     the Google Calendar and privacy sections each hold a <details>;
+  - the sprite in index.html has the three mood symbols of the cat, the cockatiel,
+    the octopus and the corgi, and every svg that draws the picked mascot (each
+    notch svg.nc and the typing card's three svgs) holds one <use class=u-*> per mascot;
+  - the mascots card holds one div.ms[data-m] per mascot (cat, falk, octo, corgi), in order;
   - the hero on index.html has div.picks.js-only with a Mascot group (Cat,
-    Cockatiel, Octopus) and a Notch colour group (Plain, Gradient, Face) of
+    Cockatiel, Octopus, Corgi) and a Notch colour group (Plain, Gradient, Face) of
     button.pick[aria-pressed], one pressed per group, ordered Mascot, Notch
-    colour, coat chips, h1#h-hero; svg#cat has the g.m-cat, g.m-falk and g.m-octo
-    bodies;
+    colour, coat chips, h1#h-hero; svg#cat has the g.m-cat, g.m-falk, g.m-octo
+    and g.m-corgi bodies;
   - no third-party resource is loaded (external http(s) links are listed, not
     fetched).
 It also checks that no text file under site/ contains an em dash (U+2014).
@@ -52,17 +56,19 @@ TEXT_SUFFIXES = {".html", ".css", ".js", ".md", ".svg", ".json", ".xml", ".webma
 EM_DASH = "—"
 DOCK_TABS = ["tab-" + n for n in ("calendar", "pomodoro", "record", "reminders", "notes", "music", "mixer", "clipboard",
                                   "notifications", "shelf", "system", "devices", "cli", "arrange", "shortcuts")]
-MASCOT_SYMBOLS = ["falk-idle", "falk-happy", "falk-sleep", "octo-idle", "octo-happy", "octo-sleep"]
-MASCOT_USES = ["u-cat", "u-falk", "u-octo"]
+MASCOT_SYMBOLS = ["falk-idle", "falk-happy", "falk-sleep", "octo-idle", "octo-happy", "octo-sleep",
+                  "corgi-idle", "corgi-happy", "corgi-sleep"]
+MASCOT_USES = ["u-cat", "u-falk", "u-octo", "u-corgi"]
+MASCOT_SLOTS = ["cat", "falk", "octo", "corgi"]  # the mascots card's div.ms[data-m], in order
 STORY_PAGES = [t[len("tab-"):] for t in DOCK_TABS]  # the story's data-page ids are the dock's page ids
 PLAY_CARDS = ["sign", "draw", "captions", "phone", "typing", "susun", "copy", "mascots"]
 PLAY_WIDE = ["sign", "mascots"]  # full-row cards; the rest must fill 1, 2 and 3 columns exactly
 # The hero picks: group aria-label -> (data attribute, [(value, visible text)]), in order.
 PICKS = {
-    "Mascot": ("data-mascot", [("cat", "Cat"), ("falk", "Cockatiel"), ("octo", "Octopus")]),
+    "Mascot": ("data-mascot", [("cat", "Cat"), ("falk", "Cockatiel"), ("octo", "Octopus"), ("corgi", "Corgi")]),
     "Notch colour": ("data-notch-style", [("plain", "Plain"), ("gradient", "Gradient"), ("face", "Face")]),
 }
-HERO_BODIES = ["m-cat", "m-falk", "m-octo"]
+HERO_BODIES = ["m-cat", "m-falk", "m-octo", "m-corgi"]
 problems = []
 externals = []
 
@@ -88,6 +94,8 @@ class Page(HTMLParser):
         self.story_pages = []  # data-page of every li inside ol.story-list, in order
         self.play_cards = []  # (data-card, is .play-wide) of every .play-card inside #playground, in order
         self.nc_uses = []  # (line, [class of every <use>]) of every svg.nc inside #notch
+        self.ms_slots = []  # data-m of every div.ms inside article[data-card=mascots], in order
+        self.u_sets = []  # (line, [u-* classes of the <use>s]) of every svg, whatever its class
         self.coat_labels = []  # aria-label of every div.coats
         self.details = []  # id of the nearest section around every <details> (None when there is none)
         self.pick_groups = []  # {label, line, picks (classes of the nearest div.picks or None), buttons}
@@ -122,6 +130,16 @@ class Page(HTMLParser):
         if tag == "use" and self.nc_uses and any(
                 t == "svg" and "nc" in (at.get("class") or "").split() for t, at, _ in self.stack):
             self.nc_uses[-1][1].append(" ".join(classes))
+        if tag == "div" and "ms" in classes and any(
+                t == "article" and at.get("data-card") == "mascots" for t, at, _ in self.stack):
+            self.ms_slots.append(a.get("data-m"))
+        if tag == "svg":
+            a["__uses"] = []
+            self.u_sets.append((line, a["__uses"]))
+        if tag == "use":
+            owner = next((at for t, at, _ in reversed(self.stack) if t == "svg"), None)
+            if owner is not None:
+                owner["__uses"].extend(c for c in classes if c.startswith("u-"))
         if tag == "div" and "coats" in classes:
             self.coat_labels.append(a.get("aria-label"))
             if self.coats_line is None:
@@ -475,8 +493,8 @@ def main():
             if section not in page.details:
                 problem("index.html", f"#{section} has no <details>")
 
-    # The mascot sprite: the cat, the cockatiel and the octopus, three moods each; every
-    # notch svg.nc holds one <use> per mascot; the coat group is named "Coat".
+    # The mascot sprite: the cat, the cockatiel, the octopus and the corgi, three moods each; every
+    # notch svg.nc and the typing card's svgs hold one <use> per mascot; the coat group is named "Coat".
     if "index.html" in pages:
         page = pages["index.html"]
         for sym in MASCOT_SYMBOLS:
@@ -487,6 +505,12 @@ def main():
         for line, uses in page.nc_uses:
             if uses != MASCOT_USES:
                 problem("index.html", f"line {line}: svg.nc has <use> classes {uses}, expected {MASCOT_USES}")
+        # every svg that draws the picked mascot (the notch and the typing card) holds one <use> per mascot
+        for line, uses in page.u_sets:
+            if uses and uses != MASCOT_USES:
+                problem("index.html", f"line {line}: svg has <use> classes {uses}, expected {MASCOT_USES}")
+        if page.ms_slots != MASCOT_SLOTS:
+            problem("index.html", f"the mascots card slots are {page.ms_slots}, expected {MASCOT_SLOTS} (div.ms[data-m], in order)")
         if page.coat_labels != ["Coat"]:
             problem("index.html", f"div.coats aria-labels are {page.coat_labels}, expected ['Coat']")
 
