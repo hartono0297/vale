@@ -20,26 +20,16 @@ pub const GLASS_BLUR_DEFAULT: u8 = 20;
 pub const DOWNSCALE: u32 = 4;
 pub const SATURATE: f32 = 1.5;
 pub const BRIGHTEN: f32 = 1.0;
-pub const SMALL_FLOOR: f32 = 0.25;
-pub const SMALL_CAP: f32 = 0.55;
-pub const SMALL_STEP: f32 = 0.05;
-pub const SMALL_TARGET: f32 = 4.8;
 
-/// The rim: a white line `RIM_W` dip wide inside the edge at this alpha
-/// (times the glass share). On a Notch it is clear down to `RIM_FROM` of
+/// The rim: a white line `RIM_W` dip wide inside the edge, at the polarity's
+/// alpha (times the glass share). On a Notch it is clear down to `RIM_FROM` of
 /// the height and full from `RIM_FULL`, so the island still hangs from the
 /// screen edge.
-pub const RIM_ALPHA: f32 = 0.7;
 pub const RIM_W: f32 = 1.0;
 pub const RIM_FROM: f32 = 0.18;
 pub const RIM_FULL: f32 = 0.45;
-/// The white sheen fading up from the bottom edge, at the rim's alpha.
+/// The white sheen fading up from the bottom edge, at the polarity's alpha.
 pub const SHEEN_H: f32 = 14.0;
-/// The faint fringes inside the left and right edges: their colour and
-/// alpha (times the glass share), fading out over `FRINGE_W` dip.
-pub const FRINGE_W: f32 = 3.0;
-pub const FRINGE_LEFT: (u32, f32) = (0xFF96BE, 0.55);
-pub const FRINGE_RIGHT: (u32, f32) = (0x6EC8FF, 0.6);
 
 /// The least tint, as a share, over a backdrop that already suits the ink:
 /// the glass never reads fully bare.
@@ -434,22 +424,6 @@ fn extreme_of<'a>(pixels: impl Iterator<Item = &'a [u8]>, max: bool) -> u32 {
     best.1
 }
 
-/// Tint alpha for small glass states: the slider, or more when the darkest
-/// backdrop pixel needs it for INK to reach `SMALL_TARGET`.
-pub fn small_tint(darkest: u32, glass_tint: u8) -> f32 {
-    let mut a = SMALL_FLOOR;
-    let adaptive = loop {
-        if contrast(INK, mix(darkest, CREAM, a)) >= SMALL_TARGET {
-            break a;
-        }
-        if a + SMALL_STEP > SMALL_CAP + 1e-4 {
-            break SMALL_CAP;
-        }
-        a += SMALL_STEP;
-    };
-    (glass_tint as f32 / 100.0).max(adaptive)
-}
-
 /// The panel palette for a small glass state over `behind` (the tinted
 /// backdrop): colours that fail against it fall back to `ink`, the
 /// polarity's own.
@@ -575,13 +549,6 @@ mod tests {
         let mut red = vec![40u8, 40, 200, 255];
         grade(&mut red, 2.0, 1.0);
         assert!(red[2] > 200 && red[0] < 40);
-    }
-    #[test] fn small_tint_follows_the_backdrop() {
-        assert!((small_tint(0x000000, 15) - 0.55).abs() < 1e-6, "black needs the cap");
-        assert!((small_tint(0xFFFFFF, 15) - 0.25).abs() < 1e-6, "white needs only the floor");
-        assert!((small_tint(0xFFFFFF, 60) - 0.60).abs() < 1e-6, "the slider wins when higher");
-        let a = small_tint(0x163848, 20);
-        assert!(contrast(INK, mix(0x163848, CREAM, a)) >= 4.8 || (a - 0.55).abs() < 1e-6);
     }
     #[test] fn backdrop_records_its_darkest_pixel() {
         let mut px = [200u8, 200, 200, 255].repeat(16 * 16);
