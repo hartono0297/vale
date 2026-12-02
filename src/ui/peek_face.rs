@@ -525,6 +525,27 @@ mod tests {
     }
 
     #[test]
+    fn the_corgi_face_notch_paints_blaze_nose_and_mouth() {
+        use crate::ui::robot::{Expr, Pose};
+        let face = |c| {
+            let look = CatLook { corgi: c, ..look(Mascot::Corgi) };
+            // Scale 1.25: one grid unit per px, the eyes' centre at (32, 40).
+            render(|painter, rt, brush| {
+                painter.paint_face(rt, brush, (32.0, 40.0), 1.25, Expr::Idle, &Pose::default(), look, 1.0).unwrap();
+            })
+        };
+        let img = face(CorgiColor::Jeruk);
+        assert_near(px(&img, 32, 20), 0xFFFAF3); // the blaze runs up to the top
+        assert_near(px(&img, 24, 40), EYES_DARK);
+        assert_near(px(&img, 32, 44), 0x33231C); // the nose
+        assert_near(px(&img, 18, 44), corgi_ink(CorgiColor::Jeruk).blush);
+        assert_near(px(&img, 35, 46), 0xFFFAF3); // the muzzle beside the mouth
+        assert!((px(&img, 32, 47) >> 16) < 0xC0, "the mouth's stem darkens the muzzle");
+        let merle = face(CorgiColor::Merle);
+        assert_near(px(&merle, 13, 33), 0x4A5168); // a patch, fixed to the face
+    }
+
+    #[test]
     fn the_coat_marks_paint_in_place() {
         let calico = CatLook { color: CatColor::Calico, ..look(Mascot::Cat) };
         let face = peek_face(calico, SURFACE);

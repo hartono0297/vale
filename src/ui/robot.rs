@@ -954,6 +954,9 @@ pub enum FaceBoxKind {
     Spot,
     /// A calico patch: a big circle the caller clips to the island's outline.
     Patch,
+    /// Slides with the look and runs off the outline, which clips it; never
+    /// clamped (the corgi's white).
+    Fur,
 }
 
 /// A box of the face as drawn, in dip.
@@ -968,8 +971,8 @@ pub struct FaceBox {
 
 /// The coat's marks on the face notch, in the eyes' grid: the calico's
 /// patches as on the head (big circles, top-left orange and bottom-right
-/// dark, larger than the notch, so clipped to it), the octopus's spots as
-/// on the shrunk pill.
+/// dark, larger than the notch, so clipped to it), the octopus's spots and
+/// Merle's patches as on the shrunk pill.
 pub fn face_coat(look: CatLook) -> Vec<(PeekMark, FaceBoxKind)> {
     use super::cat_style::{DARK_CIRCLE, ORANGE_CIRCLE, PATCH_DARK, PATCH_ORANGE};
     match look.mascot {
@@ -985,8 +988,26 @@ pub fn face_coat(look: CatLook) -> Vec<(PeekMark, FaceBoxKind)> {
             .into_iter()
             .map(|m| (m, FaceBoxKind::Spot))
             .collect(),
+        // Merle's dot at x -8 reaches past the face: clipped like a calico
+        // patch.
+        Mascot::Corgi => peek_face(look, 0)
+            .coat_marks
+            .into_iter()
+            .map(|m| (m, FaceBoxKind::Patch))
+            .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The marks Jadi muka slides with the look: the shrunk pill's
+/// (`peek_face(look, 0).face_marks`), plus the corgi's "w" mouth, which
+/// shows on the face notch only.
+pub fn face_notch_marks(look: CatLook) -> Vec<PeekMark> {
+    let mut v = peek_face(look, 0).face_marks;
+    if look.mascot == Mascot::Corgi {
+        v.push(PeekMark::CorgiMouth { rgb: crate::ui::mascot::corgi_ink(look.corgi).nose });
+    }
+    v
 }
 
 /// The face's look as a slide in dip: the eyes' own slide
@@ -1021,8 +1042,11 @@ pub fn face_boxes(
         let (x, y, k) = (m.at.0, m.at.1, m.k);
         push((x + k * l, y + k * t, x + k * r, y + k * b), slide, FaceBoxKind::Mark);
     }
-    for b in mark_boxes(&peek_face(look, 0).face_marks) {
+    for b in mark_boxes(&face_notch_marks(look)) {
         push(b, slide, FaceBoxKind::Mark);
+    }
+    for b in mark_boxes(&peek_face(look, 0).fur) {
+        push(b, slide, FaceBoxKind::Fur);
     }
     for (mark, kind) in face_coat(look) {
         for b in mark_boxes(&[mark]) {
@@ -1788,8 +1812,9 @@ impl RobotPainter {
     /// The face on the notch ("Jadi muka"): marks only, no head, ears, body,
     /// laptop or paws. Its eyes' centre (grid point (32, 40)) sits on
     /// `centre`, one grid unit `face_unit(scale)` dip. In order: the coat's
-    /// marks fixed to the face (calico patches, octopus spots), the cheeks
-    /// and beak, then `face_marks(expr, pose.blink)`: the eyes in the eye
+    /// marks fixed to the face (calico patches, octopus spots, Merle's
+    /// patches), the corgi's white, the cheeks, beak, blush, nose and mouth
+    /// (`face_notch_marks`), then `face_marks(expr, pose.blink)`: the eyes in the eye
     /// colour, the z's and thought dots in the face's ink (dark where it
     /// reads at 4.5:1, else cream), the heart in raspberry where that holds
     /// 3:1 on the face, else the ink. The look slides every mark but the
@@ -1844,7 +1869,8 @@ impl RobotPainter {
             self.fill_marks(rt, brush, alpha, &coat);
             let marks = grid(sx, sy) * previous;
             rt.SetTransform(&marks);
-            self.fill_marks(rt, brush, alpha, &face.face_marks);
+            self.fill_marks(rt, brush, alpha, &face.fur);
+            self.fill_marks(rt, brush, alpha, &face_notch_marks(look));
             for m in face_marks(expr, pose.blink) {
                 rt.SetTransform(
                     &(Matrix3x2::scale(m.k, m.k) * Matrix3x2::translation(m.at.0, m.at.1) * marks),

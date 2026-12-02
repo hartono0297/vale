@@ -2550,9 +2550,10 @@ mod tests {
     }
 
     /// One coat of each kind of face: plain, calico patches, cheeks and beak,
-    /// a beak alone, octopus spots, the Black cat's amber eyes.
+    /// a beak alone, octopus spots, the Black cat's amber eyes, Merle's
+    /// patches with the corgi's white and mouth.
     fn face_looks() -> Vec<crate::ui::cat_style::CatLook> {
-        use crate::theme::{CatColor, FalkColor};
+        use crate::theme::{CatColor, CorgiColor, FalkColor};
         use crate::ui::cat_style::CatLook;
         let cat = |color| CatLook { mascot: Mascot::Cat, color, ..CatLook::default() };
         let falk = |falk| CatLook { mascot: Mascot::Falk, falk, ..CatLook::default() };
@@ -2563,6 +2564,7 @@ mod tests {
             falk(FalkColor::Lutino),
             falk(FalkColor::WhiteFace),
             CatLook { mascot: Mascot::Octopus, ..CatLook::default() },
+            CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Merle, ..CatLook::default() },
         ]
     }
 
@@ -2621,8 +2623,9 @@ mod tests {
                                             if let Some(c) = clock {
                                                 assert!(b.r < c, "{what}: {b:?} reaches the clock at {c}");
                                             }
-                                            // Calico patches are clipped to the shape.
-                                            if b.kind == FaceBoxKind::Patch {
+                                            // Calico and Merle patches and the corgi's
+                                            // white are clipped to the shape.
+                                            if matches!(b.kind, FaceBoxKind::Patch | FaceBoxKind::Fur) {
                                                 continue;
                                             }
                                             for (x, y) in [(b.l, b.t), (b.r, b.t), (b.l, b.b), (b.r, b.b)] {
@@ -2919,11 +2922,11 @@ mod tests {
                                     }
                                     for blink in [false, true] {
                                         for b in face_boxes(look, expr, blink, centre, scale, slide, pose.nod_dip) {
-                                            if b.kind == FaceBoxKind::Patch {
-                                                continue;
-                                            }
                                             if let Some(c) = clock {
                                                 assert!(b.r < c, "{what} blink {blink}: {b:?} reaches the clock at {c}");
+                                            }
+                                            if matches!(b.kind, FaceBoxKind::Patch | FaceBoxKind::Fur) {
+                                                continue;
                                             }
                                             for (x, y) in [(b.l, b.t), (b.r, b.t), (b.l, b.b), (b.r, b.b)] {
                                                 assert!(

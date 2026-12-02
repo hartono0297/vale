@@ -1028,7 +1028,8 @@ impl FacePiece {
     }
 
     /// The face's fill and each calico patch that reaches the box
-    /// `(l, t, r, b)` (dip), on `look`'s face this piece is worn on.
+    /// `(l, t, r, b)` (dip), on `look`'s face this piece is worn on, and the
+    /// corgi's white where its box reaches.
     pub fn colours_under_box(&self, look: CatLook, (l, t, r, b): (f32, f32, f32, f32)) -> Vec<u32> {
         use super::peek_face::PeekMark;
         use super::robot::{FaceBoxKind, face_coat};
@@ -1041,6 +1042,15 @@ impl FacePiece {
                 if (nx - px).powi(2) + (ny - py).powi(2) < pr * pr {
                     under.push(rgb);
                 }
+            }
+        }
+        for m in super::peek_face::peek_face(look, 0).fur {
+            let PeekMark::CorgiFur { rgb } = m else { continue };
+            let (fl, ft, fr, fb) = super::peek_face::mark_boxes(&[m])[0];
+            let at = |x: f32, y: f32| (ex + (x - 32.0) * u, ey + (y - 40.0) * u);
+            let ((fl, ft), (fr, fb)) = (at(fl, ft), at(fr, fb));
+            if fl < r && l < fr && ft < b && t < fb {
+                under.push(rgb);
             }
         }
         under
@@ -2114,6 +2124,21 @@ mod tests {
         }
         // The calico's patches really lie under some of them.
         assert!(on_a_patch > 0);
+    }
+
+    #[test]
+    fn a_piece_on_the_corgis_white_is_edged_against_it() {
+        use crate::theme::CorgiColor;
+        let corgi = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Jeruk, ..CatLook::default() };
+        let white = crate::ui::mascot::corgi_ink(CorgiColor::Jeruk).white;
+        // The Sailor brim runs along the top edge over the blaze's strip.
+        let (shape, eyes, unit) = idle_face(crate::config::Style::Notch, crate::ui::geometry::NotchSize::DEFAULT, CatAccessory::Sailor);
+        let brim = face_pieces(CatAccessory::Sailor, ShapeKind::Idle, shape, eyes, unit);
+        assert!(brim.iter().filter(|p| !p.inner).any(|p| p.colours_under(corgi).contains(&white)));
+        // An earcup at the notch's end does not reach it.
+        let (shape, eyes, unit) = idle_face(crate::config::Style::Notch, crate::ui::geometry::NotchSize::DEFAULT, CatAccessory::Headphone);
+        let cups = face_pieces(CatAccessory::Headphone, ShapeKind::Idle, shape, eyes, unit);
+        assert!(cups.iter().filter(|p| !p.inner).all(|p| !p.colours_under(corgi).contains(&white)));
     }
 
     #[test]
