@@ -571,6 +571,10 @@ pub fn shot(story: Story, stage: &Stage) -> Shot {
         Story::Bungee => bungee::shot(stage),
         Story::Kelelawar => kelelawar::shot(stage),
         Story::TerbangKeliling => terbang_keliling::shot(stage),
+        // Placeholder: track D dispatches to the corgi stories' modules.
+        Story::Zoomies | Story::AmbilAngka | Story::PantatLubang => {
+            Shot::rest(stage.style, stage.shape)
+        }
     };
     debug_assert!(bare_heads_fit(story, &shot), "{story:?} draws a bare head");
     shot
@@ -1229,11 +1233,26 @@ mod tests {
         assert_eq!(kept(1.0, 0.2, 0.8), 1.0, "while it plays");
     }
 
+    /// Foundation placeholder: track D gives each its timeline and removes this.
+    #[test]
+    fn the_corgi_stories_rest_until_their_timelines_land() {
+        let look = CatLook { mascot: Mascot::Corgi, ..Default::default() };
+        for style in [Style::Pill, Style::Notch] {
+            let s = crate::ui::play::testing::shape(style, 190.0, 34.0);
+            for story in [Story::Zoomies, Story::AmbilAngka, Story::PantatLubang] {
+                assert!(!ready(story), "{story:?}");
+                let beat = Beat { spread: 1.0, alpha: 1.0, t: story.secs() / 2.0, cut_at: None };
+                assert_eq!(shot(story, &Stage::idle(style, s, beat, look, true)), Shot::rest(style, s));
+            }
+        }
+    }
+
     #[test]
     fn every_story_is_ready() {
-        // All ten have a timeline: each is in the pool and moves something
-        // halfway through, its own mascot with the clock on.
-        for story in crate::ui::play::trigger::ALL {
+        // All but the corgi's three have a timeline: each is in the pool and
+        // moves something halfway through, its own mascot with the clock on.
+        // Track D removes the filter.
+        for story in crate::ui::play::trigger::ALL.into_iter().filter(|s| s.mascot() != Mascot::Corgi) {
             assert!(ready(story), "{story:?}");
             let look = CatLook { mascot: story.mascot(), ..Default::default() };
             let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);

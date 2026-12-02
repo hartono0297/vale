@@ -663,7 +663,13 @@ pub struct Model {
 impl Model {
     /// The chosen mascot's own coat.
     pub fn coat(&self) -> Coat {
-        Coat::from_parts(self.mascot, self.cat_color, self.falk_color, self.octopus_color)
+        Coat::from_parts(
+            self.mascot,
+            self.cat_color,
+            self.falk_color,
+            self.octopus_color,
+            self.corgi_color,
+        )
     }
 
     /// A Maskot choice, as the owner saves it to the config: each action
@@ -5477,6 +5483,11 @@ mod tests {
         assert_eq!(m.coat(), Coat::Octopus(OctopusColor::Red));
         m.apply(Action::Mascot(Mascot::Falk));
         assert_eq!(m.coat(), Coat::Falk(FalkColor::Grey));
+        m.apply(Action::CorgiColor(CorgiColor::Merle));
+        m.apply(Action::Mascot(Mascot::Corgi));
+        assert_eq!(m.coat(), Coat::Corgi(CorgiColor::Merle));
+        m.apply(Action::Mascot(Mascot::Octopus));
+        assert_eq!(m.coat(), Coat::Octopus(OctopusColor::Red));
     }
 
     #[test]

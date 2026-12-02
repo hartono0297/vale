@@ -1538,6 +1538,9 @@ impl RobotPainter {
                 Mascot::Octopus => {
                     self.paint_octopus_body(rt, brush, look.octopus, expr, &pose, &world, alpha);
                 }
+                Mascot::Corgi => {
+                    self.paint_corgi_body(rt, brush, look.corgi, &world, alpha);
+                }
             }
             // 4. The face marks.
             // The dancing note's marks move on their own, in dip, and fade.

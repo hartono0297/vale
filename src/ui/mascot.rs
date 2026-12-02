@@ -393,7 +393,6 @@ pub fn corgi_ink(c: CorgiColor) -> CorgiInk {
 }
 
 /// The corgi's head: round, widest low.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const CORGI_HEAD: &[Seg] = &[
     Seg::Move(7.0, 44.0),
     Seg::Quad(7.0, 26.5, 32.0, 26.5),
@@ -404,6 +403,13 @@ pub const CORGI_HEAD: &[Seg] = &[
     Seg::Quad(7.0, 51.0, 7.0, 44.0),
     Seg::Close,
 ];
+
+/// Foundation placeholder: samples of the corgi's head. Track A adds the ears.
+pub fn corgi_outline(_expr: Expr, _pose: &Pose) -> Vec<(f32, f32)> {
+    let mut out = Vec::new();
+    sample(CORGI_HEAD, 16, &mut out);
+    out
+}
 
 /// Channel-wise blend of `a` toward `b` by `t` (0 is `a`, 1 is `b`).
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -468,6 +474,8 @@ pub fn mascot_box(m: Mascot, area: Rect, expr: Expr, pose: &Pose) -> (Rect, f32)
         // The mantle alone (a story draws the long arms): x 9..55, y 9..46.
         Mascot::Octopus if pose.bare_octopus => (9.0, 9.0, 55.0, 46.0),
         Mascot::Octopus => (-3.0, 9.0, 67.0, 61.0),
+        // Head only until track A adds the ears at their highest.
+        Mascot::Corgi => (7.0, 26.5, 57.0, 58.5),
     };
     (
         Rect {
@@ -495,6 +503,8 @@ pub(super) enum MascotShape {
     /// A typing feather tip at (0, 0); it is moved to each key.
     Tip,
     Mantle,
+    /// The corgi's head (`CORGI_HEAD`).
+    CorgiHead,
     /// Arm `i` of `expr` at rest (`arms(expr, &Pose::default())`).
     Arm(Expr, usize),
 }
@@ -510,6 +520,7 @@ impl MascotShape {
             MascotShape::Beak(open) => falk_beak(open).concat(),
             MascotShape::Tip => feather_tip(0.0, 0.0),
             MascotShape::Mantle => MANTLE.to_vec(),
+            MascotShape::CorgiHead => CORGI_HEAD.to_vec(),
             MascotShape::Arm(expr, i) => arm_segs(&arms(expr, &Pose::default())[i]),
         }
     }
@@ -681,6 +692,27 @@ impl RobotPainter {
                 for (cx, cy) in suckers(arm) {
                     rt.FillEllipse(&ellipse((cx, cy, SUCKER_R, SUCKER_R)), brush);
                 }
+            }
+        }
+    }
+}
+
+impl RobotPainter {
+    /// Foundation placeholder: the head in the coat. Track A paints the ears,
+    /// muzzle and marks.
+    pub(super) fn paint_corgi_body(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        coat: CorgiColor,
+        world: &Matrix3x2,
+        alpha: f32,
+    ) {
+        unsafe {
+            rt.SetTransform(world);
+            brush.SetColor(&solid(corgi_ink(coat).head, alpha));
+            if let Some(g) = self.mascot_path(MascotShape::CorgiHead) {
+                rt.FillGeometry(&g, brush, None);
             }
         }
     }
@@ -939,6 +971,10 @@ mod tests {
         assert!(off <= 6, "got #{got:06X}, want #{want:06X}");
     }
 
+    fn corgi(c: CorgiColor) -> CatLook {
+        CatLook { mascot: Mascot::Corgi, corgi: c, ..CatLook::default() }
+    }
+
     fn falk(c: FalkColor) -> CatLook {
         CatLook { mascot: Mascot::Falk, falk: c, ..CatLook::default() }
     }
@@ -1026,12 +1062,27 @@ mod tests {
     fn the_octopus_marks_are_espresso_and_nothing_wears_the_black_cats_rim() {
         use crate::theme::CatColor;
         for &color in CatColor::ALL {
-            for m in [Mascot::Falk, Mascot::Octopus] {
+            for m in Mascot::ALL.iter().copied().filter(|m| *m != Mascot::Cat) {
                 let look = CatLook { mascot: m, color, ..CatLook::default() };
                 assert_eq!(look.eye_rgb(), 0x17120F, "{m:?} {color:?}");
                 assert_eq!(look.rim(), None, "{m:?} {color:?}");
             }
         }
+    }
+
+    /// Foundation placeholder: the head in the coat and the shared eyes, the
+    /// halo box the head's. Track A replaces this test with the real painter's.
+    #[test]
+    fn the_corgi_placeholder_paints_its_head_in_the_coat() {
+        let img = render(corgi(CorgiColor::Jeruk), Expr::Idle, Pose::default());
+        assert_near(px(&img, 32, 52), 0xF5873A);
+        assert_near(px(&img, 12, 44), 0xF5873A);
+        assert_near(px(&img, 24, 40), 0x17120F); // an eye
+        let merle = render(corgi(CorgiColor::Merle), Expr::Idle, Pose::default());
+        assert_near(px(&merle, 32, 52), 0xA9B4C6);
+        let area = Rect { x: 0.0, y: 0.0, w: 64.0, h: 64.0 };
+        let (b, _) = mascot_box(Mascot::Corgi, area, Expr::Idle, &Pose::default());
+        assert_eq!((b.x, b.y, b.w, b.h), (7.0, 26.5, 50.0, 32.0));
     }
 
     #[test]

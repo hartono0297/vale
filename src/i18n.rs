@@ -1300,6 +1300,7 @@ keys! {
     MascotCat => "Kucing", "Cat";
     MascotFalk => "Falk", "Cockatiel";
     MascotOctopus => "Gurita", "Octopus";
+    MascotCorgi => "Corgi", "Corgi";
     FalkColorLutino => "Lutino", "Lutino";
     FalkColorGrey => "Kuning", "Yellow";
     FalkColorWhiteFace => "Muka putih", "White face";
@@ -1307,6 +1308,10 @@ keys! {
     OctopusColorRed => "Merah", "Red";
     OctopusColorPurple => "Ungu", "Purple";
     OctopusColorBlue => "Biru laut", "Sea blue";
+    CorgiColorJeruk => "Jeruk", "Orange";
+    CorgiColorKaramel => "Karamel", "Caramel";
+    CorgiColorMerle => "Merle biru", "Blue merle";
+    CorgiColorKrem => "Krem", "Cream";
     CatBackdrop => "Latar", "Backdrop";
     CatBackdropChange => "Ubah", "Change";
     CatAccessoryLabel => "Aksesori", "Accessory";
@@ -5412,6 +5417,7 @@ mod tests {
         assert_eq!(both(Key::MascotCat), ["Kucing", "Cat"]);
         assert_eq!(both(Key::MascotFalk), ["Falk", "Cockatiel"]);
         assert_eq!(both(Key::MascotOctopus), ["Gurita", "Octopus"]);
+        assert_eq!(both(Key::MascotCorgi), ["Corgi", "Corgi"]);
         assert_eq!(both(Key::FalkColorLutino), ["Lutino", "Lutino"]);
         assert_eq!(both(Key::FalkColorGrey), ["Kuning", "Yellow"]);
         assert_eq!(both(Key::FalkColorWhiteFace), ["Muka putih", "White face"]);
@@ -5419,6 +5425,10 @@ mod tests {
         assert_eq!(both(Key::OctopusColorRed), ["Merah", "Red"]);
         assert_eq!(both(Key::OctopusColorPurple), ["Ungu", "Purple"]);
         assert_eq!(both(Key::OctopusColorBlue), ["Biru laut", "Sea blue"]);
+        assert_eq!(both(Key::CorgiColorJeruk), ["Jeruk", "Orange"]);
+        assert_eq!(both(Key::CorgiColorKaramel), ["Karamel", "Caramel"]);
+        assert_eq!(both(Key::CorgiColorMerle), ["Merle biru", "Blue merle"]);
+        assert_eq!(both(Key::CorgiColorKrem), ["Krem", "Cream"]);
         assert_eq!(both(Key::AccSailor), ["Topi pelaut", "Sailor cap"]);
         assert_eq!(both(Key::AccBowtie), ["Dasi kupu-kupu", "Bow tie"]);
         assert_eq!(text(Lang::Id, Key::AccHeadphone), "Headphone");

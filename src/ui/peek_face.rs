@@ -4,7 +4,7 @@
 //! paints or owns a timer. The accessory never changes it.
 
 use super::cat_style::{CatLook, PATCH_DARK, PATCH_ORANGE};
-use super::mascot::{FALK_BEAK, falk_ink, octopus_rgb, shade};
+use super::mascot::{FALK_BEAK, corgi_ink, falk_ink, octopus_rgb, shade};
 use super::robot::Seg;
 use crate::theme::{CatColor, FalkColor, Mascot};
 
@@ -142,6 +142,9 @@ pub fn peek_face(look: CatLook, surface: u32) -> PeekFace {
                 ..plain(fill, look.eye_rgb(), None)
             }
         }
+        // Placeholder: track A adds the blaze, nose and blush marks, Merle's
+        // patches and the pale edge.
+        Mascot::Corgi => plain(corgi_ink(look.corgi).head, look.eye_rgb(), None),
     }
 }
 
@@ -181,7 +184,7 @@ pub fn mark_boxes(marks: &[PeekMark]) -> Vec<(f32, f32, f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{CatAccessory, OctopusColor};
+    use crate::theme::{CatAccessory, CorgiColor, OctopusColor};
     use crate::ui::cat_style::{AMBER, EYES_DARK, RIM, solid};
     use crate::ui::geometry::Rect;
     use crate::ui::robot::RobotPainter;
@@ -302,11 +305,18 @@ mod tests {
             );
             assert!(f.face_marks.is_empty());
         }
+
+        // Placeholder: track A replaces it with the corgi's marks.
+        for &corgi in CorgiColor::ALL {
+            let f = peek_face(CatLook { corgi, ..look(Mascot::Corgi) }, SURFACE);
+            eq(&f, corgi_ink(corgi).head, EYES_DARK, None);
+            assert!(f.face_marks.is_empty() && f.coat_marks.is_empty());
+        }
     }
 
     #[test]
     fn the_accessory_does_not_change_the_face() {
-        for mascot in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &mascot in Mascot::ALL {
             let base = peek_face(look(mascot), SURFACE);
             for &accessory in CatAccessory::ALL {
                 let l = CatLook { accessory, ..look(mascot) };

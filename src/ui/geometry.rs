@@ -1947,11 +1947,12 @@ mod tests {
         pose: &crate::ui::robot::Pose,
         grow: f32,
     ) -> Vec<(f32, f32)> {
-        use crate::ui::mascot::{falk_outline, octopus_outline};
+        use crate::ui::mascot::{corgi_outline, falk_outline, octopus_outline};
         use crate::ui::robot::{EAR_STROKE, HEAD, Side, ear_drawn};
         match m {
             Mascot::Falk => falk_outline(expr, pose),
             Mascot::Octopus => octopus_outline(expr, pose),
+            Mascot::Corgi => corgi_outline(expr, pose),
             Mascot::Cat => {
                 let (x, y, w, h, r) = HEAD;
                 let mut cat = Vec::new();
@@ -2373,7 +2374,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 2 * 15 * 9 * 5 * 2 * (16 + 12 + 1 + 1) * 3);
+        assert_eq!(checked, 2 * 15 * 9 * 5 * 2 * (16 + 12 + 1 + 1) * 4);
     }
 
     #[test]

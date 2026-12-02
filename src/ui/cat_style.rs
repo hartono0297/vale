@@ -90,11 +90,12 @@ impl CatLook {
         }
     }
 
-    /// Head and ears; the falk's egg, the octopus's coat.
+    /// Head and ears; the falk's egg, the octopus's and the corgi's coat.
     pub fn head_rgb(self) -> u32 {
         match self.mascot {
             Mascot::Falk => return mascot::falk_ink(self.falk).body,
             Mascot::Octopus => return mascot::octopus_rgb(self.octopus),
+            Mascot::Corgi => return mascot::corgi_ink(self.corgi).head,
             Mascot::Cat => {}
         }
         match self.color {
@@ -260,6 +261,18 @@ pub fn anchors(m: Mascot) -> Anchors {
             tie: (32.0, 45.5),
             hp: (11.0, 53.0, 33.0, 3.0),
             eye_lift: mascot::OCT_EYE_LIFT,
+        },
+        // `left` / `right` / `band` are the falk's until track A places them.
+        // `hp`'s band top is 16.4 (the cat's), not the spec's 14.5: at 14.5
+        // its box covers the Music note's dot at (55.4, 13).
+        Mascot::Corgi => Anchors {
+            top: (32.0, 26.5),
+            left: (20.0, 29.0),
+            right: (44.0, 29.0),
+            band: (48.5, 53.5),
+            tie: (32.0, 58.0),
+            hp: (7.0, 57.0, 42.0, 16.4),
+            eye_lift: 0.0,
         },
     }
 }
@@ -1867,6 +1880,24 @@ mod tests {
     use crate::ui::robot::{Expr, Part, face, mark_bounds};
 
     #[test]
+    fn the_corgi_wears_things_on_its_own_anchors() {
+        assert_eq!(
+            anchors(Mascot::Corgi),
+            Anchors {
+                top: (32.0, 26.5),
+                left: (20.0, 29.0),
+                right: (44.0, 29.0),
+                band: (48.5, 53.5),
+                tie: (32.0, 58.0),
+                hp: (7.0, 57.0, 42.0, 16.4),
+                eye_lift: 0.0,
+            }
+        );
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Krem, ..CatLook::default() };
+        assert_eq!((look.head_rgb(), look.eye_rgb(), look.rim()), (0xEEC68C, 0x17120F, None));
+    }
+
+    #[test]
     fn the_look_carries_the_corgi_coat() {
         let cfg = Config { corgi_color: CorgiColor::Merle, ..Config::default() };
         assert_eq!(CatLook::of(&cfg).corgi, CorgiColor::Merle);
@@ -1951,6 +1982,7 @@ mod tests {
                     crate::theme::Coat::Cat(x) => l.color = x,
                     crate::theme::Coat::Falk(x) => l.falk = x,
                     crate::theme::Coat::Octopus(x) => l.octopus = x,
+                    crate::theme::Coat::Corgi(x) => l.corgi = x,
                 }
                 v.push(l);
             }
@@ -1991,7 +2023,7 @@ mod tests {
                 let pieces = face_pieces(accessory, ShapeKind::Idle, shape, eyes, unit);
                 assert_eq!(pieces.is_empty(), accessory == CatAccessory::None, "{accessory:?}");
                 let coats = every_coat(accessory);
-                assert_eq!(coats.len(), 11);
+                assert_eq!(coats.len(), 15);
                 for look in coats {
                     let outline: Vec<&FacePiece> = pieces.iter().filter(|p| !p.inner).collect();
                     assert!(accessory == CatAccessory::None || !outline.is_empty());
@@ -2477,7 +2509,7 @@ mod tests {
                 assert!(Rc::ptr_eq(&built, &p.extras(m, a)), "{m:?} {a:?} is kept");
             }
         }
-        assert_eq!(p.extras.borrow().len(), 27);
+        assert_eq!(p.extras.borrow().len(), 36);
     }
 
     /// A literal copy of the cat's pieces before the mascots arrived.

@@ -1339,12 +1339,13 @@ impl Painter<'_> {
     }
 
     /// A coat dot of any mascot: the cat's as `cat_swatch`, the falk's as
-    /// `falk_dot`, the octopus's its coat.
+    /// `falk_dot`, the octopus's and the corgi's their coat.
     fn coat_swatch(&self, r: Rect, coat: Coat, selected: bool, hover: bool) {
         let dot = match coat {
             Coat::Cat(color) => return self.cat_swatch(r, color, selected, hover),
             Coat::Falk(c) => falk_dot(c),
             Coat::Octopus(c) => CoatDot { rgb: super::mascot::octopus_rgb(c), centre: None },
+            Coat::Corgi(c) => CoatDot { rgb: super::mascot::corgi_ink(c).head, centre: None },
         };
         let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         let ring = r.w / 2.0 + SWATCH_RING_GAP + SWATCH_RING_W / 2.0;
@@ -1368,7 +1369,7 @@ impl Painter<'_> {
     /// until one is picked) on the surface Auto gives that coat; the chosen
     /// one is outlined like an accessory tile.
     fn mascot_tile(&self, r: Rect, mascot: Mascot, selected: bool, hover: bool, s: &Scene) {
-        let coat = Coat::from_parts(mascot, s.cat.color, s.cat.falk, s.cat.octopus);
+        let coat = Coat::from_parts(mascot, s.cat.color, s.cat.falk, s.cat.octopus, s.cat.corgi);
         let fill = Surface::Auto.resolve(coat, true).rgb();
         self.fill_round(r, CONTROL_RADIUS, fill, 1.0);
         if selected {

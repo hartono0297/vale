@@ -5879,6 +5879,11 @@ fn coat_look(coat: crate::theme::Coat, base: CatLook) -> CatLook {
             octopus,
             ..base
         },
+        Coat::Corgi(corgi) => CatLook {
+            mascot: Mascot::Corgi,
+            corgi,
+            ..base
+        },
     }
 }
 
@@ -5890,6 +5895,7 @@ fn coat_name(coat: crate::theme::Coat) -> &'static str {
         Coat::Cat(c) => c.name(),
         Coat::Falk(f) => f.name(),
         Coat::Octopus(o) => o.name(),
+        Coat::Corgi(c) => c.name(),
     }
 }
 

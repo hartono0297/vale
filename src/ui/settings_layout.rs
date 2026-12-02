@@ -1508,7 +1508,13 @@ pub struct GoogleState {
 impl State<'_> {
     /// The chosen mascot's own coat.
     pub fn coat(&self) -> Coat {
-        Coat::from_parts(self.mascot, self.cat_color, self.falk_color, self.octopus_color)
+        Coat::from_parts(
+            self.mascot,
+            self.cat_color,
+            self.falk_color,
+            self.octopus_color,
+            self.corgi_color,
+        )
     }
 }
 
@@ -2808,10 +2814,11 @@ pub fn mascot_key(v: Mascot) -> Key {
         Mascot::Cat => Key::MascotCat,
         Mascot::Falk => Key::MascotFalk,
         Mascot::Octopus => Key::MascotOctopus,
+        Mascot::Corgi => Key::MascotCorgi,
     }
 }
 
-/// A coat's name: the cat's, the falk's or the octopus's.
+/// A coat's name: the cat's, the falk's, the octopus's or the corgi's.
 pub fn coat_key(v: Coat) -> Key {
     match v {
         Coat::Cat(c) => cat_color_key(c),
@@ -2822,6 +2829,10 @@ pub fn coat_key(v: Coat) -> Key {
         Coat::Octopus(OctopusColor::Red) => Key::OctopusColorRed,
         Coat::Octopus(OctopusColor::Purple) => Key::OctopusColorPurple,
         Coat::Octopus(OctopusColor::Blue) => Key::OctopusColorBlue,
+        Coat::Corgi(CorgiColor::Jeruk) => Key::CorgiColorJeruk,
+        Coat::Corgi(CorgiColor::Karamel) => Key::CorgiColorKaramel,
+        Coat::Corgi(CorgiColor::Merle) => Key::CorgiColorMerle,
+        Coat::Corgi(CorgiColor::Krem) => Key::CorgiColorKrem,
     }
 }
 
@@ -2831,6 +2842,7 @@ pub fn coat_hit(v: Coat) -> Hit {
         Coat::Cat(c) => Hit::CatColor(c),
         Coat::Falk(c) => Hit::FalkColor(c),
         Coat::Octopus(c) => Hit::OctopusColor(c),
+        Coat::Corgi(c) => Hit::CorgiColor(c),
     }
 }
 
@@ -12836,7 +12848,7 @@ mod tests {
     }
 
     #[test]
-    fn the_maskot_page_offers_three_mascots_and_their_coats() {
+    fn the_maskot_page_offers_every_mascot_and_its_coats() {
         for lang in [Lang::Id, Lang::En] {
             for m in Mascot::ALL {
                 for (w, h) in [(CLIENT_W, CLIENT_H), (1400.0, 900.0)] {
@@ -12846,17 +12858,19 @@ mod tests {
                         mascot: *m,
                         falk_color: FalkColor::Grey,
                         octopus_color: OctopusColor::Blue,
+                        corgi_color: CorgiColor::Merle,
                         ..states()[0].clone()
                     };
                     let l = layout_for(s.clone(), Section::Cat, w, h);
                     let tiles = mascot_tiles(&l);
-                    assert_eq!(tiles.len(), 3);
+                    assert_eq!(tiles.len(), Mascot::ALL.len());
                     let order: Vec<Mascot> = tiles.iter().map(|(v, _)| *v).collect();
                     assert_eq!(order, Mascot::ALL);
                     let want = match m {
                         Mascot::Cat => 4,
                         Mascot::Falk => 3,
                         Mascot::Octopus => 4,
+                        Mascot::Corgi => 4,
                     };
                     let coats = coat_swatches(&l);
                     assert_eq!(coats.len(), want, "{m:?}");
@@ -12915,7 +12929,13 @@ mod tests {
                     // Off: the tiles fade and take no clicks.
                     let off = layout_for(State { robot: false, ..s }, Section::Cat, w, h);
                     let picks = off.hits().into_iter().filter(|(h, _)| {
-                        matches!(h, Hit::Mascot(_) | Hit::FalkColor(_) | Hit::OctopusColor(_))
+                        matches!(
+                            h,
+                            Hit::Mascot(_)
+                                | Hit::FalkColor(_)
+                                | Hit::OctopusColor(_)
+                                | Hit::CorgiColor(_)
+                        )
                     });
                     assert_eq!(picks.count(), 0);
                 }

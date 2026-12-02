@@ -2991,7 +2991,7 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
     let palette = theme::island(
         Accent::from_name(&name("DI_ACCENT")).unwrap_or_default(),
         chosen_surface.resolve(
-            theme::Coat::from_parts(cat.mascot, cat.color, cat.falk, cat.octopus),
+            theme::Coat::from_parts(cat.mascot, cat.color, cat.falk, cat.octopus, cat.corgi),
             true,
         ),
     );

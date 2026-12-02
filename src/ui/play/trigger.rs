@@ -34,6 +34,9 @@ pub enum Story {
     Kelelawar,
     MalingAngka,
     TerbangKeliling,
+    Zoomies,
+    AmbilAngka,
+    PantatLubang,
 }
 
 impl Story {
@@ -42,6 +45,7 @@ impl Story {
             Self::PetakUmpet | Self::BantalAngka | Self::PianoEkor | Self::SyalEkor => Mascot::Cat,
             Self::PenasaranJam | Self::PelukPulau | Self::Bungee => Mascot::Octopus,
             Self::Kelelawar | Self::MalingAngka | Self::TerbangKeliling => Mascot::Falk,
+            Self::Zoomies | Self::AmbilAngka | Self::PantatLubang => Mascot::Corgi,
         }
     }
 
@@ -50,7 +54,11 @@ impl Story {
     pub fn needs_clock(self) -> bool {
         matches!(
             self,
-            Self::BantalAngka | Self::PianoEkor | Self::PenasaranJam | Self::MalingAngka
+            Self::BantalAngka
+                | Self::PianoEkor
+                | Self::PenasaranJam
+                | Self::MalingAngka
+                | Self::AmbilAngka
         )
     }
 
@@ -65,6 +73,8 @@ impl Story {
             Self::Kelelawar => 7.6,
             Self::MalingAngka => 7.8,
             Self::TerbangKeliling => 7.9,
+            Self::Zoomies | Self::AmbilAngka => 8.6,
+            Self::PantatLubang => 7.6,
         }
     }
 
@@ -74,11 +84,12 @@ impl Story {
             Mascot::Cat => Self::SyalEkor,
             Mascot::Octopus => Self::PelukPulau,
             Mascot::Falk => Self::TerbangKeliling,
+            Mascot::Corgi => Self::Zoomies,
         }
     }
 }
 
-pub(crate) const ALL: [Story; 10] = [
+pub(crate) const ALL: [Story; 13] = [
     Story::PetakUmpet,
     Story::BantalAngka,
     Story::PianoEkor,
@@ -89,6 +100,9 @@ pub(crate) const ALL: [Story; 10] = [
     Story::Kelelawar,
     Story::MalingAngka,
     Story::TerbangKeliling,
+    Story::Zoomies,
+    Story::AmbilAngka,
+    Story::PantatLubang,
 ];
 
 pub fn presence_ok(since_input: Duration) -> bool {
@@ -291,27 +305,16 @@ mod tests {
     }
 
     #[test]
-    fn the_clock_stories_are_exactly_the_four_with_digits() {
-        let all = [
-            Story::PetakUmpet,
-            Story::BantalAngka,
-            Story::PianoEkor,
-            Story::SyalEkor,
-            Story::PenasaranJam,
-            Story::PelukPulau,
-            Story::Bungee,
-            Story::Kelelawar,
-            Story::MalingAngka,
-            Story::TerbangKeliling,
-        ];
-        let clock: Vec<Story> = all.into_iter().filter(|s| s.needs_clock()).collect();
+    fn the_clock_stories_are_exactly_the_five_with_digits() {
+        let clock: Vec<Story> = ALL.into_iter().filter(|s| s.needs_clock()).collect();
         assert_eq!(
             clock,
             [
                 Story::BantalAngka,
                 Story::PianoEkor,
                 Story::PenasaranJam,
-                Story::MalingAngka
+                Story::MalingAngka,
+                Story::AmbilAngka
             ]
         );
     }
@@ -473,7 +476,7 @@ mod tests {
     #[test]
     fn each_story_lasts_as_long_as_the_mockup() {
         let secs: Vec<f32> = ALL.iter().map(|s| s.secs()).collect();
-        assert_eq!(secs, [7.8, 8.6, 8.4, 8.4, 7.6, 7.8, 7.4, 7.6, 7.8, 7.9]);
+        assert_eq!(secs, [7.8, 8.6, 8.4, 8.4, 7.6, 7.8, 7.4, 7.6, 7.8, 7.9, 8.6, 8.6, 7.6]);
     }
 
     #[test]
@@ -498,6 +501,21 @@ mod tests {
     }
 
     #[test]
+    fn the_corgi_owns_three_stories_that_wait_for_their_timelines() {
+        let corgi = [Story::Zoomies, Story::AmbilAngka, Story::PantatLubang];
+        assert!(corgi.iter().all(|s| s.mascot() == Mascot::Corgi));
+        assert_eq!(owned(Mascot::Corgi, true), corgi.to_vec());
+        assert_eq!(owned(Mascot::Corgi, false), vec![Story::Zoomies, Story::PantatLubang]);
+        assert_eq!(corgi.map(Story::secs), [8.6, 8.6, 7.6]);
+        assert_eq!(Story::warm(Mascot::Corgi), Story::Zoomies);
+        // Not ready until track D: no pool, so the corgi never plays yet.
+        for clock_on in [true, false] {
+            assert!(pool(Mascot::Corgi, clock_on).is_empty(), "clock_on={clock_on}");
+            assert!(!has_ready(Mascot::Corgi, clock_on), "clock_on={clock_on}");
+        }
+    }
+
+    #[test]
     fn all_holds_every_story_once() {
         // An exhaustive match with no wildcard: adding a variant to `Story`
         // stops this compiling until it is added here and to `ALL` too.
@@ -513,12 +531,15 @@ mod tests {
                 Story::Kelelawar => 7,
                 Story::MalingAngka => 8,
                 Story::TerbangKeliling => 9,
+                Story::Zoomies => 10,
+                Story::AmbilAngka => 11,
+                Story::PantatLubang => 12,
             }
         }
-        let mut count = [0; 10];
+        let mut count = [0; 13];
         for s in ALL {
             count[index(s)] += 1;
         }
-        assert_eq!(count, [1; 10], "each story must appear in ALL exactly once");
+        assert_eq!(count, [1; 13], "each story must appear in ALL exactly once");
     }
 }
