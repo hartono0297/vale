@@ -13587,6 +13587,14 @@ mod tests {
         assert_eq!(text(Lang::En, Key::GlassPart), "Glass on");
         assert_eq!(text(Lang::En, Key::GlassPartPanel), "Panel & notices");
         assert_eq!(text(Lang::Id, Key::GlassBlur), "Buram");
+        assert_eq!(
+            text(Lang::Id, Key::NotchFillGlassOff),
+            "Sementara solid: penghemat baterai, kontras tinggi, atau transparansi Windows mati"
+        );
+        assert_eq!(
+            text(Lang::En, Key::NotchFillGlassOff),
+            "Solid for now: battery saver, high contrast, or Windows transparency is off"
+        );
         for key in [
             Key::NotchFillGlass,
             Key::NotchFillGlassDesc,

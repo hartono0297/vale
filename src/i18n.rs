@@ -517,7 +517,7 @@ keys! {
     NotchOpacity => "Opasitas", "Opacity";
     NotchFillGlass => "Kaca", "Glass";
     NotchFillGlassDesc => "Panel dan notifikasi jadi kaca terang", "The panel and notices turn to light glass";
-    NotchFillGlassOff => "Jadi solid saat penghemat baterai atau transparansi Windows mati", "Turns solid while battery saver is on or Windows transparency is off";
+    NotchFillGlassOff => "Sementara solid: penghemat baterai, kontras tinggi, atau transparansi Windows mati", "Solid for now: battery saver, high contrast, or Windows transparency is off";
     GlassPart => "Bagian kaca", "Glass on";
     GlassPartAll => "Semua", "Everything";
     GlassPartPanel => "Panel & notifikasi", "Panel & notices";
