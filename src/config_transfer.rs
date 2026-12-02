@@ -107,6 +107,7 @@ pub const LEFT_OUT: &[&str] = &[
     "settings_window",
     "lyrics_card",
     "onboarding_done",
+    "glass_rev",
     "last_greeting",
     "update_offered",
     "whats_new_seen",

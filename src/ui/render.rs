@@ -8267,6 +8267,7 @@ mod tests {
             origin: (0, 0),
             step: 4.0,
             darkest: rgb,
+            lightest: rgb,
             generation,
         }
     }
@@ -8295,7 +8296,7 @@ mod tests {
 
     #[test]
     fn backdrop_brush_lines_up_with_the_screen() {
-        let b = Backdrop { w: 10, h: 10, bgra: vec![0; 400], origin: (1000, 0), step: 4.0, darkest: 0, generation: 1 };
+        let b = Backdrop { w: 10, h: 10, bgra: vec![0; 400], origin: (1000, 0), step: 4.0, darkest: 0, lightest: 0, generation: 1 };
         assert_eq!(backdrop_brush_transform(&b, (1000, 0), 1.0), (4.0, 0.0, 0.0));
         assert_eq!(backdrop_brush_transform(&b, (900, 0), 1.25), (3.2, 80.0, 0.0));
         let b2 = Backdrop { origin: (-1920, 10), ..b };

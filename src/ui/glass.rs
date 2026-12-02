@@ -10,16 +10,16 @@ use super::notch_colour::{contrast, CREAM, INK};
 /// A rect on the screen: (left, top, right, bottom), physical px.
 pub type ScreenRect = (i32, i32, i32, i32);
 
-pub const GLASS_TINT_MIN: u8 = 15;
+pub const GLASS_TINT_MIN: u8 = 0;
 pub const GLASS_TINT_MAX: u8 = 80;
-pub const GLASS_TINT_DEFAULT: u8 = 20;
+pub const GLASS_TINT_DEFAULT: u8 = 0;
 pub const GLASS_BLUR_MIN: u8 = 8;
 pub const GLASS_BLUR_MAX: u8 = 48;
-pub const GLASS_BLUR_DEFAULT: u8 = 36;
+pub const GLASS_BLUR_DEFAULT: u8 = 20;
 
 pub const DOWNSCALE: u32 = 4;
-pub const SATURATE: f32 = 2.0;
-pub const BRIGHTEN: f32 = 1.12;
+pub const SATURATE: f32 = 1.5;
+pub const BRIGHTEN: f32 = 1.0;
 pub const SMALL_FLOOR: f32 = 0.25;
 pub const SMALL_CAP: f32 = 0.55;
 pub const SMALL_STEP: f32 = 0.05;
@@ -42,6 +42,136 @@ pub const SHEEN_H: f32 = 14.0;
 pub const FRINGE_W: f32 = 3.0;
 pub const FRINGE_LEFT: (u32, f32) = (0xFF96BE, 0.55);
 pub const FRINGE_RIGHT: (u32, f32) = (0x6EC8FF, 0.6);
+
+/// The least tint, as a share, over a backdrop that already suits the ink:
+/// the glass never reads fully bare.
+pub const SMOKE_FLOOR: f32 = 0.12;
+pub const FROST_FLOOR: f32 = 0.15;
+/// The most tint `need` asks for; past it the glass would stop being glass.
+pub const TINT_CAP: f32 = 0.75;
+/// The contrast the ink must reach on the worst backdrop pixel, and on a
+/// raised tile over it.
+pub const GLASS_TARGET: f32 = 4.8;
+pub const TILE_TARGET: f32 = 4.5;
+/// The frost tint's colour; smoke uses the colour the caller passes.
+pub const FROST_RGB: u32 = 0xFFFBF5;
+/// How much cheaper the other polarity must be before a held one flips, so
+/// the glass does not flicker between smoke and frost on a borderline backdrop.
+pub const FLIP_GAP: f32 = 0.10;
+/// The raised tile's fill over the tinted glass, as (colour, alpha).
+pub const RAISED_SMOKE: (u32, f32) = (0xFFFFFF, 0.08);
+pub const RAISED_HI_SMOKE: f32 = 0.12;
+pub const RAISED_FROST: (u32, f32) = (0xFFFBF5, 0.30);
+/// The rim and the sheen at the bottom edge, per polarity (alpha).
+pub const RIM_SMOKE: f32 = 0.28;
+pub const RIM_FROST: f32 = 0.6;
+pub const SHEEN_SMOKE: f32 = 0.06;
+pub const SHEEN_FROST: f32 = 0.12;
+
+/// Whether the glass turns smoke (dark, light ink) or frost (light, dark ink).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Polarity {
+    Smoke,
+    Frost,
+}
+
+/// The darkest and the lightest backdrop pixel (0xRRGGBB) under a shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extremes {
+    pub darkest: u32,
+    pub lightest: u32,
+}
+
+impl Polarity {
+    /// The ink drawn on this glass.
+    pub fn ink(self) -> u32 {
+        match self {
+            Polarity::Smoke => CREAM,
+            Polarity::Frost => INK,
+        }
+    }
+    /// The tint's colour: `smoke` for smoke, frost white for frost.
+    pub fn tint_rgb(self, smoke: u32) -> u32 {
+        match self {
+            Polarity::Smoke => smoke,
+            Polarity::Frost => FROST_RGB,
+        }
+    }
+    pub fn floor(self) -> f32 {
+        match self {
+            Polarity::Smoke => SMOKE_FLOOR,
+            Polarity::Frost => FROST_FLOOR,
+        }
+    }
+    pub fn rim(self) -> f32 {
+        match self {
+            Polarity::Smoke => RIM_SMOKE,
+            Polarity::Frost => RIM_FROST,
+        }
+    }
+    pub fn sheen(self) -> f32 {
+        match self {
+            Polarity::Smoke => SHEEN_SMOKE,
+            Polarity::Frost => SHEEN_FROST,
+        }
+    }
+    /// The raised tile's fill as (colour, alpha).
+    pub fn raised(self) -> (u32, f32) {
+        match self {
+            Polarity::Smoke => RAISED_SMOKE,
+            Polarity::Frost => RAISED_FROST,
+        }
+    }
+}
+
+/// The backdrop pixel that is hardest on this polarity's ink: the lightest
+/// under light ink, the darkest under dark ink.
+pub fn worst(p: Polarity, e: Extremes) -> u32 {
+    match p {
+        Polarity::Smoke => e.lightest,
+        Polarity::Frost => e.darkest,
+    }
+}
+
+/// The least tint (in 0.01 steps, up to `TINT_CAP`) that lets the ink reach
+/// `GLASS_TARGET` on the worst pixel and, for a tile, `TILE_TARGET` on the
+/// raised fill over it. `TINT_CAP` when nothing passes.
+pub fn need(p: Polarity, e: Extremes, smoke: u32, tile: bool) -> f32 {
+    let (w, rgb, ink) = (worst(p, e), p.tint_rgb(smoke), p.ink());
+    let (raised, raised_a) = p.raised();
+    let cap = (TINT_CAP * 100.0).round() as u32;
+    for i in 0..=cap {
+        let a = i as f32 / 100.0;
+        let glass = mix(w, rgb, a);
+        let ok = contrast(ink, glass) >= GLASS_TARGET
+            && (!tile || contrast(ink, mix(glass, raised, raised_a)) >= TILE_TARGET);
+        if ok {
+            return a;
+        }
+    }
+    TINT_CAP
+}
+
+/// A tint in whole hundredths, so needs compare without float noise.
+fn hundredths(a: f32) -> i32 {
+    (a * 100.0).round() as i32
+}
+
+/// The polarity with the lower raw need (a tie is frost). A held polarity
+/// stays unless the other is `FLIP_GAP` cheaper.
+pub fn decide(on: Extremes, smoke: u32, held: Option<Polarity>) -> Polarity {
+    let s = hundredths(need(Polarity::Smoke, on, smoke, false));
+    let f = hundredths(need(Polarity::Frost, on, smoke, false));
+    let best = if s < f { Polarity::Smoke } else { Polarity::Frost };
+    let Some(h) = held else { return best };
+    let (kept, other) = if h == Polarity::Smoke { (s, f) } else { (f, s) };
+    if kept - other >= hundredths(FLIP_GAP) { best } else { h }
+}
+
+/// The tint drawn: the need, never under the polarity's floor or the slider.
+pub fn tint(p: Polarity, e: Extremes, smoke: u32, tile: bool, slider: u8) -> f32 {
+    need(p, e, smoke, tile).max(p.floor()).max(f32::from(slider) / 100.0)
+}
 
 /// A Notch's rim from top to bottom as (position, alpha) stops at `rim`.
 pub fn rim_stops(rim: f32) -> [(f32, f32); 4] {
@@ -164,6 +294,30 @@ pub fn darkest_within(b: &Backdrop, rect: ScreenRect) -> u32 {
     }))
 }
 
+/// The darkest and lightest pixels of `b` inside `rect` (screen px), with the
+/// same span and fallback rules as `darkest_within`: the whole capture's
+/// extremes when `rect` misses the backdrop.
+pub fn extremes_within(b: &Backdrop, rect: ScreenRect) -> Extremes {
+    let step = if b.step > 0.0 { b.step } else { 1.0 };
+    let span = |lo: i32, hi: i32, origin: i32, n: u32| {
+        let a = (((lo - origin) as f32 / step).floor().max(0.0) as u32).min(n);
+        let z = (((hi - origin) as f32 / step).ceil().max(0.0) as u32).min(n);
+        (a, z)
+    };
+    let (x0, x1) = span(rect.0, rect.2, b.origin.0, b.w);
+    let (y0, y1) = span(rect.1, rect.3, b.origin.1, b.h);
+    if x0 >= x1 || y0 >= y1 || b.bgra.len() < (b.w * b.h * 4) as usize {
+        return Extremes { darkest: b.darkest, lightest: b.lightest };
+    }
+    let rows = || {
+        (y0..y1).flat_map(|y| {
+            let row = ((y * b.w + x0) * 4) as usize..((y * b.w + x1) * 4) as usize;
+            b.bgra[row].chunks_exact(4)
+        })
+    };
+    Extremes { darkest: darkest_of(rows()), lightest: lightest_of(rows()) }
+}
+
 /// Per-pass box radius in downscaled pixels for the blur slider.
 pub fn blur_radius(glass_blur: u8) -> u32 {
     ((glass_blur as f32 / 4.0).round() as u32).max(1)
@@ -244,15 +398,31 @@ pub fn darkest(bgra: &[u8]) -> u32 {
     darkest_of(bgra.chunks_exact(4))
 }
 
+/// 0xRRGGBB of the pixel with the highest relative luminance.
+pub fn lightest(bgra: &[u8]) -> u32 {
+    lightest_of(bgra.chunks_exact(4))
+}
+
+/// `lightest` over BGRA pixels.
+fn lightest_of<'a>(pixels: impl Iterator<Item = &'a [u8]>) -> u32 {
+    extreme_of(pixels, true)
+}
+
 /// `darkest` over BGRA pixels.
 fn darkest_of<'a>(pixels: impl Iterator<Item = &'a [u8]>) -> u32 {
+    extreme_of(pixels, false)
+}
+
+/// The pixel with the lowest luminance, or with `max` the highest.
+fn extreme_of<'a>(pixels: impl Iterator<Item = &'a [u8]>, max: bool) -> u32 {
     let lin = |c: u8| {
         let s = c as f32 / 255.0;
         if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
     };
+    let sign = if max { -1.0 } else { 1.0 };
     let mut best = (f32::MAX, 0u32);
     for p in pixels {
-        let l = 0.2126 * lin(p[2]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[0]);
+        let l = sign * (0.2126 * lin(p[2]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[0]));
         if l < best.0 {
             best = (l, (p[2] as u32) << 16 | (p[1] as u32) << 8 | p[0] as u32);
         }
@@ -277,9 +447,10 @@ pub fn small_tint(darkest: u32, glass_tint: u8) -> f32 {
 }
 
 /// The darkest plate the panel can sit on: black behind, the minimum tint,
-/// then the cream plate.
+/// then the cream plate. The old minimum tint (0.15) stays pinned here: the
+/// slider now reaches 0, but this plate belongs to the glass Task 3 replaces.
 pub fn worst_plate() -> u32 {
-    mix(mix(0x000000, CREAM, GLASS_TINT_MIN as f32 / 100.0), PLATE_RGB, PLATE_ALPHA)
+    mix(mix(0x000000, CREAM, 0.15), PLATE_RGB, PLATE_ALPHA)
 }
 
 /// The panel palette for a small glass state over `behind` (the tinted
@@ -314,6 +485,7 @@ pub struct Backdrop {
     /// Physical pixels per backdrop pixel.
     pub step: f32,
     pub darkest: u32,
+    pub lightest: u32,
     pub generation: u64,
 }
 
@@ -348,8 +520,8 @@ pub fn build_backdrop(shot: &[u8], w: u32, h: u32, origin: (i32, i32), glass_blu
     let (bw, bh, mut bgra) = downscale(shot, w, h, DOWNSCALE);
     box_blur3(&mut bgra, bw, bh, blur_radius(glass_blur));
     grade(&mut bgra, SATURATE, BRIGHTEN);
-    let darkest = darkest(&bgra);
-    Backdrop { w: bw, h: bh, bgra, origin, step: DOWNSCALE as f32, darkest, generation }
+    let (darkest, lightest) = (darkest(&bgra), lightest(&bgra));
+    Backdrop { w: bw, h: bh, bgra, origin, step: DOWNSCALE as f32, darkest, lightest, generation }
 }
 
 #[cfg(test)]
@@ -378,7 +550,7 @@ mod tests {
     }
 
     #[test] fn blur_radius_maps_the_slider() {
-        assert_eq!((blur_radius(8), blur_radius(36), blur_radius(48)), (2, 9, 12));
+        assert_eq!((blur_radius(8), blur_radius(20), blur_radius(48)), (2, 5, 12));
     }
     #[test] fn downscale_averages_blocks() {
         let mut px = vec![0u8; 8 * 4 * 4];
@@ -400,8 +572,8 @@ mod tests {
     }
     #[test] fn grade_saturates_and_brightens_but_keeps_grey_grey() {
         let mut grey = vec![100u8, 100, 100, 255];
-        grade(&mut grey, 2.0, 1.12);
-        assert_eq!(&grey[..3], &[112, 112, 112]);
+        grade(&mut grey, SATURATE, BRIGHTEN);
+        assert_eq!(&grey[..3], &[100, 100, 100]);
         let mut red = vec![40u8, 40, 200, 255];
         grade(&mut red, 2.0, 1.0);
         assert!(red[2] > 200 && red[0] < 40);
@@ -461,7 +633,7 @@ mod tests {
         let mut bgra = [200u8, 200, 200, 255].repeat(16 * 16);
         for y in 0..4 { for x in 0..4 { let o = (y * 16 + x) * 4; bgra[o..o + 3].copy_from_slice(&[0, 0, 0]); } }
         bgra[(10 * 16 + 10) * 4..][..3].copy_from_slice(&[90, 90, 90]);
-        let b = Backdrop { w: 16, h: 16, bgra, origin: (100, 0), step: 4.0, darkest: 0x123456, generation: 1 };
+        let b = Backdrop { w: 16, h: 16, bgra, origin: (100, 0), step: 4.0, darkest: 0x123456, lightest: 0xFEDCBA, generation: 1 };
         // The shape sits right of and below the black block, over the grey
         // pixel at backdrop (10, 10): the black in the blur's margin does not count.
         assert_eq!(darkest_within(&b, (100 + 32, 32, 100 + 60, 60)), 0x5A5A5A);
@@ -508,5 +680,124 @@ mod tests {
         let light = mix(0xFFFFFF, CREAM, 0.25);
         let p = small_palette(panel, light);
         assert_eq!((p.secondary, p.accent), (panel.secondary, panel.accent));
+    }
+
+    const GREYS: [u32; 6] = [0x000000, 0x2B2B2B, 0x756D58, 0xA9BC9F, 0xC6E4FF, 0xFFFFFF];
+    const BLACK: Extremes = Extremes { darkest: 0x000000, lightest: 0x000000 };
+    const WHITE: Extremes = Extremes { darkest: 0xFFFFFF, lightest: 0xFFFFFF };
+    const SMOKE_RGB: u32 = 0x17120F;
+
+    #[test]
+    fn need_reaches_the_target_on_both_polarities() {
+        let lum = |c: u32| contrast(c, 0x000000);
+        for &d in &GREYS {
+            for &l in &GREYS {
+                if lum(d) > lum(l) {
+                    continue;
+                }
+                let e = Extremes { darkest: d, lightest: l };
+                for p in [Polarity::Smoke, Polarity::Frost] {
+                    let a = need(p, e, SMOKE_RGB, false);
+                    if a >= TINT_CAP {
+                        continue;
+                    }
+                    let on = |a: f32| contrast(p.ink(), mix(worst(p, e), p.tint_rgb(SMOKE_RGB), a));
+                    assert!(on(a) >= GLASS_TARGET, "{p:?} {e:?} a={a}");
+                    if a > 0.0 {
+                        let less = ((a * 100.0).round() - 1.0) / 100.0;
+                        assert!(on(less) < GLASS_TARGET, "{p:?} {e:?} a-0.01={less}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn need_with_tile_holds_4_5_on_the_raised_fill() {
+        let e = Extremes { darkest: 0x52482A, lightest: 0xA3BF94 };
+        let p = Polarity::Smoke;
+        let (plain, tiled) = (need(p, e, SMOKE_RGB, false), need(p, e, SMOKE_RGB, true));
+        assert!(tiled >= plain);
+        let glass = mix(worst(p, e), p.tint_rgb(SMOKE_RGB), tiled);
+        let (rgb, a) = p.raised();
+        assert!(contrast(p.ink(), mix(glass, rgb, a)) >= TILE_TARGET);
+    }
+
+    #[test]
+    fn smoke_is_clear_on_black_and_frost_on_white() {
+        assert_eq!(need(Polarity::Smoke, BLACK, SMOKE_RGB, false), 0.0);
+        assert_eq!(need(Polarity::Frost, WHITE, SMOKE_RGB, false), 0.0);
+        assert_eq!(decide(BLACK, SMOKE_RGB, None), Polarity::Smoke);
+        assert_eq!(decide(WHITE, SMOKE_RGB, None), Polarity::Frost);
+        let olive = Extremes { darkest: 0x796D4D, lightest: 0x7F704F };
+        assert_eq!(decide(olive, SMOKE_RGB, None), Polarity::Smoke);
+    }
+
+    #[test]
+    fn decide_holds_until_the_other_is_a_tenth_cheaper() {
+        // Extremes (a grey pair, every 3rd level) whose raw needs differ by
+        // exactly `gap` hundredths; the costlier polarity is returned too.
+        let find = |gap: i32| {
+            let hundredths = |a: f32| (a * 100.0).round() as i32;
+            for d in (0..=255u32).step_by(3) {
+                for l in (d..=255u32).step_by(3) {
+                    let e = Extremes { darkest: d * 0x010101, lightest: l * 0x010101 };
+                    let s = hundredths(need(Polarity::Smoke, e, SMOKE_RGB, false));
+                    let f = hundredths(need(Polarity::Frost, e, SMOKE_RGB, false));
+                    if s - f == gap {
+                        return (e, Polarity::Smoke, Polarity::Frost);
+                    }
+                    if f - s == gap {
+                        return (e, Polarity::Frost, Polarity::Smoke);
+                    }
+                }
+            }
+            panic!("no extremes with a gap of {gap}")
+        };
+        let (nine, held9, other9) = find(9);
+        assert_eq!(decide(nine, SMOKE_RGB, Some(held9)), held9);
+        assert_eq!(decide(nine, SMOKE_RGB, None), other9);
+        let (ten, held10, other10) = find(10);
+        assert_eq!(decide(ten, SMOKE_RGB, Some(held10)), other10);
+        // Held on the cheaper one it never moves.
+        assert_eq!(decide(ten, SMOKE_RGB, Some(other10)), other10);
+    }
+
+    #[test]
+    fn tint_has_floors_and_the_slider_is_a_minimum() {
+        assert_eq!(tint(Polarity::Smoke, BLACK, SMOKE_RGB, false, 0), 0.12);
+        assert_eq!(tint(Polarity::Frost, WHITE, SMOKE_RGB, false, 0), 0.15);
+        assert_eq!(tint(Polarity::Frost, WHITE, SMOKE_RGB, false, 40), 0.40);
+    }
+
+    #[test]
+    fn extremes_within_reads_inside_the_rect_only() {
+        // 16 x 16 backdrop px from (100, 0), 4 physical px each: a black
+        // border margin round a grey middle.
+        let mut bgra = [0u8, 0, 0, 255].repeat(16 * 16);
+        for y in 4..12 { for x in 4..12 { let o = (y * 16 + x) * 4; bgra[o..o + 3].copy_from_slice(&[128, 128, 128]); } }
+        let b = Backdrop { w: 16, h: 16, bgra, origin: (100, 0), step: 4.0, darkest: 0x010203, lightest: 0xFEDCBA, generation: 1 };
+        let middle = (100 + 20, 20, 100 + 40, 40);
+        assert_eq!(extremes_within(&b, middle), Extremes { darkest: 0x808080, lightest: 0x808080 });
+        // Over the margin and the middle both show.
+        assert_eq!(extremes_within(&b, (100, 0, 100 + 64, 64)), Extremes { darkest: 0x000000, lightest: 0x808080 });
+        // Off the backdrop: the whole capture's extremes.
+        assert_eq!(extremes_within(&b, (0, 0, 50, 50)), Extremes { darkest: 0x010203, lightest: 0xFEDCBA });
+    }
+
+    #[test]
+    fn build_backdrop_records_the_lightest() {
+        let mut px = [60u8, 60, 60, 255].repeat(16 * 16);
+        for y in 0..8 { for x in 0..8 { let o = (y * 16 + x) * 4; px[o..o + 3].copy_from_slice(&[240, 240, 240]); } }
+        let b = build_backdrop(&px, 16, 16, (0, 0), 8, 1);
+        assert!(contrast(b.lightest, 0x000000) > contrast(b.darkest, 0x000000));
+        assert_eq!(b.lightest, lightest(&b.bgra));
+    }
+
+    #[test]
+    fn the_grade_keeps_colour_without_brightening() {
+        let mut grey = vec![128u8, 128, 128, 255];
+        grade(&mut grey, SATURATE, BRIGHTEN);
+        assert_eq!(&grey[..3], &[128, 128, 128]);
     }
 }
