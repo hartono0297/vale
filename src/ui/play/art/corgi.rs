@@ -347,6 +347,75 @@ pub fn figure_items(f: &Figure, ink: CorgiInk) -> (Draw, Draw) {
     (body, head)
 }
 
+/// The rump stuck in a hole (Pantat di lubang): `wig` (-1 to 1) wags the
+/// tail stub, `paddle` (radians) runs the hind legs in turns, `kick` (0 to
+/// 1) stretches them. The whole rump's turn (`8 wig` degrees) is the
+/// story's group.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct RumpPose {
+    pub wig: f32,
+    pub paddle: f32,
+    pub kick: f32,
+}
+
+/// A rectangle with corners rounded by `r`.
+fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<Seg> {
+    vec![
+        Seg::Move(x + r, y),
+        Seg::Line(x + w - r, y),
+        Seg::Quad(x + w, y, x + w, y + r),
+        Seg::Line(x + w, y + h - r),
+        Seg::Quad(x + w, y + h, x + w - r, y + h),
+        Seg::Line(x + r, y + h),
+        Seg::Quad(x, y + h, x, y + h - r),
+        Seg::Line(x, y + r),
+        Seg::Quad(x, y, x + r, y),
+        Seg::Close,
+    ]
+}
+
+/// The sheet's `lubang` `front`, before its `translate`, `scale` and
+/// `rotate`: on its own grid, the origin at the rump's top centre, the legs
+/// down. In order: the left and the right hind leg (each a `Group` turning
+/// about its hip (x, 22): the leg a round-capped stroke, its sock an
+/// ellipse), the back, the two haunches, the Merle patches (Merle only),
+/// the whites, the tail stub's `Group` last.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn rump(p: &RumpPose, ink: CorgiInk) -> Vec<Draw> {
+    let leg = |x: f32, angle: f32| Draw::Group {
+        at: (x, 22.0),
+        rot_deg: angle,
+        scale: (1.0, 1.0),
+        pivot: (x, 22.0),
+        items: vec![
+            Draw::Stroke { path: vec![Seg::Move(x, 24.0), Seg::Line(x, 36.0 + 5.0 * p.kick)], rgb: ink.head, width: 8.0 },
+            Draw::Ellipse { c: (x, 36.5 + 5.0 * p.kick), r: (4.0, 3.5), rgb: ink.white },
+        ],
+    };
+    let mut out = vec![
+        leg(-17.0, 14.0 + 20.0 * p.paddle.sin()),
+        leg(17.0, -14.0 + 20.0 * (p.paddle + PI).sin()),
+        Draw::Fill { path: round_rect(-15.0, -4.0, 30.0, 20.0, 6.0), rgb: ink.head },
+        Draw::Ellipse { c: (-10.0, 20.0), r: (13.5, 13.5), rgb: ink.head },
+        Draw::Ellipse { c: (10.0, 20.0), r: (13.5, 13.5), rgb: ink.head },
+    ];
+    if let Some(patch) = ink.patch {
+        out.push(Draw::Ellipse { c: (9.0, 16.0), r: (7.0, 5.0), rgb: patch });
+        out.push(Draw::Ellipse { c: (-8.0, 5.0), r: (4.0, 3.0), rgb: patch });
+    }
+    out.push(Draw::Ellipse { c: (-9.0, 27.0), r: (8.0, 6.5), rgb: ink.white });
+    out.push(Draw::Ellipse { c: (9.0, 27.0), r: (8.0, 6.5), rgb: ink.white });
+    out.push(Draw::Group {
+        at: (0.0, 30.0),
+        rot_deg: 30.0 * p.wig,
+        scale: (1.0, 1.0),
+        pivot: (0.0, 30.0),
+        items: vec![Draw::Ellipse { c: (0.0, 33.5 + 1.5 * p.wig.abs()), r: (4.6, 3.8), rgb: ink.head }],
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,5 +663,57 @@ mod tests {
         assert_eq!(mouth_point(&fig(-1.0, 1.0, BodyPose::STAND)), (10.0, 54.0));
         let lifted = Figure { head_dy: -2.0, ..fig(1.0, 1.0, BodyPose::STAND) };
         assert_eq!(mouth_point(&lifted), (54.0, 52.0));
+    }
+
+    fn leg_of(d: &Draw) -> (f32, &Vec<Draw>) {
+        let Draw::Group { rot_deg, items, .. } = d else { panic!("{d:?}") };
+        (*rot_deg, items)
+    }
+
+    #[test]
+    fn the_hind_legs_paddle_in_turns() {
+        let ink = corgi_ink(CorgiColor::Jeruk);
+        let r = rump(&RumpPose { paddle: std::f32::consts::FRAC_PI_2, ..RumpPose::default() }, ink);
+        assert!((leg_of(&r[0]).0 - 34.0).abs() < 1e-4 && (leg_of(&r[1]).0 + 34.0).abs() < 1e-4);
+        let r = rump(&RumpPose::default(), ink);
+        assert!((leg_of(&r[0]).0 - 14.0).abs() < 1e-4 && (leg_of(&r[1]).0 + 14.0).abs() < 1e-4);
+        // Each leg turns about its hip, (x, 22).
+        assert!(matches!(r[0], Draw::Group { at, pivot, .. } if at == (-17.0, 22.0) && pivot == (-17.0, 22.0)));
+        assert!(matches!(r[1], Draw::Group { at, pivot, .. } if at == (17.0, 22.0) && pivot == (17.0, 22.0)));
+    }
+
+    #[test]
+    fn a_kick_stretches_the_legs_by_five() {
+        let ink = corgi_ink(CorgiColor::Jeruk);
+        let bottom = |k: f32| {
+            let r = rump(&RumpPose { kick: k, ..RumpPose::default() }, ink);
+            let (_, items) = leg_of(&r[0]);
+            let b = items[0].bounds();
+            b.y + b.h
+        };
+        assert!((bottom(1.0) - bottom(0.0) - 5.0).abs() < 1e-4);
+        assert!((bottom(0.0) - 40.0).abs() < 1e-4, "a leg is the sheet's 20-unit rect from y 20");
+    }
+
+    #[test]
+    fn the_tail_stub_wags_with_the_wiggle() {
+        let ink = corgi_ink(CorgiColor::Jeruk);
+        for (wig, rot, cy) in [(0.0, 0.0, 33.5), (1.0, 30.0, 35.0), (-0.5, -15.0, 34.25)] {
+            let r = rump(&RumpPose { wig, ..RumpPose::default() }, ink);
+            let Draw::Group { rot_deg, pivot, items, .. } = r.last().unwrap() else { panic!() };
+            assert!((rot_deg - rot).abs() < 1e-4 && *pivot == (0.0, 30.0), "{wig}");
+            assert!(matches!(items[0], Draw::Ellipse { c, .. } if (c.1 - cy).abs() < 1e-4), "{wig}");
+        }
+    }
+
+    #[test]
+    fn the_rump_wears_every_coat() {
+        for c in CorgiColor::ALL.iter().copied() {
+            let ink = corgi_ink(c);
+            let mut rgb = Vec::new();
+            rump(&RumpPose::default(), ink).iter().for_each(|d| fills(d, &mut rgb));
+            assert!(rgb.contains(&ink.head) && rgb.contains(&ink.white), "{c:?}");
+            assert_eq!(ink.patch.is_some_and(|p| rgb.contains(&p)), ink.patch.is_some(), "{c:?}");
+        }
     }
 }
