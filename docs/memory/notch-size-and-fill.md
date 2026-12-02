@@ -8,7 +8,8 @@ date: 2026-10-30
 > Since v3.8 the card is titled "Notch" and its fill row is "Isi notch"
 > (Solid | Tembus, was "Latar notch" Hitam | Transparan); the island colour
 > is "Warna dasar" with five surfaces plus Auto. See [[settings-structure]]
-> and [[cat-colours-and-surfaces]]. Size, alpha and drag behaviour below are
+> and [[cat-colours-and-surfaces]]. Since 2026-12-02 there is a third value,
+> Kaca (light glass, the panel included): see [[notch-kaca]]. Size, alpha and drag behaviour below are
 > unchanged.
 
 Vale v3.5 requests #1 and #4, together in one new card in Settings ->
