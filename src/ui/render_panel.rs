@@ -576,6 +576,9 @@ impl Renderer {
         closing: bool,
     ) -> Result<()> {
         let strip = frame.strip.is_some();
+        // Plates are per page paint: what was plated or inked before is gone.
+        self.plated.borrow_mut().clear();
+        self.inked.borrow_mut().clear();
         let layout = self.page_layout(s, frame, page, strip);
         let (slide, fade, reveal) = if closing {
             (0.0, None, None)
@@ -1067,12 +1070,12 @@ impl Renderer {
         let lang = i18n::lang();
         let p = self.palette;
         let alpha = if l.tabs_enabled { 1.0 } else { REC_TAB_LOCKED };
-        self.set_color(p.raised, alpha);
+        self.set_raised(p.raised, alpha);
         self.fill_round(l.header, radius::CONTROL);
         for (kind, r) in l.tabs {
             let on = kind == shown;
             if on {
-                self.set_color(p.raised_hi, alpha);
+                self.set_raised(p.raised_hi, alpha);
                 self.fill_round(r, radius::SEGMENT);
             }
             let key = match kind {
@@ -1096,7 +1099,7 @@ impl Renderer {
         let view = &frame.record;
         let rec = frame.rec;
         let paused = rec.is_some_and(|r| r.paused);
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(l.card, radius::TILE);
 
         // The round button: a `track` ring, the red dot idle, the red square
@@ -1389,7 +1392,7 @@ impl Renderer {
                 h: 32.0,
                 ..empty
             };
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(well, REC_EMPTY_WELL_R);
             self.icon_colored(kind_icon, well, REC_HEAD_ICON, p.secondary, 1.0, None);
             let x = well.right() + REC_EMPTY_GAP;
@@ -1413,7 +1416,7 @@ impl Renderer {
     /// One of the armed discard's two buttons: `fill`, radius 8, the label
     /// (11 dip 500) centred in `ink`.
     fn rec_confirm_button(&self, r: Rect, label: &str, fill: u32, ink: u32) {
-        self.set_color(fill, 1.0);
+        self.set_fill(fill, 1.0);
         self.fill_round(r, radius::SEGMENT);
         self.text_colored(label, &self.fonts.button_center, r, ink, 1.0);
     }
@@ -1434,7 +1437,7 @@ impl Renderer {
             w: REC_WELL,
             h: REC_WELL,
         };
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(well, REC_WELL_R);
         if let Some(icon) = icon {
             self.icon_colored(icon, well, REC_SMALL_ICON, p.secondary, 1.0, None);
@@ -1448,7 +1451,7 @@ impl Renderer {
     fn rec_pill(&self, r: Rect, look: PillLook, label: &str) {
         let p = self.palette;
         if let Some(fill) = look.fill {
-            self.set_color(fill, look.alpha);
+            self.set_fill(fill, look.alpha);
             self.fill_round(r, radius::SEGMENT);
         }
         if let Some(done) = look.progress {
@@ -1459,7 +1462,7 @@ impl Renderer {
                     .rt
                     .PushAxisAlignedClip(&d2d_rect(reach), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             }
-            self.set_color(p.raised_hi, look.alpha);
+            self.set_raised(p.raised_hi, look.alpha);
             self.fill_round(r, radius::SEGMENT);
             unsafe { target.rt.PopAxisAlignedClip() };
         }
@@ -1550,7 +1553,7 @@ impl Renderer {
         (fill, ink): (u32, u32),
         alpha: f32,
     ) {
-        self.set_color(fill, alpha);
+        self.set_fill(fill, alpha);
         self.fill_round(r, r.h / 2.0);
         let label_w = self.text_width(label, &self.fonts.button).ceil();
         let icon_w = icon.map_or(0.0, |_| DEV_BTN_ICON + DEV_BTN_ICON_GAP);
@@ -1582,7 +1585,7 @@ impl Renderer {
         let p = self.palette;
         self.heading(text(lang, Key::PageDevices), l.header);
         if let Some(chip) = l.chip {
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(chip, chip.h / 2.0);
             let count = i18n::devices_connected(lang, view.list.len());
             self.text_colored(&count, &self.fonts.small_center, chip, p.secondary, 1.0);
@@ -1620,7 +1623,7 @@ impl Renderer {
                 .PushAxisAlignedClip(&d2d_rect(l.list), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
         for (lay, dev) in l.cards.iter().zip(view.list) {
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(lay.card, radius::CARD);
             self.set_color(p.track, 1.0);
             self.fill_round(lay.well, 10.0);
@@ -1635,7 +1638,7 @@ impl Renderer {
             let sub = devices::subtitle(lang, dev);
             self.text_colored(&sub, &self.fonts.small, lay.subtitle, p.secondary, 1.0);
             for (r, icon) in [(lay.open, Icon::Folder), (lay.detail, Icon::Info)] {
-                self.set_color(p.raised_hi, 1.0);
+                self.set_raised(p.raised_hi, 1.0);
                 self.fill_round(r, r.h / 2.0);
                 self.icon_colored(icon, r, DEV_BTN_ICON + 1.0, p.secondary, 1.0, None);
             }
@@ -1698,7 +1701,7 @@ impl Renderer {
                 };
                 self.text_colored(&detail, &self.fonts.small, rest, theme::SOFT_RED, 0.9);
                 let alpha = if ejecting { DEV_DIM } else { 1.0 };
-                self.set_color(p.raised_hi, alpha);
+                self.set_raised(p.raised_hi, alpha);
                 self.fill_round(veto.retry, veto.retry.h / 2.0);
                 let retry = text(lang, Key::DevicesRetry);
                 self.text_colored(retry, &self.fonts.small_center, veto.retry, p.text, alpha);
@@ -1880,7 +1883,7 @@ impl Renderer {
         let p = self.palette;
         self.heading(text(lang, Key::PageNotifications), l.header);
         if let Some(chip) = l.count {
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(chip, chip.h / 2.0);
             let count = format!("{} / {}", view.items.len(), view.cap);
             self.text_colored(&count, &self.fonts.small_center, chip, p.secondary, 1.0);
@@ -1965,7 +1968,7 @@ impl Renderer {
                 continue;
             };
             let selected = view.selected == Some(entry.id);
-            self.set_color(if selected { p.raised_hi } else { p.raised }, 1.0);
+            self.set_raised(if selected { p.raised_hi } else { p.raised }, 1.0);
             self.fill_round(row.row, NOTIF_RADIUS);
             if selected {
                 self.stroke_round_width(
@@ -2078,7 +2081,7 @@ impl Renderer {
         let sample = view.and_then(|v| v.sample);
         self.heading(text(lang, Key::System), l.header);
 
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(l.uptime, l.uptime.h / 2.0);
         let uptime = system_uptime(lang, sample);
         self.text_colored(
@@ -2230,7 +2233,7 @@ impl Renderer {
         } else {
             (p.raised, p.text, CLEAN_DIM)
         };
-        self.set_color(fill, alpha);
+        self.set_fill(fill, alpha);
         self.fill_round(r, r.h / 2.0);
         let icon = Rect {
             x: r.x + CLEAN_PAD_X,
@@ -2361,7 +2364,7 @@ impl Renderer {
     ) {
         let lang = i18n::lang();
         let p = self.palette;
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(back, back.w / 2.0);
         self.icon_colored(Icon::ChevL, back, BACK_ICON, p.secondary, 1.0, None);
         self.heading(text(lang, Key::SystemClean), header);
@@ -2375,9 +2378,9 @@ impl Renderer {
     fn paint_segment(&self, seg: Rect, items: [Rect; 2], on: usize, keys: [Key; 2], alpha: f32) {
         let lang = i18n::lang();
         let p = self.palette;
-        self.set_color(p.raised, alpha);
+        self.set_raised(p.raised, alpha);
         self.fill_round(seg, SEG_RADIUS);
-        self.set_color(p.raised_hi, alpha);
+        self.set_raised(p.raised_hi, alpha);
         self.fill_round(items[on], SEG_ITEM_RADIUS);
         let center = &self.fonts.small_center;
         for (i, key) in keys.into_iter().enumerate() {
@@ -2495,7 +2498,7 @@ impl Renderer {
             self.paint_mole_log(log, m.log, m.scroll, m.phase == MolePhase::Running);
         }
         if let Some(card) = &l.card {
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(card.boxed, MOLE_CARD_RADIUS);
             let think = RobotFrame {
                 expr: Expr::Think,
@@ -2716,7 +2719,7 @@ impl Renderer {
             let word = text(lang, Key::CliStop);
             self.text_colored(word, &self.fonts.small_medium, label, p.on_accent, 1.0);
         }
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(l.expand, l.expand.w / 2.0);
         let icon = if cli.tall { Icon::Shrink } else { Icon::Expand };
         self.icon_colored(icon, l.expand, 13.0, p.secondary, 1.0, None);
@@ -2764,7 +2767,7 @@ impl Renderer {
     fn paint_cli_menu(&self, m: &MenuLayout, menu: &FolderMenuView) {
         let lang = i18n::lang();
         let p = self.palette;
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(m.boxed, MENU_RADIUS);
         self.stroke_round(inset(m.boxed, 0.5, 0.5), MENU_RADIUS, p.track);
         for (i, r) in &m.rows {
@@ -2874,7 +2877,7 @@ impl Renderer {
             ChipLook::Ok => (p.sage, 0.15, p.sage),
             ChipLook::Err => (theme::SOFT_RED, 0.14, theme::SOFT_RED),
         };
-        self.set_color(fill, alpha);
+        self.set_fill(fill, alpha);
         self.fill_round(r, r.h / 2.0);
         let mut area = inset(r, CHIP_PAD_X, 0.0);
         if chip.look == ChipLook::Run {
@@ -2953,7 +2956,7 @@ impl Renderer {
         let x = l.term.x + (l.term.w - w) / 2.0;
         // Rounded at the bottom only: the top corners rise past the edge,
         // where the panel's mask cuts them off.
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(
             Rect {
                 x,
@@ -2984,7 +2987,7 @@ impl Renderer {
     /// The output's last lines from the bottom up (`scroll` lines above the
     /// newest), coloured by kind; an empty terminal says where commands run.
     fn paint_cli_output(&self, l: &CliLayout, cli: &CliView) {
-        let p = self.palette;
+        let p = self.term_palette();
         let lines = cli.output.lines();
         let out = l.output;
         let row = |k: usize| Rect {
@@ -3042,9 +3045,9 @@ impl Renderer {
     /// Earlier commands matching the input in a raised box above it: the
     /// typed part in the accent, the highlighted row tinted.
     fn paint_cli_suggestions(&self, l: &CliLayout, cli: &CliView) {
-        let p = self.palette;
+        let p = self.term_palette();
         let (boxed, rows) = cli_suggestions(l, cli.suggestions.len());
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(boxed, SUGGEST_RADIUS);
         self.stroke_round(inset(boxed, 0.5, 0.5), SUGGEST_RADIUS, p.track);
         let typed = cli.input.trim_start();
@@ -3073,7 +3076,7 @@ impl Renderer {
     /// ghost ink, the caret, and the hint at the right.
     fn paint_cli_input(&self, l: &CliLayout, cli: &CliView) -> Result<()> {
         let lang = i18n::lang();
-        let p = self.palette;
+        let p = self.term_palette();
         let rule = Rect {
             y: l.input.y,
             h: 1.0,
@@ -3235,7 +3238,7 @@ impl Renderer {
             sink.AddArc(&corner(left, bottom - radius));
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
-            target.brush.SetColor(&color(self.palette.accent, 0.55));
+            target.brush.SetColor(&color(self.term_palette().accent, 0.55));
             target.rt.DrawGeometry(&path, &target.brush, FOCUS_W, None);
         }
         Ok(())
@@ -3297,7 +3300,7 @@ impl Renderer {
             let Some(item) = clip.items.iter().find(|c| c.id == id) else {
                 continue;
             };
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(r, CLIP_RADIUS);
             let selected = clip.selected == Some(id);
             match item.image() {
@@ -3326,7 +3329,7 @@ impl Renderer {
 
         for &(button, id, r) in &l.buttons {
             let pinned = clip.items.iter().any(|c| c.id == id && c.pinned);
-            self.set_color(p.raised_hi, 1.0);
+            self.set_raised(p.raised_hi, 1.0);
             self.fill_round(r, r.h / 2.0);
             let (icon, ink) = match button {
                 ClipButton::Pin if pinned => (Icon::Pin, p.accent),
@@ -3360,7 +3363,7 @@ impl Renderer {
         let hint = text(lang, Key::SearchHint);
         // The back button: the same raised round shape as the field, the
         // arrow in the icons' ink.
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(l.back, 12.0);
         self.icon_colored(Icon::Back, l.back, 16.0, p.secondary, 1.0, None);
         let caret = self.paint_text_field(l.field, view.query, view.selection, view.focused, hint);
@@ -3406,7 +3409,7 @@ impl Renderer {
         for (i, (row, res)) in l.rows.iter().zip(view.results).enumerate() {
             let on = i == view.selected;
             if on {
-                self.set_color(p.raised, 1.0);
+                self.set_raised(p.raised, 1.0);
                 self.fill_round(*row, 10.0);
                 self.stroke_round_width(inset(*row, 0.75, 0.75), 9.25, p.accent, 1.5);
             }
@@ -3510,7 +3513,7 @@ impl Renderer {
         hint: &str,
     ) -> Option<Rect> {
         let p = self.palette;
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(r, 12.0);
         if focused {
             self.stroke_round_width(inset(r, 0.75, 0.75), 11.25, p.accent, FOCUS_W);
@@ -3793,7 +3796,7 @@ impl Renderer {
         };
         self.heading(&title, l.header);
         if let Some(clear) = l.clear {
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(clear, clear.h / 2.0);
             self.text_colored(
                 text(lang, Key::ShelfClear),
@@ -3805,7 +3808,7 @@ impl Renderer {
         }
         // The phone pill: always there, lit while a phone session runs.
         let on = frame.phone_on;
-        self.set_color(if on { p.accent } else { p.raised }, if on { 0.18 } else { 1.0 });
+        self.set_fill(if on { p.accent } else { p.raised }, if on { 0.18 } else { 1.0 });
         self.fill_round(l.phone, l.phone.h / 2.0);
         let pill_ink = if on { p.accent } else { p.secondary };
         let pill_icon = Rect {
@@ -3909,7 +3912,7 @@ impl Renderer {
         let ink = if card.stale { 0.4 * a } else { a };
         // As long as a name fits the card: about 6.4 px a character.
         let per_line = (lay.label.w / 6.4) as usize;
-        self.set_color(p.raised, a);
+        self.set_raised(p.raised, a);
         self.fill_round(lay.card, radius::TILE);
         let ready = match thumbs.get(&card.key) {
             Some(Slot::Ready(thumb)) if !card.stale => Some(thumb),
@@ -3949,7 +3952,7 @@ impl Renderer {
             self.text(line, &self.fonts.eleven_center, row, ink);
         }
         // The X on a small round chip, so it reads on any card.
-        self.set_color(p.raised_hi, 0.9 * a);
+        self.set_raised(p.raised_hi, 0.9 * a);
         self.fill_round(lay.remove, lay.remove.h / 2.0);
         self.icon_colored(Icon::X, lay.remove, 10.0, p.secondary, a, None);
         // Files that came from a phone say so, small, at the bottom right.
@@ -4038,7 +4041,7 @@ impl Renderer {
     /// The round back button every phone view starts with.
     fn paint_phone_back(&self, back: Rect) {
         let p = self.palette;
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(back, back.w / 2.0);
         self.icon_colored(Icon::ChevL, back, BACK_ICON, p.secondary, 1.0, None);
     }
@@ -4096,7 +4099,7 @@ impl Renderer {
         } else {
             (p.raised, p.text)
         };
-        self.set_color(fill, 1.0);
+        self.set_fill(fill, 1.0);
         self.fill_round(r, r.h / 2.0);
         self.text_colored(label, &self.fonts.button_center, r, ink, 1.0);
     }
@@ -4172,7 +4175,7 @@ impl Renderer {
                     None => (text(lang, Key::PhoneQrExpired).to_owned(), p.ochre),
                     Some(s) => (i18n::phone_valid_for(lang, s), p.secondary),
                 };
-                self.set_color(p.raised, 1.0);
+                self.set_raised(p.raised, 1.0);
                 self.fill_round(l.chip, l.chip.h / 2.0);
                 self.text_colored(&label, &self.fonts.small_center, l.chip, ink, 1.0);
                 self.paint_qr_modules(l.qr, c.qr, c.remaining.is_none());
@@ -4181,7 +4184,7 @@ impl Renderer {
                 }
                 // The network line: the name and that it is private, the
                 // address in mono under it.
-                self.set_color(p.raised, 1.0);
+                self.set_raised(p.raised, 1.0);
                 self.fill_round(l.net, 10.0);
                 let icon = Rect {
                     x: l.net.x + 10.0,
@@ -4240,7 +4243,7 @@ impl Renderer {
             (Key::PhoneStep2, Key::PhoneStep2Sub),
         ];
         for (i, (st, (title, sub))) in l.steps.iter().zip(steps).enumerate() {
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(st.num, st.num.h / 2.0);
             let n = (i + 1).to_string();
             self.text_colored(&n, &self.fonts.small_center, st.num, p.secondary, 1.0);
@@ -4289,7 +4292,7 @@ impl Renderer {
             Warn::Failed => (Key::PhoneWarnFailed, Key::PhoneWarnFailedBody),
         };
         self.paint_phone_net_head(l.back, l.seg, l.seg_items, v);
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(l.card, 18.0);
         self.set_color(p.ochre, 0.16);
         self.fill_round(l.icon, 12.0);
@@ -4317,7 +4320,7 @@ impl Renderer {
         self.paint_phone_head(l.back, l.title, text(lang, Key::PhoneReceiving));
         self.paint_phone_chip(l.chip, v.recv.chip);
         // Another phone: the small QR button.
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(l.qr_button, l.qr_button.w / 2.0);
         self.icon_colored(Icon::Grid, l.qr_button, 13.0, p.secondary, 1.0, None);
 
@@ -4346,9 +4349,9 @@ impl Renderer {
             );
         }
         for (row, lay) in shown.iter().zip(&l.rows) {
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(lay.row, 12.0);
-            self.set_color(p.raised_hi, 1.0);
+            self.set_raised(p.raised_hi, 1.0);
             self.fill_round(lay.icon, 8.0);
             let icon = crate::shelf::icon(row.kind);
             self.icon_colored(icon, lay.icon, 16.0, p.secondary, 1.0, Some(p.accent));
@@ -4389,7 +4392,7 @@ impl Renderer {
     /// connected.
     fn paint_phone_chip(&self, chip: Rect, label: &str) {
         let p = self.palette;
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(chip, chip.h / 2.0);
         let dot = Rect {
             x: chip.x + 10.0,
@@ -4505,7 +4508,7 @@ impl Renderer {
         let heading = text(lang, Key::Shortcuts);
         self.heading(heading, l.header);
         for ((_, rect), tile) in l.tiles.iter().zip(tiles) {
-            self.set_color(self.palette.raised, 1.0);
+            self.set_raised(self.palette.raised, 1.0);
             self.fill_round(*rect, radius::TILE);
             let (glyph, label) = tile_parts(*rect);
             let (icon, name) = match tile {
@@ -4540,12 +4543,12 @@ impl Renderer {
             w: last.right() - first.x + 2.0 * SEG_PAD,
             ..first
         };
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(track, radius::CONTROL);
         for (view, r) in l.view_buttons {
             let on = view == l.view;
             if on {
-                self.set_color(p.raised_hi, 1.0);
+                self.set_raised(p.raised_hi, 1.0);
                 self.fill_round(inset(r, 0.0, SEG_PAD), radius::SEGMENT);
             }
             let label = text(
@@ -4652,7 +4655,9 @@ impl Renderer {
             accent: p.accent,
             on_accent: p.on_accent,
             text: p.text,
-            dim: p.dot_off,
+            // The light panel's dot_off is 3.3:1 on its plate: other months'
+            // days take the caption colour there.
+            dim: if self.plates_on.get() { p.secondary } else { p.dot_off },
             dot: p.sage,
             hover: None,
         };
@@ -4701,7 +4706,7 @@ impl Renderer {
             if ev.all_day() {
                 self.set_color(edge, CHIP_TINT);
             } else {
-                self.set_color(p.raised, 1.0);
+                self.set_raised(p.raised, 1.0);
             }
             self.fill_round(*r, radius::EVENT_CHIP);
             self.set_color(edge, 1.0);
@@ -4927,7 +4932,7 @@ impl Renderer {
         }
 
         for (r, icon) in [(l.reset, Icon::Reset), (l.skip, Icon::Skip)] {
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(r, r.w / 2.0);
             self.icon(icon, r, 18.0, 1.0, false);
         }
@@ -4961,7 +4966,7 @@ impl Renderer {
             w,
             ..r
         };
-        self.set_color(self.palette.raised, 1.0);
+        self.set_raised(self.palette.raised, 1.0);
         self.fill_round(chip, chip.h / 2.0);
         let plus = Rect {
             x: chip.x + 9.0,
@@ -5001,7 +5006,7 @@ impl Renderer {
             let Some(note) = notes.iter().find(|n| &n.id == id) else {
                 continue;
             };
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(*r, radius::CARD);
             let inner = inset(*r, 13.0, 0.0);
             // Leaves the corner to the pin.
@@ -5327,7 +5332,7 @@ impl Renderer {
         badge: Option<ToastBadgeView>,
     ) -> Result<()> {
         let r = waiting_strip(s);
-        self.set_color(self.palette.raised, 1.0);
+        self.set_raised(self.palette.raised, 1.0);
         self.fill_round(r, radius::CONTROL);
         // A busy toast: its 16 dip logo (or letter tile), then
         // "Source · title" (the body when there is no title).
@@ -5364,7 +5369,7 @@ impl Renderer {
                 (parts.later, Key::UpdateLater, p.raised_hi, p.text),
                 (parts.update, Key::UpdateButton, p.accent, p.on_accent),
             ] {
-                self.set_color(fill, 1.0);
+                self.set_fill(fill, 1.0);
                 self.fill_round(rect, rect.h / 2.0);
                 self.solid_ink(|| {
                     self.text_colored(
@@ -5687,7 +5692,7 @@ impl Renderer {
             w: REC_MUTE_PILL_W,
             h,
         };
-        self.set_color(fill, 1.0);
+        self.set_fill(fill, 1.0);
         self.fill_round(pill, REC_MUTE_PILL_R);
         self.icon_colored(icon, pill, REC_MUTED_GLYPH, ink, 1.0, None);
     }

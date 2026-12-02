@@ -1144,6 +1144,24 @@ pub struct Renderer {
     /// How far the island being painted is glass (`glass_share`): its
     /// geometry loses that much of the Notch's shoulders. 0 off glass.
     glass_share: std::cell::Cell<f32>,
+    /// The open panel is drawn on glass (Kaca): raised fills turn to frosted
+    /// plates and loose text and icons get a plate of their own.
+    plates_on: std::cell::Cell<bool>,
+    /// The palette the island was painted with before glass turned it light
+    /// (`paint_island`): the CLI's terminal stays dark and keeps its colours.
+    dark_palette: std::cell::Cell<Option<Palette>>,
+    /// The next `fill_round` is a raised fill on glass: it gets the top
+    /// highlight and counts as a plate.
+    raised_next: std::cell::Cell<bool>,
+    /// What the panel has put a plate under so far (page space): raised fills
+    /// and other opaque fills. Text inside one needs no plate of its own.
+    plated: std::cell::RefCell<Vec<Rect>>,
+    /// The ink of the text and icons drawn so far, so a later plate stops
+    /// short of them rather than frosting over a neighbour.
+    inked: std::cell::RefCell<Vec<Rect>>,
+    /// Test only: every text the panel drew, as its ink bounds and colour.
+    #[cfg(test)]
+    text_log: std::cell::RefCell<Vec<(Rect, u32)>>,
     /// The WIC bitmap's pixels as they were before the debug self-check's
     /// full redraw, written back after it; reused between frames.
     #[cfg(debug_assertions)]
@@ -1445,6 +1463,13 @@ impl Renderer {
                 backdrop_bm: std::cell::RefCell::new(None),
                 win_origin: (0, 0),
                 glass_share: std::cell::Cell::new(0.0),
+                plates_on: std::cell::Cell::new(false),
+                dark_palette: std::cell::Cell::new(None),
+                raised_next: std::cell::Cell::new(false),
+                plated: std::cell::RefCell::new(Vec::new()),
+                inked: std::cell::RefCell::new(Vec::new()),
+                #[cfg(test)]
+                text_log: std::cell::RefCell::new(Vec::new()),
                 #[cfg(debug_assertions)]
                 check_saved: Vec::new(),
             })
@@ -2919,8 +2944,11 @@ impl Renderer {
         // Glass turns the palette light for what it paints; a second paint
         // of the frame (a rebuilt target, the dirty check) starts dark again.
         let palette = self.palette;
+        self.dark_palette.set(Some(palette));
         let painted = self.paint_island_inner(style, shape, frame);
         self.palette = palette;
+        self.plates_on.set(false);
+        self.raised_next.set(false);
         self.face.set(None);
         self.notch_grad.set(None);
         self.notch_halo.set(false);
@@ -3042,6 +3070,7 @@ impl Renderer {
             self.paint_glass(style, shape, island, g)?;
             if let Some((g, _)) = light {
                 let panel = theme::glass_palette(g.accent);
+                self.plates_on.set(g.panel);
                 self.palette = if g.panel {
                     panel
                 } else {
@@ -5284,6 +5313,30 @@ impl Renderer {
                 &target.brush,
             );
         }
+        if self.plates_on.get() {
+            self.plate_fill(r, radius);
+        }
+    }
+
+    /// Glass panel only, after a rounded fill of `r`: a raised fill (from
+    /// `set_raised`) gets its 1 dip top highlight of white at 0.8; any fill
+    /// that is mostly opaque counts as a plate the text on it sits on.
+    fn plate_fill(&self, r: Rect, radius: f32) {
+        let target = self.target.as_ref().expect("target ensured by paint");
+        let c = unsafe { target.brush.GetColor() };
+        let alpha = c.a * unsafe { target.brush.GetOpacity() };
+        if self.raised_next.replace(false) && r.w > 2.0 * radius && r.h > 2.0 {
+            let inset = radius.min(r.h / 2.0) * 0.6;
+            let line = Rect { x: r.x + inset, y: r.y, w: r.w - 2.0 * inset, h: 1.0 };
+            unsafe {
+                target.brush.SetColor(&color(0xFFFFFF, 0.8));
+                target.rt.FillRectangle(&d2d_rect(line), &target.brush);
+                target.brush.SetColor(&c);
+            }
+        }
+        if alpha >= 0.6 {
+            self.plated.borrow_mut().push(r);
+        }
     }
 
     /// A Studio icon `size` px square centred in `area`, in the text colour;
@@ -5302,6 +5355,14 @@ impl Renderer {
         alpha: f32,
         accent: Option<u32>,
     ) {
+        if self.plates_on.get() {
+            self.loose_plate(Rect {
+                x: area.x + (area.w - size) / 2.0,
+                y: area.y + (area.h - size) / 2.0,
+                w: size,
+                h: size,
+            });
+        }
         let target = self.target.as_ref().expect("target ensured by paint");
         // On a see-through island: the same glyph in black, a pixel lower
         // and (fainter) a pixel to each side.
@@ -5455,6 +5516,77 @@ impl Renderer {
     fn set_color(&self, rgb: u32, alpha: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
         unsafe { target.brush.SetColor(&color(rgb, alpha)) };
+        self.raised_next.set(false);
+    }
+
+    /// The palette for the CLI's terminal, which is dark on every surface: on
+    /// the glass panel the island's own (dark) one, not the light panel's.
+    fn term_palette(&self) -> Palette {
+        match self.dark_palette.get() {
+            Some(dark) if self.plates_on.get() => dark,
+            _ => self.palette,
+        }
+    }
+
+    /// The alpha of a raised fill (`palette.raised`, `raised_hi`): a frosted
+    /// plate on the glass panel, the plain fill everywhere else.
+    fn raised_alpha(&self) -> f32 {
+        if self.plates_on.get() {
+            glass::PLATE_ALPHA
+        } else {
+            1.0
+        }
+    }
+
+    /// `set_color` for a raised fill. On the glass panel the fill is the
+    /// plate's alpha and the `fill_round` that follows adds the top highlight.
+    fn set_raised(&self, rgb: u32, alpha: f32) {
+        self.set_color(rgb, alpha * self.raised_alpha());
+        self.raised_next.set(self.plates_on.get());
+    }
+
+    /// `set_color` for a fill that may be a raised one (a button or chip whose
+    /// look names its fill): routed through `set_raised` when it is.
+    fn set_fill(&self, rgb: u32, alpha: f32) {
+        if rgb == self.palette.raised || rgb == self.palette.raised_hi {
+            self.set_raised(rgb, alpha);
+        } else {
+            self.set_color(rgb, alpha);
+        }
+    }
+
+    /// A frosted plate under loose `ink` (text or an icon that has no raised
+    /// fill under it): `ink` grown by 6 across and 2 down, radius 6. It stops
+    /// short of glyphs already drawn beside it. Nothing off the glass panel.
+    fn loose_plate(&self, ink: Rect) {
+        if !self.plates_on.get() || ink.w <= 0.0 || ink.h <= 0.0 {
+            return;
+        }
+        let covered = self
+            .plated
+            .borrow()
+            .iter()
+            .any(|p| ink.x >= p.x && ink.right() <= p.right() && ink.y >= p.y && ink.bottom() <= p.bottom());
+        if !covered {
+            let (mut l, mut r) = (ink.x - 6.0, ink.right() + 6.0);
+            let (t, b) = (ink.y - 2.0, ink.bottom() + 2.0);
+            for g in self.inked.borrow().iter() {
+                if g.bottom() <= t || g.y >= b {
+                    continue;
+                }
+                if g.right() <= ink.x {
+                    l = l.max(g.right());
+                } else if g.x >= ink.right() {
+                    r = r.min(g.x);
+                }
+            }
+            let plate = Rect { x: l, y: t, w: r - l, h: b - t };
+            let target = self.target.as_ref().expect("target ensured by paint");
+            unsafe { target.brush.SetColor(&color(glass::PLATE_RGB, glass::PLATE_ALPHA)) };
+            // `fill_round` notes it as a plate.
+            self.fill_round(plate, 6.0);
+        }
+        self.inked.borrow_mut().push(ink);
     }
 
     /// `text` in `format` laid out in a `w` × `h` box: tabular figures on its
@@ -5528,6 +5660,20 @@ impl Renderer {
         let Ok(layout) = self.layout(&wide, format, area.w, area.h) else {
             return;
         };
+        if self.plates_on.get() {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            if unsafe { layout.GetMetrics(&mut m) }.is_ok() {
+                let ink = Rect {
+                    x: area.x + m.left,
+                    y: area.y + m.top,
+                    w: m.width.min(area.w - m.left).max(0.0),
+                    h: m.height.min(area.h - m.top).max(0.0),
+                };
+                self.loose_plate(ink);
+                #[cfg(test)]
+                self.text_log.borrow_mut().push((ink, rgb));
+            }
+        }
         self.text_legible(
             Vector2::new(area.x, area.y),
             &layout,
@@ -8115,6 +8261,54 @@ mod tests {
         let surface = theme::island(Accent::default(), theme::Surface::Espresso).surface;
         let got = rgb_at(&solid, 1.0, s.x + s.w / 2.0, s.y + s.h / 2.0);
         assert!(near_rgb(got, surface, 1), "{got:06X}");
+    }
+
+    #[test]
+    fn every_panel_text_sits_on_a_plate_over_black() {
+        // Glass share 1, tint 0.15, nothing but black behind: each text the
+        // panel draws has a plate (or a raised fill) under it that it reads on.
+        let s_of = |page| shape_for(Style::Notch, panel_kind(page, false, false));
+        let mut checked = 0;
+        let mut bad = Vec::new();
+        for page in Page::ALL {
+            let s = s_of(page);
+            let mut r = renderer();
+            r.set_backdrop(Some(Arc::new(flat_backdrop(0x000000, 8, 1))));
+            let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
+            let glass = GlassFrame { share: 1.0, tint: 0.15, panel: true, pill: false, accent: Accent::Terracotta };
+            let px = with_frame_tweaked(None, None, None, 1.0, |f| {
+                f.view = leak(View::Panel(page));
+                f.page = page;
+                f.glass = Some(glass);
+            }, |frame| {
+                r.palette = frame.palette;
+                painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+            });
+            let log = r.text_log.borrow().clone();
+            assert!(!log.is_empty(), "{page:?} drew no text");
+            for (bounds, rgb) in log {
+                let (x, y) = (bounds.x - 2.0, bounds.y + bounds.h / 2.0);
+                if x < 0.0 || bounds.w < 1.0 {
+                    continue;
+                }
+                let sample = rgb_at(&px, 1.0, x, y);
+                // The CLI's terminal is its own opaque dark surface, the same
+                // on glass as on solid (its dimmed ghost text is the design's
+                // own and not glass's to fix): not a plate matter.
+                if sample == theme::TERMINAL_BG {
+                    continue;
+                }
+                checked += 1;
+                let c = notch_colour::contrast(rgb, sample);
+                if c < 4.5 {
+                    bad.push(format!("{page:?}: text {rgb:06X} on {sample:06X} = {c:.2} at {bounds:?}"));
+                }
+            }
+        }
+        assert!(checked > 20, "only {checked} texts were looked at");
+        assert!(bad.is_empty(), "{} texts under 4.5:1:
+{}", bad.len(), bad.join("
+"));
     }
 
     #[test]
