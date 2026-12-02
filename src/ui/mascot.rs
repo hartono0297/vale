@@ -404,11 +404,212 @@ pub const CORGI_HEAD: &[Seg] = &[
     Seg::Close,
 ];
 
-/// Foundation placeholder: samples of the corgi's head. Track A adds the ears.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn corgi_outline(_expr: Expr, _pose: &Pose) -> Vec<(f32, f32)> {
+/// The standing left ear, then its inner ear.
+const CORGI_EAR_L: &[Seg] = &[
+    Seg::Move(10.0, 38.0),
+    Seg::Cubic(7.0, 28.0, 8.0, 15.0, 12.0, 9.5),
+    Seg::Quad(14.5, 6.5, 17.2, 9.2),
+    Seg::Cubic(22.5, 14.5, 26.5, 20.0, 29.0, 28.0),
+    Seg::Close,
+];
+const CORGI_IN_L: &[Seg] = &[
+    Seg::Move(13.6, 32.5),
+    Seg::Cubic(11.5, 26.0, 11.8, 17.5, 13.8, 14.0),
+    Seg::Quad(15.0, 12.4, 16.4, 13.8),
+    Seg::Cubic(20.0, 17.5, 23.0, 22.0, 24.6, 28.0),
+    Seg::Close,
+];
+/// The right ear up to its fold, the folded flap hanging outward, and the
+/// inner ear below the fold.
+const CORGI_EAR_R: &[Seg] = &[
+    Seg::Move(54.0, 38.0),
+    Seg::Cubic(57.0, 28.0, 56.6, 21.0, 55.4, 16.6),
+    Seg::Line(48.6, 13.6),
+    Seg::Cubic(44.0, 18.0, 38.0, 22.0, 35.0, 28.0),
+    Seg::Close,
+];
+const CORGI_FLAP: &[Seg] = &[
+    Seg::Move(55.4, 16.6),
+    Seg::Line(48.6, 13.6),
+    Seg::Cubic(52.0, 11.6, 57.5, 13.0, 61.8, 19.8),
+    Seg::Quad(63.4, 22.6, 61.0, 23.4),
+    Seg::Cubic(59.0, 23.4, 57.4, 20.0, 55.4, 16.6),
+    Seg::Close,
+];
+const CORGI_IN_R: &[Seg] = &[
+    Seg::Move(50.4, 32.5),
+    Seg::Cubic(52.5, 26.0, 52.6, 21.5, 52.0, 18.6),
+    Seg::Line(48.6, 17.0),
+    Seg::Cubic(45.6, 20.6, 41.4, 23.6, 39.4, 28.0),
+    Seg::Close,
+];
+/// The white blaze down the forehead to the nose.
+const CORGI_BLAZE: &[Seg] = &[
+    Seg::Move(29.0, 26.0),
+    Seg::Quad(32.0, 24.6, 35.0, 26.0),
+    Seg::Line(35.4, 40.0),
+    Seg::Quad(34.0, 44.6, 32.0, 44.6),
+    Seg::Quad(30.0, 44.6, 28.6, 40.0),
+    Seg::Close,
+];
+const CORGI_NOSE: &[Seg] = &[
+    Seg::Move(29.7, 46.2),
+    Seg::Quad(32.0, 45.1, 34.3, 46.2),
+    Seg::Quad(34.5, 48.0, 32.0, 49.0),
+    Seg::Quad(29.5, 48.0, 29.7, 46.2),
+    Seg::Close,
+];
+const CORGI_TONGUE: &[Seg] = &[
+    Seg::Move(30.9, 51.4),
+    Seg::Quad(32.0, 51.1, 33.1, 51.4),
+    Seg::Quad(33.4, 54.4, 32.0, 54.6),
+    Seg::Quad(30.6, 54.4, 30.9, 51.4),
+    Seg::Close,
+];
+/// The "w" mouth under the nose. Open figures: `path` draws them as lines,
+/// never filled.
+const CORGI_MOUTH: &[Seg] = &[
+    Seg::Move(32.0, 48.8),
+    Seg::Line(32.0, 50.4),
+    Seg::Move(29.3, 50.2),
+    Seg::Quad(30.65, 52.0, 32.0, 50.4),
+    Seg::Quad(33.35, 52.0, 34.7, 50.2),
+];
+/// Each ear turns and stretches about its base: left, right.
+pub const CORGI_PIVOTS: [(f32, f32); 2] = [(19.0, 31.0), (45.0, 31.0)];
+pub const CORGI_EAR_STROKE: f32 = 2.5;
+pub const CORGI_MOUTH_W: f32 = 1.2;
+pub const CORGI_TONGUE_RGB: u32 = 0xE8818F;
+/// The white ovals under the blaze: muzzle, two cheeks, chin (cx, cy, rx, ry).
+pub const CORGI_WHITE: [(f32, f32, f32, f32); 4] =
+    [(32.0, 47.6, 5.0, 4.5), (25.2, 53.0, 7.4, 7.4), (38.8, 53.0, 7.4, 7.4), (32.0, 59.5, 17.0, 4.5)];
+pub const CORGI_BLUSH: [(f32, f32, f32, f32); 2] = [(13.6, 49.2, 3.8, 2.4), (50.4, 49.2, 3.8, 2.4)];
+/// Merle's patches on the head: cx, cy, rx, ry, turn (deg).
+pub const CORGI_PATCHES: [(f32, f32, f32, f32, f32); 3] =
+    [(15.0, 33.0, 6.5, 4.6, -20.0), (49.0, 37.0, 3.6, 2.8, 0.0), (44.5, 30.5, 2.4, 1.8, 0.0)];
+/// The face group (white, blush, nose, mouth, tongue) slides this share of
+/// the eyes' slide across and down (the sheet's `fx * 0.7`, `fy * 0.5`).
+pub const CORGI_MUZZLE_SLIDE: (f32, f32) = (0.7, 0.5);
+/// The wave paw: centre and radii, the sock (cx, cy, rx, ry), the turn's
+/// pivot, its turn at rest and per unit of swing (deg).
+pub const CORGI_PAW: (f32, f32, f32, f32) = (55.0, 45.0, 4.6, 6.4);
+pub const CORGI_SOCK: (f32, f32, f32, f32) = (55.0, 41.8, 4.2, 3.2);
+pub const CORGI_PAW_PIVOT: (f32, f32) = (55.0, 51.0);
+pub const CORGI_PAW_TURN: (f32, f32) = (-18.0, 22.0);
+pub const CORGI_TWITCH_DEG: f32 = 10.0;
+pub const CORGI_DANCE_DEG: f32 = 6.0;
+/// The shared yawning mouth (`robot::YAWN_MOUTH`, y 44.9..52.1) would cover
+/// the corgi's nose (down to y 49): on the corgi it sits this much lower,
+/// its top at the nose's bottom, and moves with the nose.
+pub const CORGI_YAWN_DY: f32 = 4.1;
+// The mini face (peek pill and Jadi muka).
+/// The muzzle, nose and mouth sit this much higher on the mini face than on
+/// the head, so they fit the 34 x 14 pill with the full look down.
+pub const CORGI_MINI_DY: f32 = -2.4;
+/// The blaze's strip up past the pill's and the notch's top: x, y, w, h.
+pub const CORGI_STRIP: (f32, f32, f32, f32) = (29.2, 14.0, 5.6, 16.0);
+pub const CORGI_MINI_BLUSH: [(f32, f32); 2] = [(18.75, 44.0), (45.25, 44.0)];
+pub const CORGI_MINI_BLUSH_R: f32 = 2.2;
+/// Merle's patches on the mini face, as dots (the sheet's `faceMarks` ovals).
+pub const CORGI_MINI_PATCHES: [(f32, f32, f32); 3] = [(13.0, 33.0, 5.0), (51.0, 36.0, 3.5), (-8.0, 45.0, 4.2)];
+
+/// The corgi's ear pose: `up` stretches both from their pivot by
+/// `1 + up / 26`; `left_deg` and `right_deg` turn each outward.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CorgiEars {
+    pub up: f32,
+    pub left_deg: f32,
+    pub right_deg: f32,
+}
+
+/// The corgi's ears for `expr`: the sheet's `EARS` table keyed by face (Alert
+/// up 4; Sleep 24 deg out, Sad 32, Happy 6; the sleep reminder's Drowsy and
+/// Yawn 12, Doze 19; every other face 0). On top: the dance's bounce
+/// (`CORGI_DANCE_DEG * |sin beat|` on Music and Sing), `pose.ear_flap` (the
+/// happy notice's flap, a story's bounce), and the blink's twitch
+/// (`CORGI_TWITCH_DEG` on the left ear while the eyes are shut, only on the
+/// faces whose ears stand: Idle, Focus, Alert, Think, Typing).
+pub fn corgi_ears(expr: Expr, pose: &Pose) -> CorgiEars {
+    let (up, rot) = match expr {
+        Expr::Alert => (4.0, 0.0),
+        Expr::Sleep => (0.0, 24.0),
+        Expr::Sad => (0.0, 32.0),
+        Expr::Happy => (0.0, 6.0),
+        Expr::Drowsy | Expr::Yawn => (0.0, 12.0),
+        Expr::Doze => (0.0, 19.0),
+        _ => (0.0, 0.0),
+    };
+    let dance = if pose.dancing && matches!(expr, Expr::Music | Expr::Sing) {
+        CORGI_DANCE_DEG * pose.beat.sin().abs()
+    } else {
+        0.0
+    };
+    let both = rot + dance + pose.ear_flap;
+    let stands = matches!(expr, Expr::Idle | Expr::Focus | Expr::Alert | Expr::Think | Expr::Typing);
+    let twitch = if pose.blink && stands { CORGI_TWITCH_DEG } else { 0.0 };
+    CorgiEars { up, left_deg: both + twitch, right_deg: both }
+}
+
+/// The ear's transform, grid to grid: the sheet's `rotate(r piv)
+/// translate(0 py) scale(1 s) translate(0 -py)`, positive degrees clockwise
+/// as in SVG and Direct2D (the left ear turns by `-left_deg`). The painter
+/// and the outline share it.
+pub fn corgi_ear_xf(left: bool, ears: CorgiEars) -> Matrix3x2 {
+    let (px, py) = CORGI_PIVOTS[usize::from(!left)];
+    let turn = if left { -ears.left_deg } else { ears.right_deg };
+    Matrix3x2::translation(0.0, -py)
+        * Matrix3x2::scale(1.0, 1.0 + ears.up / 26.0)
+        * Matrix3x2::translation(0.0, py)
+        * Matrix3x2::rotation_around(turn, Vector2::new(px, py))
+}
+
+/// The tongue shows on Happy, or as a story says (`pose.tongue`); never on
+/// the yawn, whose open mouth has none.
+pub fn tongue_out(expr: Expr, pose: &Pose) -> bool {
+    expr != Expr::Yawn && pose.tongue.unwrap_or(expr == Expr::Happy)
+}
+
+/// The wave paw's turn about `CORGI_PAW_PIVOT`, in degrees.
+pub fn corgi_paw_turn(pose: &Pose) -> f32 {
+    CORGI_PAW_TURN.0 + CORGI_PAW_TURN.1 * if pose.waving { pose.wave } else { 0.0 }
+}
+
+/// `m` applied to a point (row vector, as Direct2D).
+fn apply(m: &Matrix3x2, (x, y): (f32, f32)) -> (f32, f32) {
+    (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32)
+}
+
+/// Grid points of the corgi's head, both ears and the folded flap at their
+/// pose (each with its `CORGI_EAR_STROKE`), and the wave paw on `Expr::Wave`;
+/// the clamp tests and the halo read it.
+pub fn corgi_outline(expr: Expr, pose: &Pose) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     sample(CORGI_HEAD, 16, &mut out);
+    let ears = corgi_ears(expr, pose);
+    let r = CORGI_EAR_STROKE / 2.0;
+    for (left, shapes) in [(true, &[CORGI_EAR_L][..]), (false, &[CORGI_EAR_R, CORGI_FLAP][..])] {
+        let xf = corgi_ear_xf(left, ears);
+        for segs in shapes {
+            let mut pts = Vec::new();
+            sample(segs, 12, &mut pts);
+            for p in pts {
+                let (x, y) = apply(&xf, p);
+                for k in 0..8 {
+                    let g = k as f32 * std::f32::consts::FRAC_PI_4;
+                    out.push((x + r * g.cos(), y + r * g.sin()));
+                }
+            }
+        }
+    }
+    if expr == Expr::Wave {
+        let (cx, cy, rx, ry) = CORGI_PAW;
+        let pivot = Vector2::new(CORGI_PAW_PIVOT.0, CORGI_PAW_PIVOT.1);
+        let turn = Matrix3x2::rotation_around(corgi_paw_turn(pose), pivot);
+        for k in 0..16 {
+            let g = k as f32 * std::f32::consts::PI / 8.0;
+            out.push(apply(&turn, (cx + rx * g.cos(), cy + ry * g.sin())));
+        }
+    }
     out
 }
 
@@ -1107,6 +1308,115 @@ mod tests {
         let (l, r) = o.iter().fold((f32::MAX, f32::MIN), |(l, r), p| (l.min(p.0), r.max(p.0)));
         assert!(l < 3.0 && r > 61.0, "arms reach the sides: {l}..{r}");
         assert!(o.iter().any(|p| p.1 < 10.0)); // the mantle top
+    }
+
+    #[test]
+    fn the_corgi_ears_carry_the_mood() {
+        use std::f32::consts::FRAC_PI_2;
+        let p = Pose::default();
+        let e = |x| corgi_ears(x, &p);
+        let ears = |up, l, r| CorgiEars { up, left_deg: l, right_deg: r };
+        assert_eq!(e(Expr::Idle), ears(0.0, 0.0, 0.0));
+        assert_eq!(e(Expr::Alert), ears(4.0, 0.0, 0.0));
+        assert_eq!(e(Expr::Sleep), ears(0.0, 24.0, 24.0));
+        assert_eq!(e(Expr::Sad), ears(0.0, 32.0, 32.0));
+        assert_eq!(e(Expr::Happy), ears(0.0, 6.0, 6.0));
+        for x in [Expr::Focus, Expr::Music, Expr::Sing, Expr::Think, Expr::Wave, Expr::Typing] {
+            assert_eq!(e(x), e(Expr::Idle), "{x:?}");
+        }
+        // The dance bounces both ears out with the beat, on Music and Sing only.
+        let dancing = Pose { dancing: true, beat: FRAC_PI_2, ..p };
+        assert_eq!(corgi_ears(Expr::Music, &dancing), ears(0.0, 6.0, 6.0));
+        assert_eq!(corgi_ears(Expr::Sing, &Pose { beat: -FRAC_PI_2, ..dancing }), ears(0.0, 6.0, 6.0));
+        assert_eq!(corgi_ears(Expr::Idle, &dancing), e(Expr::Idle));
+        // The flap and a story's bounce add to both ears, either way.
+        assert_eq!(corgi_ears(Expr::Happy, &Pose { ear_flap: 26.0, ..p }), ears(0.0, 32.0, 32.0));
+        assert_eq!(corgi_ears(Expr::Idle, &Pose { ear_flap: -5.0, ..p }), ears(0.0, -5.0, -5.0));
+        // The twitch: the standing left ear only, only while shut.
+        let shut = Pose { blink: true, ..p };
+        for x in [Expr::Idle, Expr::Focus, Expr::Alert, Expr::Think, Expr::Typing] {
+            let (o, s) = (e(x), corgi_ears(x, &shut));
+            assert_eq!(s, CorgiEars { left_deg: o.left_deg + 10.0, ..o }, "{x:?}");
+        }
+        for x in [Expr::Sad, Expr::Sleep, Expr::Happy, Expr::Music, Expr::Sing, Expr::Wave] {
+            assert_eq!(corgi_ears(x, &shut), e(x), "{x:?}");
+        }
+    }
+
+    /// The sleep reminder's hours turn the ears out toward Sleep's 24.
+    #[test]
+    fn the_corgi_ears_droop_by_the_hour() {
+        let p = Pose::default();
+        let rot = |x| {
+            let e = corgi_ears(x, &p);
+            assert_eq!((e.up, e.left_deg), (0.0, e.right_deg), "{x:?}");
+            e.right_deg
+        };
+        assert_eq!([Expr::Drowsy, Expr::Yawn, Expr::Doze, Expr::Sleep].map(rot), [12.0, 12.0, 19.0, 24.0]);
+        // Drowsy's slow blinks do not twitch an ear that is already out.
+        let shut = Pose { blink: true, ..p };
+        for x in [Expr::Drowsy, Expr::Yawn, Expr::Doze] {
+            assert_eq!(corgi_ears(x, &shut), corgi_ears(x, &p), "{x:?}");
+        }
+    }
+
+    #[test]
+    fn the_ear_transform_stretches_and_turns_about_the_pivot() {
+        let at = |m: Matrix3x2, (x, y): (f32, f32)| (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32);
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        let rest = CorgiEars { up: 0.0, left_deg: 0.0, right_deg: 0.0 };
+        for left in [true, false] {
+            let pivot = CORGI_PIVOTS[usize::from(!left)];
+            assert!(near(at(corgi_ear_xf(left, rest), (14.5, 6.5)), (14.5, 6.5)));
+            assert!(near(at(corgi_ear_xf(left, CorgiEars { up: 4.0, ..rest }), pivot), pivot));
+        }
+        // Up 4 stretches by 1 + 4/26 from the pivot's y.
+        let up = at(corgi_ear_xf(true, CorgiEars { up: 4.0, ..rest }), (19.0, 5.0));
+        assert!(near(up, (19.0, 31.0 - 26.0 * (1.0 + 4.0 / 26.0))));
+        // Outward: the left tip goes left, the right flap's tip goes right and down.
+        let l = at(corgi_ear_xf(true, CorgiEars { left_deg: 10.0, ..rest }), (14.5, 6.5));
+        assert!(near(l, (10.314, 7.654)), "{l:?}");
+        let r = at(corgi_ear_xf(false, CorgiEars { right_deg: 32.0, ..rest }), (63.4, 22.6));
+        assert!(near(r, (65.055, 33.627)), "{r:?}");
+    }
+
+    #[test]
+    fn the_tongue_is_out_on_happy_unless_a_story_says_otherwise() {
+        let p = Pose::default();
+        assert!(tongue_out(Expr::Happy, &p));
+        for x in Expr::ALL.into_iter().filter(|x| *x != Expr::Happy) {
+            assert!(!tongue_out(x, &p), "{x:?}");
+        }
+        assert!(tongue_out(Expr::Idle, &Pose { tongue: Some(true), ..p }));
+        assert!(!tongue_out(Expr::Happy, &Pose { tongue: Some(false), ..p }));
+        // The yawn's open mouth has no tongue, whatever a story says.
+        assert!(!tongue_out(Expr::Yawn, &Pose { tongue: Some(true), ..p }));
+    }
+
+    #[test]
+    fn the_corgi_outline_holds_the_head_the_ears_and_the_paw() {
+        use crate::ui::robot::FLAP_DEG;
+        let b = |x, p: &Pose| {
+            corgi_outline(x, p).iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, q| {
+                (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1))
+            })
+        };
+        let p = Pose::default();
+        let idle = b(Expr::Idle, &p);
+        assert!((idle.0 - 7.0).abs() < 0.3, "the head's left: {idle:?}");
+        assert!(idle.1 > 6.0 && idle.1 < 7.5, "the ear tips with their stroke: {idle:?}");
+        assert!(idle.2 > 63.0 && idle.2 < 64.5, "the folded flap: {idle:?}");
+        assert!((idle.3 - 58.5).abs() < 1e-3, "the chin: {idle:?}");
+        assert!(b(Expr::Alert, &p).1 < 4.0, "the Alert ears stand taller");
+        let sad = b(Expr::Sad, &p);
+        assert!(sad.0 < 1.5 && sad.2 > 65.5 && sad.2 < 67.0, "{sad:?}");
+        assert_eq!(b(Expr::Happy, &Pose { ear_flap: FLAP_DEG, ..p }), sad, "a flapping happy corgi reaches as far as a sad one");
+        // The wave paw stays left of x 61 at every swing.
+        for wave in [-1.0, 0.0, 1.0] {
+            let w = b(Expr::Wave, &Pose { waving: true, wave, ..p });
+            assert!(w.2 < 64.5, "{wave}: {w:?}");
+            assert!(corgi_outline(Expr::Wave, &Pose { waving: true, wave, ..p }).len() > corgi_outline(Expr::Idle, &p).len());
+        }
     }
 
     #[test]
