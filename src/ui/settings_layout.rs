@@ -3743,7 +3743,7 @@ const ACC_TILE: f32 = 54.0;
 const ACC_ROW_H: f32 = ROW_H + ACC_TILE + BLOCK_PAD;
 const ACC_ROW_GAP: f32 = BLOCK_PAD;
 /// The least room between two accessory tiles in one row; below it they
-/// wrap into rows of `ACC_PER_ROW`.
+/// wrap into rows of `ACC_PER_ROW`: eleven make 6 + 5, no orphan last tile.
 const ACC_GAP_MIN: f32 = GAP;
 const ACC_PER_ROW: usize = 6;
 /// The "Maskot" row: its tiles with 12 px above and below.
@@ -12761,11 +12761,11 @@ mod tests {
                         Some(Hit::CatAccessory(*v))
                     );
                 }
-                for (row, five) in tiles.chunks(ACC_PER_ROW).enumerate() {
-                    for (_, r) in five {
-                        assert_eq!(r.y, five[0].1.y, "row {row}");
+                for (row, six) in tiles.chunks(ACC_PER_ROW).enumerate() {
+                    for (_, r) in six {
+                        assert_eq!(r.y, six[0].1.y, "row {row}");
                     }
-                    for pair in five.windows(2) {
+                    for pair in six.windows(2) {
                         assert!(pair[0].1.right() < pair[1].1.x, "apart");
                     }
                 }
@@ -12937,6 +12937,34 @@ mod tests {
                     });
                     assert_eq!(picks.count(), 0);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn eleven_accessory_tiles_wrap_six_then_five() {
+        assert_eq!(CatAccessory::ALL.len(), 11);
+        assert_eq!(accessory_per_row(456.0, 11), 6);
+        assert_eq!(accessory_per_row(673.0, 11), 6);
+        assert_eq!(accessory_per_row(674.0, 11), 11);
+        assert_eq!(accessory_per_row(728.0, 11), 11);
+        for lang in [Lang::Id, Lang::En] {
+            for (w, h, want) in [(CLIENT_W, CLIENT_H, vec![6, 5]), (1400.0, 900.0, vec![11])] {
+                let s = State { lang, robot: true, cat_accessory: CatAccessory::Bandana, ..states()[0].clone() };
+                let l = layout_for(s, Section::Cat, w, h);
+                let acc = accessory_tiles(&l);
+                let order: Vec<CatAccessory> = acc.iter().map(|(v, _)| *v).collect();
+                assert_eq!(order, CatAccessory::ALL);
+                let mut rows: Vec<f32> = acc.iter().map(|(_, r)| r.y).collect();
+                rows.dedup();
+                let counts: Vec<usize> = rows.iter().map(|y| acc.iter().filter(|(_, r)| r.y == *y).count()).collect();
+                assert_eq!(counts, want, "{lang:?} {w}");
+                if want.len() > 1 {
+                    assert_eq!(acc[6].1.x, acc[0].1.x, "the columns line up");
+                }
+                // The chosen one is named "Bandana" in both languages.
+                assert_eq!(text(lang, accessory_key(CatAccessory::Bandana)), "Bandana");
+                assert!(l.texts.iter().any(|t| t.text == "Bandana"), "{lang:?}");
             }
         }
     }

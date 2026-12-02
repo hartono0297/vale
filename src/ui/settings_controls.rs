@@ -2566,6 +2566,20 @@ mod tests {
     }
 
     #[test]
+    fn the_bandana_tile_shows_the_neckerchief_on_every_mascot() {
+        let near = |px: &[u8]| {
+            let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+            (r - 0xD2).abs() <= 6 && (g - 0x3F).abs() <= 6 && (b - 0x6A).abs() <= 6
+        };
+        for &mascot in Mascot::ALL {
+            let with = render_cat(1.0, CatLook { mascot, accessory: CatAccessory::Bandana, ..CatLook::default() }, 0x2A2140);
+            let without = render_cat(1.0, CatLook { mascot, ..CatLook::default() }, 0x2A2140);
+            assert!(with.chunks(4).filter(|p| near(p)).count() > 20, "{mascot:?}");
+            assert_eq!(without.chunks(4).filter(|p| near(p)).count(), 0, "{mascot:?}");
+        }
+    }
+
+    #[test]
     fn preview_bars_fit_the_equalizer_box() {
         let tallest = PREVIEW_BARS.into_iter().fold(0.0, f32::max);
         assert_eq!(tallest, super::super::geometry::BAR_MAX_H);
