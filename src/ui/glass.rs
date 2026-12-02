@@ -1,9 +1,14 @@
 //! Kaca, the glass notch fill: the value ranges the config reads, the
-//! backdrop blur pipeline and the small-state tint.
+//! backdrop blur pipeline, the small-state tint, what a frame asks of the
+//! renderer and the screen rect a capture covers.
 
+use super::geometry::ShapeRect;
 use super::mascot::mix;
-use crate::theme::Palette;
+use crate::theme::{Accent, Palette};
 use super::notch_colour::{contrast, CREAM, INK};
+
+/// A rect on the screen: (left, top, right, bottom), physical px.
+pub type ScreenRect = (i32, i32, i32, i32);
 
 pub const GLASS_TINT_MIN: u8 = 15;
 pub const GLASS_TINT_MAX: u8 = 80;
@@ -21,6 +26,143 @@ pub const SMALL_STEP: f32 = 0.05;
 pub const SMALL_TARGET: f32 = 4.8;
 pub const PLATE_RGB: u32 = 0xFFFBF5;
 pub const PLATE_ALPHA: f32 = 0.72;
+
+/// The rim: a white line `RIM_W` dip wide inside the edge at this alpha
+/// (times the glass share). On a Notch it is clear down to `RIM_FROM` of
+/// the height and full from `RIM_FULL`, so the island still hangs from the
+/// screen edge.
+pub const RIM_ALPHA: f32 = 0.7;
+pub const RIM_W: f32 = 1.0;
+pub const RIM_FROM: f32 = 0.18;
+pub const RIM_FULL: f32 = 0.45;
+/// The white sheen fading up from the bottom edge, at the rim's alpha.
+pub const SHEEN_H: f32 = 14.0;
+/// The faint fringes inside the left and right edges: their colour and
+/// alpha (times the glass share), fading out over `FRINGE_W` dip.
+pub const FRINGE_W: f32 = 3.0;
+pub const FRINGE_LEFT: (u32, f32) = (0xFF96BE, 0.55);
+pub const FRINGE_RIGHT: (u32, f32) = (0x6EC8FF, 0.6);
+
+/// A Notch's rim from top to bottom as (position, alpha) stops at `rim`.
+pub fn rim_stops(rim: f32) -> [(f32, f32); 4] {
+    [(0.0, 0.0), (RIM_FROM, 0.0), (RIM_FULL, rim), (1.0, rim)]
+}
+
+/// What a glass frame asks of the renderer (`render::Frame::glass`). It is
+/// drawn only while the renderer holds a backdrop (`Renderer::set_backdrop`);
+/// without one the island draws as if `glass` were `None`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassFrame {
+    /// How far the fill is glass (0..=1), morphing like the fill: the solid
+    /// fill fades by `1 - share`, the glass layers come in by `share`, and
+    /// the Notch's shoulders shrink to 0 (`geometry::glass_shoulder`).
+    pub share: f32,
+    /// The small states' tint: `small_tint` over `darkest` (the slider's
+    /// until a backdrop exists).
+    pub tint: f32,
+    /// The open panel's tint, the slider's. The renderer blends the two by
+    /// how far the panel is open (`blend_tint`).
+    pub panel_tint: f32,
+    /// The darkest backdrop pixel under the small state's shape
+    /// (`darkest_within`), the one `tint` was made for.
+    pub darkest: u32,
+    /// The accent the light palette is made for (`theme::glass_palette`).
+    pub accent: Accent,
+}
+
+/// What a frame asks of the renderer for Kaca: nothing at share 0 or for
+/// Jadi muka; otherwise the panel tint is the slider's and the small states'
+/// is `small_tint` over `darkest` (the slider's until a backdrop exists).
+pub fn frame(share: f32, face: bool, glass_tint: u8, darkest: Option<u32>, accent: Accent) -> Option<GlassFrame> {
+    if share <= 0.0 || face {
+        return None;
+    }
+    let slider = f32::from(glass_tint) / 100.0;
+    Some(GlassFrame {
+        share,
+        tint: darkest.map_or(slider, |d| small_tint(d, glass_tint)),
+        panel_tint: slider,
+        darkest: darkest.unwrap_or(0x000000),
+        accent,
+    })
+}
+
+/// The tint drawn while the island morphs between a small state and the
+/// panel: `small` closed, `panel` fully open, in between by `panel_share`
+/// (cut to 0..=1), so neither the open nor the close jumps.
+pub fn blend_tint(small: f32, panel: f32, panel_share: f32) -> f32 {
+    let t = if panel_share.is_nan() { 0.0 } else { panel_share.clamp(0.0, 1.0) };
+    small + (panel - small) * t
+}
+
+/// The margin round a backdrop capture, in physical px: the reach of the
+/// 3-pass box blur in full-size pixels, so the blur at the island's edge
+/// sees what lies past it.
+pub fn pad(glass_blur: u8) -> i32 {
+    (3 * blur_radius(glass_blur) * DOWNSCALE) as i32
+}
+
+/// `shape` (logical px in a window whose top-left is `origin` at `scale`)
+/// on the screen, rounded outward.
+pub fn on_screen(origin: (i32, i32), scale: f32, shape: ShapeRect) -> ScreenRect {
+    let px = |v: f32| v * scale;
+    (
+        origin.0 + px(shape.x).floor() as i32,
+        origin.1 + px(shape.y).floor() as i32,
+        origin.0 + px(shape.x + shape.w).ceil() as i32,
+        origin.1 + px(shape.y + shape.h).ceil() as i32,
+    )
+}
+
+/// The overlap of `a` and `b`; empty (right <= left or bottom <= top) when
+/// they do not meet.
+pub fn clip(a: ScreenRect, b: ScreenRect) -> ScreenRect {
+    let (l, t) = (a.0.max(b.0), a.1.max(b.1));
+    (l, t, a.2.min(b.2).max(l), a.3.min(b.3).max(t))
+}
+
+/// The screen rect a backdrop for `shape` covers: the shape on screen,
+/// padded by `pad` and clipped to `monitor`, the island's monitor, so the
+/// blur's margin never reaches a neighbour monitor or the uncovered part of
+/// the virtual screen (which reads black).
+pub fn capture_rect(origin: (i32, i32), scale: f32, shape: ShapeRect, glass_blur: u8, monitor: ScreenRect) -> ScreenRect {
+    let (l, t, r, b) = on_screen(origin, scale, shape);
+    let pad = pad(glass_blur);
+    clip((l - pad, t - pad, r + pad, b + pad), monitor)
+}
+
+/// The smallest shape holding both `a` and `b` (its radius is `a`'s).
+pub fn shape_union(a: ShapeRect, b: ShapeRect) -> ShapeRect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    ShapeRect {
+        x,
+        y,
+        w: (a.x + a.w).max(b.x + b.w) - x,
+        h: (a.y + a.h).max(b.y + b.h) - y,
+        radius: a.radius,
+    }
+}
+
+/// The darkest pixel of `b` inside `rect` (screen px), the shape the small
+/// state's tint is for: the blur's margin round it does not count. The
+/// whole capture's `darkest` when `rect` misses the backdrop.
+pub fn darkest_within(b: &Backdrop, rect: ScreenRect) -> u32 {
+    let step = if b.step > 0.0 { b.step } else { 1.0 };
+    let span = |lo: i32, hi: i32, origin: i32, n: u32| {
+        let a = (((lo - origin) as f32 / step).floor().max(0.0) as u32).min(n);
+        let z = (((hi - origin) as f32 / step).ceil().max(0.0) as u32).min(n);
+        (a, z)
+    };
+    let (x0, x1) = span(rect.0, rect.2, b.origin.0, b.w);
+    let (y0, y1) = span(rect.1, rect.3, b.origin.1, b.h);
+    if x0 >= x1 || y0 >= y1 || b.bgra.len() < (b.w * b.h * 4) as usize {
+        return b.darkest;
+    }
+    darkest_of((y0..y1).flat_map(|y| {
+        let row = ((y * b.w + x0) * 4) as usize..((y * b.w + x1) * 4) as usize;
+        b.bgra[row].chunks_exact(4)
+    }))
+}
 
 /// Per-pass box radius in downscaled pixels for the blur slider.
 pub fn blur_radius(glass_blur: u8) -> u32 {
@@ -99,12 +241,17 @@ pub fn grade(bgra: &mut [u8], saturate: f32, brighten: f32) {
 
 /// 0xRRGGBB of the pixel with the lowest relative luminance.
 pub fn darkest(bgra: &[u8]) -> u32 {
+    darkest_of(bgra.chunks_exact(4))
+}
+
+/// `darkest` over BGRA pixels.
+fn darkest_of<'a>(pixels: impl Iterator<Item = &'a [u8]>) -> u32 {
     let lin = |c: u8| {
         let s = c as f32 / 255.0;
         if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
     };
     let mut best = (f32::MAX, 0u32);
-    for p in bgra.chunks_exact(4) {
+    for p in pixels {
         let l = 0.2126 * lin(p[2]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[0]);
         if l < best.0 {
             best = (l, (p[2] as u32) << 16 | (p[1] as u32) << 8 | p[0] as u32);
@@ -273,6 +420,86 @@ mod tests {
         assert_eq!((b.w, b.h, b.origin, b.generation), (4, 4, (100, 0), 7));
         assert!(contrast(b.darkest, 0x000000) < contrast(0xC8C8C8, 0x000000));
     }
+    #[test]
+    fn a_capture_is_clipped_to_the_islands_monitor() {
+        // (10, 0, 200 x 40) at 1.5 from (1000, 0) is (1015, 0)-(1315, 60);
+        // blur 36 is radius 9, so the pad is 3 * 9 * 4 = 108 physical px.
+        let s = ShapeRect { x: 10.0, y: 0.0, w: 200.0, h: 40.0, radius: 12.0 };
+        assert_eq!((pad(36), pad(8)), (108, 24));
+        assert_eq!(on_screen((1000, 0), 1.5, s), (1015, 0, 1315, 60));
+        // A monitor far bigger than the padded shape leaves it whole.
+        let huge = (-10_000, -10_000, 10_000, 10_000);
+        assert_eq!(capture_rect((1000, 0), 1.5, s, 36, huge), (907, -108, 1423, 168));
+        // The island's own monitor cuts the pad above its top edge and past
+        // its left edge, never reaching into the neighbour's pixels (or the
+        // uncovered part of the virtual screen).
+        let monitor = (960, 0, 2880, 1080);
+        assert_eq!(capture_rect((1000, 0), 1.5, s, 36, monitor), (960, 0, 1423, 168));
+        // A shorter neighbour on the right: the pad stops at the boundary.
+        let left = (-1920, 0, 1320, 900);
+        assert_eq!(capture_rect((1000, 0), 1.5, s, 36, left), (907, 0, 1320, 168));
+        // Rects that do not meet clip to an empty one.
+        let (l, t, r, b) = clip((0, 0, 10, 10), (20, 20, 30, 30));
+        assert!(r <= l || b <= t);
+    }
+
+    #[test]
+    fn a_morph_capture_covers_both_ends() {
+        let a = ShapeRect { x: 100.0, y: 0.0, w: 500.0, h: 300.0, radius: 20.0 };
+        let b = ShapeRect { x: 250.0, y: 0.0, w: 200.0, h: 40.0, radius: 12.0 };
+        let u = shape_union(a, b);
+        assert_eq!((u.x, u.y, u.w, u.h), (100.0, 0.0, 500.0, 300.0));
+        let c = ShapeRect { x: 50.0, w: 100.0, ..b };
+        let u = shape_union(c, b);
+        assert_eq!((u.x, u.y, u.w, u.h), (50.0, 0.0, 400.0, 40.0));
+    }
+
+    #[test]
+    fn darkest_looks_only_inside_the_shape() {
+        // 16 x 16 backdrop px from (100, 0), 4 physical px each; a black
+        // block in the top-left 4 x 4 backdrop px, the rest light grey.
+        let mut bgra = [200u8, 200, 200, 255].repeat(16 * 16);
+        for y in 0..4 { for x in 0..4 { let o = (y * 16 + x) * 4; bgra[o..o + 3].copy_from_slice(&[0, 0, 0]); } }
+        bgra[(10 * 16 + 10) * 4..][..3].copy_from_slice(&[90, 90, 90]);
+        let b = Backdrop { w: 16, h: 16, bgra, origin: (100, 0), step: 4.0, darkest: 0x123456, generation: 1 };
+        // The shape sits right of and below the black block, over the grey
+        // pixel at backdrop (10, 10): the black in the blur's margin does not count.
+        assert_eq!(darkest_within(&b, (100 + 32, 32, 100 + 60, 60)), 0x5A5A5A);
+        // A shape over the block finds it.
+        assert_eq!(darkest_within(&b, (100, 0, 100 + 8, 8)), 0x000000);
+        // A shape off the backdrop falls back to the whole capture's darkest.
+        assert_eq!(darkest_within(&b, (0, 0, 50, 50)), b.darkest);
+    }
+
+    #[test]
+    fn the_tint_blends_across_the_panel_morph_both_ways() {
+        let (small, panel) = (0.55, 0.20);
+        // Opening: the panel's share goes 0, 0.5, 1 with the morph.
+        let open: Vec<f32> = [0.0, 0.5, 1.0].iter().map(|&t| blend_tint(small, panel, t)).collect();
+        // Closing: it goes 1, 0.5, 0.
+        let close: Vec<f32> = [0.0, 0.5, 1.0].iter().map(|&t| blend_tint(small, panel, 1.0 - t)).collect();
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert!(near(open[0], small) && near(open[1], 0.375) && near(open[2], panel), "{open:?}");
+        assert!(near(close[0], panel) && near(close[1], 0.375) && near(close[2], small), "{close:?}");
+        // Out-of-range shares (a spring's overshoot) stay between the two.
+        assert!(near(blend_tint(small, panel, 1.2), panel) && near(blend_tint(small, panel, -0.1), small));
+    }
+
+    #[test]
+    fn glass_frame_follows_the_share() {
+        let acc = crate::theme::Accent::Sage;
+        assert_eq!(frame(0.0, false, 20, Some(0), acc), None);
+        // Jadi muka never gets glass.
+        assert_eq!(frame(1.0, true, 20, Some(0), acc), None);
+        let g = frame(0.4, false, 20, Some(0x000000), acc).unwrap();
+        assert_eq!((g.share, g.panel_tint, g.darkest, g.accent), (0.4, 0.20, 0x000000, acc));
+        // Small states take the adaptive tint over the darkest backdrop pixel.
+        assert_eq!(g.tint, small_tint(0x000000, 20));
+        assert!(g.tint > 0.20);
+        // Without a backdrop yet: the slider's tint.
+        assert_eq!(frame(1.0, false, 20, None, acc).unwrap().tint, 0.20);
+    }
+
     #[test] fn small_palette_falls_back_to_ink_over_black_and_keeps_colour_over_light() {
         let panel = crate::theme::glass_palette(crate::theme::Accent::Terracotta);
         let dark = mix(0x000000, CREAM, 0.55);

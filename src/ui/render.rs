@@ -125,21 +125,6 @@ pub use panel::arrange_paint::{
 };
 
 const SECONDARY_ALPHA: f32 = 0.7;
-/// Kaca's rim: a white line `GLASS_RIM_W` dip wide inside the edge at this
-/// alpha (times the glass share). On a Notch it is clear down to
-/// `GLASS_RIM_FROM` of the height and full from `GLASS_RIM_FULL`, so the
-/// island still hangs from the screen edge.
-const GLASS_RIM_ALPHA: f32 = 0.7;
-const GLASS_RIM_W: f32 = 1.0;
-const GLASS_RIM_FROM: f32 = 0.18;
-const GLASS_RIM_FULL: f32 = 0.45;
-/// The white sheen fading up from the bottom edge, at the rim's alpha.
-const GLASS_SHEEN_H: f32 = 14.0;
-/// The faint fringes inside the left and right edges: their colour and
-/// alpha (times the glass share), fading out over `GLASS_FRINGE_W` dip.
-const GLASS_FRINGE_W: f32 = 3.0;
-const GLASS_FRINGE_LEFT: (u32, f32) = (0xFF96BE, 0.55);
-const GLASS_FRINGE_RIGHT: (u32, f32) = (0x6EC8FF, 0.6);
 /// Decoded album art kept at once: one per size drawn (compact and media page).
 const ART_SLOTS: usize = 2;
 /// Shown for an instrumental gap and before the first lyric line.
@@ -365,27 +350,7 @@ pub struct Frame<'a> {
     pub glass: Option<GlassFrame>,
 }
 
-/// What a glass frame asks of the renderer (`Frame::glass`). It is drawn only
-/// while the renderer holds a backdrop (`Renderer::set_backdrop`); without
-/// one the island draws as if `glass` were `None`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlassFrame {
-    /// How far the fill is glass (0..=1), morphing like the fill: the solid
-    /// fill fades by `1 - share`, the glass layers come in by `share`, and
-    /// the Notch's shoulders shrink to 0 (`geometry::glass_shoulder`).
-    pub share: f32,
-    /// The cream tint's alpha (`glass_tint / 100` on the panel,
-    /// `glass::small_tint` for the small states).
-    pub tint: f32,
-    /// The open panel: the panel's light palette (and its plates) instead
-    /// of the small states' checked one.
-    pub panel: bool,
-    /// The island is the Pill style (the rim runs all the way round). The
-    /// renderer reads the style it is drawing; this mirrors it.
-    pub pill: bool,
-    /// The accent the light palette is made for (`theme::glass_palette`).
-    pub accent: Accent,
-}
+pub use super::glass::GlassFrame;
 
 /// What a running play asks of the renderer this frame: how the island is
 /// deformed, where the play stands (`Beat::spread` moves the mascot and the
@@ -1116,10 +1081,10 @@ pub struct Renderer {
     /// The closed island's content is being painted: the mascot's halo
     /// checks `notch_grad` (never the panel's mascot).
     notch_halo: std::cell::Cell<bool>,
-/// What the island's glass shows under the mascot on this frame (the
-/// tinted backdrop of a small state, the worst plate on the panel); `None`
-/// off glass. A pale coat gets a thin dark edge there, not the halo.
-glass_behind: std::cell::Cell<Option<u32>>,
+    /// What the island's glass shows under the mascot on this frame (the
+    /// tinted backdrop of a small state, the worst plate on the panel);
+    /// `None` off glass. A pale coat gets a thin dark edge there, not the halo.
+    glass_behind: std::cell::Cell<Option<u32>>,
     /// A story's share of the mascot's halo (`paint_story_mascot`), 1
     /// otherwise; Gradasi's halo is scaled by it like the see-through one.
     halo_scale: std::cell::Cell<f32>,
@@ -1458,7 +1423,7 @@ impl Renderer {
                 legible: std::cell::Cell::new(0.0),
                 notch_grad: std::cell::Cell::new(None),
                 notch_halo: std::cell::Cell::new(false),
-glass_behind: std::cell::Cell::new(None),
+                glass_behind: std::cell::Cell::new(None),
                 halo_scale: std::cell::Cell::new(1.0),
                 bottoms: std::cell::Cell::new(None),
                 cat: std::cell::Cell::new(CatLook::default()),
@@ -1575,14 +1540,17 @@ glass_behind: std::cell::Cell::new(None),
 
     /// The glass this frame draws, with the backdrop under it: `None` off
     /// glass, at share 0, or without a usable backdrop (then the island
-    /// draws as Solid). Its share and tint are cut to 0..=1.
+    /// draws as Solid). Its share and tints are cut to 0..=1.
     fn glass_of(&self, frame: &Frame) -> Option<(GlassFrame, &Backdrop)> {
         let g = frame.glass?;
         let b = self.backdrop.as_deref()?;
         let unit = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
         let share = unit(g.share);
         let usable = b.w > 0 && b.h > 0 && b.bgra.len() == b.w as usize * b.h as usize * 4;
-        (share > 0.0 && usable).then_some((GlassFrame { share, tint: unit(g.tint), ..g }, b))
+        (share > 0.0 && usable).then_some((
+            GlassFrame { share, tint: unit(g.tint), panel_tint: unit(g.panel_tint), ..g },
+            b,
+        ))
     }
 
     /// Drops the render target and everything made on it: Direct2D bitmaps
@@ -2722,6 +2690,19 @@ glass_behind: std::cell::Cell::new(None),
         Ok(())
     }
 
+    /// Light glass content: while panel content is drawn, the panel's
+    /// palette on its frosted plates (the worst plate under the mascot);
+    /// otherwise the small states' palette, checked against the tint as
+    /// drawn over the darkest pixel under the shape. Returns the palette
+    /// for the caller to put in place.
+    fn light_glass(&self, g: GlassFrame, panel: bool) -> Palette {
+        let light = theme::glass_palette(g.accent);
+        let behind = mix(g.darkest, notch_colour::CREAM, g.tint);
+        self.plates_on.set(panel);
+        self.glass_behind.set(Some(if panel { glass::worst_plate() } else { behind }));
+        if panel { light } else { glass::small_palette(light, behind) }
+    }
+
     /// Kaca's layers over the (fading) solid fill, every one filled or
     /// stroked through `island`, the island's own anti-aliased geometry,
     /// never a rectangle, so nothing shows past a rounded corner: the cream
@@ -2738,7 +2719,7 @@ glass_behind: std::cell::Cell::new(None),
         let target = self.target.as_ref().expect("target ensured by paint");
         let r = shape_rect(shape);
         let share = g.share;
-        let rim = GLASS_RIM_ALPHA * share;
+        let rim = glass::RIM_ALPHA * share;
         let at = |x: f32, y: f32| Vector2::new(x, y);
         unsafe {
             target.brush.SetColor(&color(notch_colour::CREAM, g.tint * share));
@@ -2748,7 +2729,7 @@ glass_behind: std::cell::Cell::new(None),
             let fading;
             let brush: &ID2D1Brush = match style {
                 Style::Notch => {
-                    let stops = [(0.0, 0.0), (GLASS_RIM_FROM, 0.0), (GLASS_RIM_FULL, rim), (1.0, rim)];
+                    let stops = glass::rim_stops(rim);
                     fading = self.glass_gradient(at(0.0, r.y), at(0.0, r.bottom()), 0xFFFFFF, &stops)?;
                     &fading
                 }
@@ -2758,9 +2739,9 @@ glass_behind: std::cell::Cell::new(None),
                 }
             };
             self.push_mask(island, 1.0);
-            target.rt.DrawGeometry(island, brush, 2.0 * GLASS_RIM_W, None);
+            target.rt.DrawGeometry(island, brush, 2.0 * glass::RIM_W, None);
             target.rt.PopLayer();
-            let sheen_top = r.bottom() - GLASS_SHEEN_H;
+            let sheen_top = r.bottom() - glass::SHEEN_H;
             let sheen = self.glass_gradient(
                 at(0.0, sheen_top),
                 at(0.0, r.bottom()),
@@ -2768,17 +2749,17 @@ glass_behind: std::cell::Cell::new(None),
                 &[(0.0, 0.0), (1.0, rim)],
             )?;
             target.rt.FillGeometry(island, &sheen, None);
-            let (pink, pink_alpha) = GLASS_FRINGE_LEFT;
+            let (pink, pink_alpha) = glass::FRINGE_LEFT;
             let left = self.glass_gradient(
                 at(r.x, 0.0),
-                at(r.x + GLASS_FRINGE_W, 0.0),
+                at(r.x + glass::FRINGE_W, 0.0),
                 pink,
                 &[(0.0, pink_alpha * share), (1.0, 0.0)],
             )?;
             target.rt.FillGeometry(island, &left, None);
-            let (cyan, cyan_alpha) = GLASS_FRINGE_RIGHT;
+            let (cyan, cyan_alpha) = glass::FRINGE_RIGHT;
             let right = self.glass_gradient(
-                at(r.right() - GLASS_FRINGE_W, 0.0),
+                at(r.right() - glass::FRINGE_W, 0.0),
                 at(r.right(), 0.0),
                 cyan,
                 &[(0.0, 0.0), (1.0, cyan_alpha * share)],
@@ -2973,9 +2954,8 @@ glass_behind: std::cell::Cell::new(None),
         self.halo_scale.set(1.0);
         // Kaca: how far the island is glass. Its geometry loses that much of
         // the shoulders, and over half way its content is drawn light.
-        let glass = self.glass_of(frame).map(|(g, b)| (g, b.darkest));
-        self.glass_share.set(glass.map_or(0.0, |(g, _)| g.share));
-        let light = glass.filter(|(g, _)| g.share > 0.5);
+        let glass = self.glass_of(frame).map(|(g, _)| g);
+        self.glass_share.set(glass.map_or(0.0, |g| g.share));
         let view = frame.view;
         let radius = corner_radius(style, shape);
         // A play draws the island from its deformed outline. Built before
@@ -3019,6 +2999,13 @@ glass_behind: std::cell::Cell::new(None),
             // shrink's does (`App::peek_mix` heads for 1 on its views).
             face: if face_style { frame.peek_mix.clamp(0.0, 1.0) } else { 0.0 },
         };
+        // The tint follows the panel's share of the morph: the small
+        // states' closed, the panel's open, blended while it opens or closes.
+        let glass = glass.map(|g| GlassFrame { tint: glass::blend_tint(g.tint, g.panel_tint, shares.panel), ..g });
+        let light = glass.filter(|g| g.share > 0.5);
+        // Panel content is drawn: the open panel, or the closing one fading
+        // out (`leaving`) under the view that follows.
+        let panel_drawn = matches!(view, View::Panel(_)) || frame.transit.leaving.is_some();
         let fill = self.island_fill_at(frame, shares);
         // The marks judged on the fill (the REC dot's ring) judge Jadi muka's
         // solid face too.
@@ -3077,21 +3064,10 @@ glass_behind: std::cell::Cell::new(None),
                 }
             }
         }
-        if let (Some((g, darkest)), Some(island)) = (glass, &glass_island) {
+        if let (Some(g), Some(island)) = (glass, &glass_island) {
             self.paint_glass(style, shape, island, g)?;
-            if let Some((g, _)) = light {
-                let panel = theme::glass_palette(g.accent);
-                self.plates_on.set(g.panel);
-                self.glass_behind.set(Some(if g.panel {
-                    glass::worst_plate()
-                } else {
-                    mix(darkest, notch_colour::CREAM, g.tint)
-                }));
-                self.palette = if g.panel {
-                    panel
-                } else {
-                    glass::small_palette(panel, mix(darkest, notch_colour::CREAM, g.tint))
-                };
+            if let Some(g) = light {
+                self.palette = self.light_glass(g, panel_drawn);
             }
         }
         let shows_face = notch_colour::shows_face(frame.notch_style, view);
@@ -3170,6 +3146,14 @@ glass_behind: std::cell::Cell::new(None),
             Some(page) => self.paint_leaving_panel(style, shape, frame, page),
             None => Ok(()),
         };
+        // The closing panel kept its plates; the view that follows sits on
+        // the glass itself.
+        if let Some(g) = light
+            && panel_drawn
+            && !matches!(view, View::Panel(_))
+        {
+            self.palette = self.light_glass(g, false);
+        }
         // Gradasi: the view's marks are checked against the closed bottom
         // colour (an accent under 3:1 turns to the text colour, a mascot
         // under 3:1 gets its halo, the REC dot its ring). Restored once the
@@ -6395,8 +6379,7 @@ fn panel_share(style: Style, shape: ShapeRect, frame: &Frame) -> f32 {
     ((shape.h - floor) / (full - floor)).clamp(0.0, 1.0)
 }
 
-/// 0xRRGGBB plus alpha as a Direct2D color (straight alpha; Direct2D premultiplies).
-/// The backdrop's brush transform `(k, dx, dy)`: backdrop pixel `bx` sits
+/// Kaca's backdrop brush transform `(k, dx, dy)`: backdrop pixel `bx` sits
 /// at window dip `dx + bx * k` (and the same for y), for a window whose
 /// top-left is `win_origin` in physical screen px at `scale`.
 pub fn backdrop_brush_transform(b: &Backdrop, win_origin: (i32, i32), scale: f32) -> (f32, f32, f32) {
@@ -6406,6 +6389,7 @@ pub fn backdrop_brush_transform(b: &Backdrop, win_origin: (i32, i32), scale: f32
     (k, dx, dy)
 }
 
+/// 0xRRGGBB plus alpha as a Direct2D color (straight alpha; Direct2D premultiplies).
 fn color(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
     let channel = |shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
     D2D1_COLOR_F {
@@ -8287,9 +8271,10 @@ mod tests {
         }
     }
 
-    /// The frame on glass: `share` of the way, tinted `tint`, as a panel or not.
-    fn on_glass(share: f32, tint: f32, panel: bool) -> GlassFrame {
-        GlassFrame { share, tint, panel, pill: false, accent: Accent::Terracotta }
+    /// The frame on glass: `share` of the way, tinted `tint` both closed and
+    /// open, over a black darkest pixel.
+    fn on_glass(share: f32, tint: f32) -> GlassFrame {
+        GlassFrame { share, tint, panel_tint: tint, darkest: 0x000000, accent: Accent::Terracotta }
     }
 
     /// The island in `style` over `s` (no content: `View::Hidden`) on a red
@@ -8323,7 +8308,7 @@ mod tests {
         for style in [Style::Notch, Style::Pill] {
             let s = shape_for(style, ShapeKind::Panel);
             for scale in [1.0, 1.25, 1.5] {
-                let px = glass_painted(style, s, scale, Some(on_glass(1.0, 0.2, true)));
+                let px = glass_painted(style, s, scale, Some(on_glass(1.0, 0.2)));
                 // Something was drawn: the middle is opaque.
                 let (mx, my) = ((s.x + s.w / 2.0) * scale, (s.y + s.h / 2.0) * scale);
                 assert_eq!(px.alpha(mx as usize, my as usize), 255.0, "{style:?} at {scale}");
@@ -8359,12 +8344,12 @@ mod tests {
     #[test]
     fn glass_panel_shows_the_backdrop_through_the_tint() {
         let s = shape_for(Style::Notch, ShapeKind::Panel);
-        let px = glass_painted(Style::Notch, s, 1.0, Some(on_glass(1.0, 0.2, true)));
+        let px = glass_painted(Style::Notch, s, 1.0, Some(on_glass(1.0, 0.2)));
         let want = mix(0xFF0000, notch_colour::CREAM, 0.2);
         let got = rgb_at(&px, 1.0, s.x + s.w / 2.0, s.y + s.h / 2.0);
         assert!(near_rgb(got, want, 12), "{got:06X} vs {want:06X}");
         // Half way: the solid fill and the glass share the pixel.
-        let half = glass_painted(Style::Notch, s, 1.0, Some(on_glass(0.5, 0.2, true)));
+        let half = glass_painted(Style::Notch, s, 1.0, Some(on_glass(0.5, 0.2)));
         let got = rgb_at(&half, 1.0, s.x + s.w / 2.0, s.y + s.h / 2.0);
         assert!(!near_rgb(got, want, 12), "{got:06X}");
         // Without glass the island is drawn as ever, shoulders and all.
@@ -8390,7 +8375,7 @@ mod tests {
         let mut r = renderer();
         r.set_backdrop(Some(Arc::new(flat_backdrop(0x000000, 8, 1))));
         let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
-        let glass = GlassFrame { share: 1.0, tint: 0.15, panel: true, pill: false, accent: Accent::Terracotta };
+        let glass = GlassFrame { share: 1.0, tint: 0.55, panel_tint: 0.15, darkest: 0x000000, accent: Accent::Terracotta };
         let px = with_frame_tweaked(None, None, None, 1.0, |f| {
             f.view = leak(View::Panel(page));
             f.page = page;
@@ -8797,7 +8782,7 @@ mod tests {
         for style in [Style::Notch, Style::Pill] {
             let s = shape_for(style, ShapeKind::Panel);
             for share in [0.25, 0.5, 0.75] {
-                let px = glass_painted(style, s, 1.0, Some(on_glass(share, 0.2, true)));
+                let px = glass_painted(style, s, 1.0, Some(on_glass(share, 0.2)));
                 let a = px.alpha((s.x + s.w / 2.0) as usize, (s.y + s.h / 2.0) as usize);
                 assert!(a >= 254.0, "{style:?} at share {share}: alpha {a}");
             }
@@ -8807,7 +8792,7 @@ mod tests {
     #[test]
     fn glass_rim_fades_toward_the_top_and_the_sheen_lifts_the_bottom() {
         let s = shape_for(Style::Notch, ShapeKind::Panel);
-        let px = glass_painted(Style::Notch, s, 1.0, Some(on_glass(1.0, 0.2, true)));
+        let px = glass_painted(Style::Notch, s, 1.0, Some(on_glass(1.0, 0.2)));
         let body = mix(0xFF0000, notch_colour::CREAM, 0.2);
         let green = |c: u32| (c >> 8) & 0xFF;
         let blue = |c: u32| c & 0xFF;
@@ -8830,7 +8815,7 @@ mod tests {
         let mut r = renderer();
         let s = shape(Style::Notch, 190.0, 34.0);
         let sign = |r: &Renderer| {
-            with_frame_tweaked(None, None, None, 1.0, |f| f.glass = Some(on_glass(1.0, 0.3, false)), |frame| {
+            with_frame_tweaked(None, None, None, 1.0, |f| f.glass = Some(on_glass(1.0, 0.3)), |frame| {
                 r.signature(SIZE { cx: 640, cy: 200 }, POINT { x: 0, y: 0 }, Style::Notch, s, frame, 1.0)
             })
         };
@@ -8851,25 +8836,84 @@ mod tests {
 
     #[test]
     fn glass_turns_the_palette_light() {
-        let s = shape_for(Style::Notch, ShapeKind::Idle);
-        let palette_on = |glass: Option<GlassFrame>| {
+        let palette_on_view = |view: View, glass: Option<GlassFrame>| {
+            let kind = if matches!(view, View::Panel(_)) { ShapeKind::Panel } else { ShapeKind::Idle };
+            let s = shape_for(Style::Notch, kind);
             let mut r = renderer();
             r.set_backdrop(Some(Arc::new(flat_backdrop(0x000000, 4, 1))));
-            with_frame_tweaked(None, None, None, 1.0, |f| f.glass = glass, |frame| {
+            with_frame_tweaked(None, None, None, 1.0, |f| {
+                f.view = leak(view);
+                f.glass = glass;
+            }, |frame| {
                 r.palette = frame.palette;
                 let dip = (s.x + s.w + 4.0, s.y + s.h + 4.0);
                 painted(&mut r, dip, |r| r.paint_island_inner(Style::Notch, s, frame).unwrap());
                 r.palette
             })
         };
+        let palette_on = |glass: Option<GlassFrame>| palette_on_view(View::Idle, glass);
         let panel = theme::glass_palette(Accent::Terracotta);
-        assert_eq!(palette_on(Some(on_glass(1.0, 0.2, true))), panel);
-        let small = palette_on(Some(on_glass(0.8, 0.55, false)));
+        assert_eq!(palette_on_view(View::Panel(Page::Clipboard), Some(on_glass(1.0, 0.2))), panel);
+        let small = palette_on(Some(on_glass(0.8, 0.55)));
         assert_eq!(small, glass::small_palette(panel, mix(0x000000, notch_colour::CREAM, 0.55)));
         // Up to half way the island is still the dark one.
         let dark = theme::island(Accent::default(), theme::Surface::Espresso);
-        assert_eq!(palette_on(Some(on_glass(0.5, 0.2, true))), dark);
+        assert_eq!(palette_on(Some(on_glass(0.5, 0.2))), dark);
         assert_eq!(palette_on(None), dark);
+    }
+
+    /// The glass tint and the plates follow how far the panel is open, both
+    /// ways: no jump on the first frame of an open or a close.
+    #[test]
+    fn glass_tint_and_plates_follow_the_panel_through_the_morph() {
+        let page = Page::Clipboard;
+        let s = shape_for(Style::Notch, panel_kind(page, false, false));
+        let idle = shape_for(Style::Notch, ShapeKind::Idle);
+        let g = GlassFrame { share: 1.0, tint: 0.55, panel_tint: 0.15, darkest: 0x000000, accent: Accent::Terracotta };
+        // The island `h` tall with the panel open (`View::Panel`) or closing
+        // (`leaving`, the idle view under it not yet faded in): the colour
+        // 6 dip in from its left edge half way down, and the plates drawn.
+        let paint = |closing: bool, h: f32| {
+            let mut r = renderer();
+            r.set_backdrop(Some(Arc::new(flat_backdrop(0xFF0000, 8, 1))));
+            let shape = ShapeRect { h, ..s };
+            let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
+            with_frame_tweaked(None, None, None, 1.0, |f| {
+                f.page = page;
+                f.glass = Some(g);
+                f.transit.fade_floor_h = idle.h;
+                f.transit.content_alpha = 0.0;
+                if closing {
+                    f.view = leak(View::Idle);
+                    f.transit.leaving = Some(page);
+                } else {
+                    f.view = leak(View::Panel(page));
+                }
+            }, |frame| {
+                r.palette = frame.palette;
+                let px = painted(&mut r, dip, |r| r.paint_island(Style::Notch, shape, frame).unwrap());
+                (rgb_at(&px, 1.0, s.x + 6.0, shape.y + shape.h / 2.0), r.plated.borrow().len())
+            })
+        };
+        let red = 0xFF0000;
+        let (panel, small) = (mix(red, notch_colour::CREAM, 0.15), mix(red, notch_colour::CREAM, 0.55));
+        let (open, open_plates) = paint(false, s.h);
+        assert!(near_rgb(open, panel, 12), "open: {open:06X} vs {panel:06X}");
+        assert!(open_plates > 0, "the open panel sits on plates");
+        // The first frame of the close: still the panel's tint and plates.
+        let (closing, closing_plates) = paint(true, s.h);
+        assert!(near_rgb(closing, panel, 12), "close start: {closing:06X} vs {panel:06X}");
+        assert_eq!(closing_plates, open_plates, "the closing panel keeps its plates");
+        // Half way the tint is between the two.
+        let mid_h = idle.h + (s.h - idle.h) / 2.0;
+        let (half, _) = paint(true, mid_h);
+        let between = mix(red, notch_colour::CREAM, 0.35);
+        assert!(near_rgb(half, between, 12), "half: {half:06X} vs {between:06X}");
+        // The close's end and the open's start: the small states' tint.
+        let (end, _) = paint(true, idle.h);
+        assert!(near_rgb(end, small, 12), "close end: {end:06X} vs {small:06X}");
+        let (start, _) = paint(false, idle.h);
+        assert!(near_rgb(start, small, 12), "open start: {start:06X} vs {small:06X}");
     }
 
     /// A mascot of `look` in a 40 dip square at (20, 4) over white, painted
@@ -8926,7 +8970,7 @@ mod tests {
         // The shadow shows off glass (so the check below can see one)...
         assert!(gap(&clock(None, 0.0), &clock(None, 1.0)).0 > 8);
         // ...and none on glass, whatever the frame asks.
-        let g = Some(on_glass(1.0, 0.3, false));
+        let g = Some(on_glass(1.0, 0.3));
         assert_eq!(gap(&clock(g, 0.0), &clock(g, 1.0)), (0, 0));
     }
 

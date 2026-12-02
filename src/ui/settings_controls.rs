@@ -2057,11 +2057,13 @@ impl Painter<'_> {
         }
     }
 
-    /// The preview island as Kaca: the sample wallpaper, the cream tint and a
-    /// 1 dip white rim, each filled or stroked through the island's own
-    /// anti-aliased outline (never a rectangle cut afterwards). Glass has no
-    /// shoulders, and no shadow falls outside it.
+    /// The preview island as Kaca, as `render.rs` paints the island: the
+    /// sample wallpaper, the cream tint, a 1 dip white rim, the bottom sheen
+    /// and the pink and cyan fringes, each filled or stroked through the
+    /// island's own anti-aliased outline (never a rectangle cut afterwards).
+    /// Glass has no shoulders, and no shadow falls outside it.
     fn glass_island(&self, shape: super::geometry::ShapeRect, style: Style, g: &GlassPaint) {
+        use super::glass;
         let Some(outline) = glass_outline(&self.gfx.d2d, style, shape) else {
             return;
         };
@@ -2087,9 +2089,11 @@ impl Painter<'_> {
         // The rim is drawn twice as wide under the outline's mask, which
         // leaves 1 dip of it inside. On a Notch it fades in below the top
         // edge, which meets the screen; a Pill has it all round.
-        let rim = GLASS_RIM_ALPHA;
+        let rim = glass::RIM_ALPHA;
+        let at = |x: f32, y: f32| Vector2::new(x, y);
+        let bottom = shape.y + shape.h;
         let fading = (style == Style::Notch)
-            .then(|| self.rim_gradient(shape, rim))
+            .then(|| self.glass_gradient(at(0.0, shape.y), at(0.0, bottom), 0xFFFFFF, &glass::rim_stops(rim)))
             .flatten();
         let params = D2D1_LAYER_PARAMETERS {
             contentBounds: D2D_RECT_F {
@@ -2109,29 +2113,39 @@ impl Painter<'_> {
             self.rt.PushLayer(&params, self.layer);
             drop(ManuallyDrop::into_inner(params.geometricMask));
             match &fading {
-                Some(brush) => self.rt.DrawGeometry(&outline, brush, 2.0 * GLASS_RIM_W, None),
+                Some(brush) => self.rt.DrawGeometry(&outline, brush, 2.0 * glass::RIM_W, None),
                 None => {
                     self.set(0xFFFFFF, rim);
-                    self.rt.DrawGeometry(&outline, self.brush, 2.0 * GLASS_RIM_W, None);
+                    self.rt.DrawGeometry(&outline, self.brush, 2.0 * glass::RIM_W, None);
                 }
             }
             self.rt.PopLayer();
         }
+        // The sheen fading up from the bottom edge, then the fringes inside
+        // the left and right edges.
+        let right = shape.x + shape.w;
+        let (pink, pink_alpha) = glass::FRINGE_LEFT;
+        let (cyan, cyan_alpha) = glass::FRINGE_RIGHT;
+        let layers = [
+            self.glass_gradient(at(0.0, bottom - glass::SHEEN_H), at(0.0, bottom), 0xFFFFFF, &[(0.0, 0.0), (1.0, rim)]),
+            self.glass_gradient(at(shape.x, 0.0), at(shape.x + glass::FRINGE_W, 0.0), pink, &[(0.0, pink_alpha), (1.0, 0.0)]),
+            self.glass_gradient(at(right - glass::FRINGE_W, 0.0), at(right, 0.0), cyan, &[(0.0, 0.0), (1.0, cyan_alpha)]),
+        ];
+        for brush in layers.iter().flatten() {
+            unsafe { self.rt.FillGeometry(&outline, brush, None) };
+        }
     }
 
-    /// The Notch rim's brush: white, clear down to `GLASS_RIM_FROM` of the
-    /// height and `rim` from `GLASS_RIM_FULL`.
-    fn rim_gradient(&self, shape: super::geometry::ShapeRect, rim: f32) -> Option<ID2D1Brush> {
-        let stops = [
-            (0.0, 0.0),
-            (GLASS_RIM_FROM, 0.0),
-            (GLASS_RIM_FULL, rim),
-            (1.0, rim),
-        ]
-        .map(|(position, a)| D2D1_GRADIENT_STOP {
-            position,
-            color: color(0xFFFFFF, a * self.alpha),
-        });
+    /// A linear gradient of `rgb` from `from` to `to` at each stop's
+    /// (position, alpha), times the painter's alpha, clamped past both ends.
+    fn glass_gradient(&self, from: Vector2, to: Vector2, rgb: u32, stops: &[(f32, f32)]) -> Option<ID2D1Brush> {
+        let stops: Vec<D2D1_GRADIENT_STOP> = stops
+            .iter()
+            .map(|&(position, a)| D2D1_GRADIENT_STOP {
+                position,
+                color: color(rgb, a * self.alpha),
+            })
+            .collect();
         unsafe {
             let stops = self
                 .rt
@@ -2140,8 +2154,8 @@ impl Painter<'_> {
             self.rt
                 .CreateLinearGradientBrush(
                     &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: Vector2::new(0.0, shape.y),
-                        endPoint: Vector2::new(0.0, shape.y + shape.h),
+                        startPoint: from,
+                        endPoint: to,
                     },
                     None,
                     &stops,
@@ -2180,13 +2194,6 @@ impl Painter<'_> {
         }
     }
 }
-
-/// The preview's Kaca rim, as `render.rs` draws it on the island: white at
-/// `GLASS_RIM_ALPHA`, `GLASS_RIM_W` dip wide, fading in below a Notch's top.
-const GLASS_RIM_ALPHA: f32 = 0.7;
-const GLASS_RIM_W: f32 = 1.0;
-const GLASS_RIM_FROM: f32 = 0.18;
-const GLASS_RIM_FULL: f32 = 0.45;
 
 /// What a Kaca preview island is painted with (`Painter::glass_paint`).
 struct GlassPaint {

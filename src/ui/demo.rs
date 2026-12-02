@@ -328,7 +328,7 @@ use super::notch_fill::{self, fill_alpha};
 use super::render::{
     CleanerView, CliView, ClipNoticeView, ClipView, DevicesView, FolderMenuView, Frame, MoleView, RecFrame, RecordView, VideoThumbView,
     DigitFx, NoticeCloseView, NotifView, PlayFrame, Progress, Renderer, RobotFrame, SearchView, SheetKind, ShotView,
-    ShelfPreviewView, SystemView, ToastBadgeView, ToastLogoView, GlassFrame,
+    ShelfPreviewView, SystemView, ToastBadgeView, ToastLogoView,
 };
 use super::play::shape::{Deform, Dent};
 use super::play::state::{Beat, spread_offsets};
@@ -3309,8 +3309,7 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
             let shape = lerp_shape(from, to, ease_out_back(t));
             if glass_on && glass_step != Some(step) {
                 glass_step = Some(step);
-                let rect =
-                    demo_capture_rect(win.screen_origin(), win.scale(), from, to, glass_blur);
+                let rect = demo_capture_rect(&win, glass::shape_union(from, to), glass_blur);
                 let area =
                     crate::capture::Rect::new(rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
                 match crate::capture::win::grab_region(area, win.hwnd()) {
@@ -3872,14 +3871,17 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     let minute = scene.clock.and_then(|c| c.chars().last());
                     demo_play(scene.play, style, shape, cat, layout, minute)
                 }),
-                glass: demo_glass_frame(
+                glass: glass::frame(
                     glass_share,
                     face,
-                    matches!(scene.view, View0::Panel(_)),
-                    style,
-                    accent,
                     glass_tint,
-                    glass_backdrop.as_ref().map(|b| b.darkest),
+                    // The darkest pixel under the small end of the morph
+                    // (as `App::sync_glass_dark`).
+                    glass_backdrop.as_deref().map(|b| {
+                        let small = if matches!(scene.view, View0::Panel(_)) { from } else { to };
+                        glass::darkest_within(b, glass::on_screen(win.screen_origin(), win.scale(), small))
+                    }),
+                    accent,
                 ),
             };
             if let Err(error) = renderer.draw(&win, style, shape, &frame, opacity) {
@@ -5039,48 +5041,13 @@ fn scene_fill(scene: &Scene) -> f32 {
     fill_alpha(fill, pct.min(100))
 }
 
-/// The screen rect (left, top, right, bottom, physical px) one capture
-/// covers for a scene change: both shapes' union, padded by the blur's
-/// reach (as `App::capture_backdrop`).
-fn demo_capture_rect(
-    origin: (i32, i32),
-    scale: f32,
-    a: ShapeRect,
-    b: ShapeRect,
-    glass_blur: u8,
-) -> (i32, i32, i32, i32) {
-    let pad = (3 * glass::blur_radius(glass_blur) * glass::DOWNSCALE) as i32;
-    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    let (r, bottom) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
-    (
-        origin.0 + (x * scale).floor() as i32 - pad,
-        origin.1 + (y * scale).floor() as i32 - pad,
-        origin.0 + (r * scale).ceil() as i32 + pad,
-        origin.1 + (bottom * scale).ceil() as i32 + pad,
-    )
-}
-
-/// What a demo frame asks of the renderer for Kaca (as `App::glass_frame`):
-/// nothing at share 0 or for Jadi muka; the panel tint is the slider's and
-/// the small states' is `small_tint` over the backdrop's darkest pixel.
-fn demo_glass_frame(
-    share: f32,
-    face: bool,
-    panel: bool,
-    style: Style,
-    accent: Accent,
-    glass_tint: u8,
-    darkest: Option<u32>,
-) -> Option<GlassFrame> {
-    if share <= 0.0 || face {
-        return None;
-    }
-    let slider = f32::from(glass_tint) / 100.0;
-    let tint = match darkest {
-        Some(d) if !panel => glass::small_tint(d, glass_tint),
-        _ => slider,
-    };
-    Some(GlassFrame { share, tint, panel, pill: style == Style::Pill, accent })
+/// The screen rect one capture covers for a scene change (`shape`, both
+/// scenes' union): padded by the blur's reach and clipped to the monitor
+/// under it (as `App::capture_backdrop`).
+fn demo_capture_rect(win: &IslandWindow, shape: ShapeRect, glass_blur: u8) -> glass::ScreenRect {
+    let centre = win.to_screen(shape.x + shape.w / 2.0, shape.y + shape.h / 2.0);
+    let (m, _) = crate::capture::win::monitor_at((centre.x, centre.y));
+    glass::capture_rect(win.screen_origin(), win.scale(), shape, glass_blur, (m.x, m.y, m.right(), m.bottom()))
 }
 
 /// Whether the scene's own view is glass: Kaca named by `DI_NOTCH_FILL`, the
@@ -6237,29 +6204,6 @@ mod tests {
         assert_eq!(demo_slot(View0::Panel(Page::ALL[0])), glass_policy::Slot::Panel);
         assert_eq!(demo_slot(View0::Idle), glass_policy::Slot::Closed);
         assert_eq!(demo_slot(View0::MediaLyric), glass_policy::Slot::Closed);
-    }
-
-    #[test]
-    fn demo_capture_rect_pads_the_union_of_both_shapes() {
-        let a = ShapeRect { x: 10.0, y: 0.0, w: 100.0, h: 30.0, radius: 15.0 };
-        let b = ShapeRect { x: 0.0, y: 0.0, w: 300.0, h: 200.0, radius: 20.0 };
-        let (blur, pad) = (36, super::super::glass::blur_radius(36) as i32 * 12);
-        let r = demo_capture_rect((1000, 50), 1.0, a, b, blur);
-        assert_eq!(r, (1000 - pad, 50 - pad, 1300 + pad, 250 + pad));
-        let r2 = demo_capture_rect((1000, 50), 1.5, a, b, blur);
-        assert_eq!(r2.2 - r2.0, 450 + 2 * pad);
-    }
-
-    #[test]
-    fn demo_glass_frame_follows_the_share_and_the_face() {
-        let acc = Accent::default();
-        assert!(demo_glass_frame(0.0, false, false, Style::Notch, acc, 20, None).is_none());
-        assert!(demo_glass_frame(1.0, true, false, Style::Notch, acc, 20, None).is_none());
-        let panel = demo_glass_frame(1.0, false, true, Style::Notch, acc, 35, Some(0)).unwrap();
-        assert!(panel.panel && (panel.tint - 0.35).abs() < 1e-6);
-        let small = demo_glass_frame(0.5, false, false, Style::Pill, acc, 20, Some(0)).unwrap();
-        assert!(!small.panel && small.pill && small.share == 0.5);
-        assert!(small.tint >= 0.25);
     }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> String + 'a {

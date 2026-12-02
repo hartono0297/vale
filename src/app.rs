@@ -128,8 +128,8 @@ use crate::ui::motion::{
 use crate::ui::notch_colour;
 use crate::ui::notch_fill;
 use crate::ui::glass::{
-    Backdrop, DOWNSCALE, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN,
-    blur_radius, build_backdrop, small_tint,
+    self, Backdrop, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN, ScreenRect,
+    build_backdrop, shape_union,
 };
 use crate::ui::glass_policy::{self, Trigger};
 use crate::ui::panel_layout::{CliHead, STRIP_H, cli_layout};
@@ -137,7 +137,7 @@ use crate::ui::panel_tips::{self, TipCtx};
 use crate::ui::peek_face::PeekMix;
 use crate::ui::tooltip;
 use crate::ui::render::{
-    CleanerView, CliView, DevicesView, FolderMenuView, Frame, GlassFrame, MoleView, NoticeCloseView,
+    CleanerView, CliView, DevicesView, FolderMenuView, Frame, MoleView, NoticeCloseView,
     PlayFrame, Progress, RecFrame, RecordView, Renderer, RobotFrame, SearchView,
     ShelfPreviewView, SystemView,
 };
@@ -628,6 +628,7 @@ pub fn run(media_log_flag: bool, start: Start) {
             backdrop: None,
             glass_gen: 0,
             glass_rect: (0, 0, 0, 0),
+            glass_dark: None,
             under: glass_env::Under::default(),
             last_capture: None,
             glass_env: glass_policy::Env {
@@ -1148,7 +1149,11 @@ struct App {
     glass_gen: u64,
     /// The screen rect (left, top, right, bottom, physical px) the last
     /// capture asked for, and what sat under it then.
-    glass_rect: (i32, i32, i32, i32),
+    glass_rect: ScreenRect,
+    /// The darkest backdrop pixel under the small state's shape
+    /// (`glass::darkest_within`), for the backdrop generation and the
+    /// screen rect it was read for; read again when either changes.
+    glass_dark: Option<(u64, ScreenRect, u32)>,
     under: glass_env::Under,
     last_capture: Option<Instant>,
     /// What makes Kaca draw as Solid (transparency off, high contrast,
@@ -5081,6 +5086,15 @@ impl App {
         }
     }
 
+    /// A Kaca setting changed: a failed capture no longer holds the island
+    /// on Solid, so the next glass frame tries once more ("Missing").
+    fn retry_glass_capture(&mut self) {
+        if self.glass_env.capture_failed {
+            self.glass_env.capture_failed = false;
+            self.sync_settings();
+        }
+    }
+
     /// `WM_SETTINGCHANGE`: transparency effects and high contrast are read
     /// again (a registry value and one `SystemParametersInfo`).
     fn glass_system_changed(&mut self) {
@@ -5101,15 +5115,16 @@ impl App {
     }
 
     /// Captures the screen behind `shape` (logical px, padded by the blur's
-    /// reach) with the island left out, blurs it and hands it to the
-    /// renderer. A failure drops the backdrop and makes Kaca draw as Solid
-    /// until a later trigger captures again. True when a backdrop was built.
+    /// reach, clipped to the island's monitor) with the island left out,
+    /// blurs it and hands it to the renderer. A failure drops the backdrop
+    /// and makes Kaca draw as Solid until a later trigger captures again
+    /// (or a Kaca setting changes). True when a backdrop was built.
     fn capture_backdrop(&mut self, shape: ShapeRect, trigger: Trigger) -> bool {
         let Some(win) = self.win.as_ref() else {
             return false;
         };
         let hwnd = win.hwnd();
-        let rect = glass_capture_rect(win.screen_origin(), win.scale(), shape, self.config.glass_blur);
+        let rect = glass_capture_rect(win, shape, self.config.glass_blur);
         let area = crate::capture::Rect::new(rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
         let shot = crate::capture::win::grab_region(area, hwnd);
         self.last_capture = Some(Instant::now());
@@ -5154,8 +5169,8 @@ impl App {
             return true;
         }
         let blur = self.config.glass_blur;
-        let rect = glass_capture_rect(win.screen_origin(), win.scale(), span, blur);
-        !backdrop_covers(self.glass_rect, rect, glass_pad(blur) / 2)
+        let rect = glass_capture_rect(win, span, blur);
+        !backdrop_covers(self.glass_rect, rect, glass::pad(blur) / 2)
             || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under
     }
 
@@ -5198,9 +5213,9 @@ impl App {
         }
         let to = self.anim.to;
         let blur = self.config.glass_blur;
-        let target = glass_capture_rect(win.screen_origin(), win.scale(), to, blur);
+        let target = glass_capture_rect(win, to, blur);
         let outgrown = self.backdrop.is_some()
-            && !backdrop_covers(self.glass_rect, target, glass_pad(blur) / 2);
+            && !backdrop_covers(self.glass_rect, target, glass::pad(blur) / 2);
         let changed = outgrown || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under;
         if glass_policy::should_capture(Trigger::Tick, self.last_capture, Instant::now(), changed) {
             self.capture_backdrop(to, Trigger::Tick);
@@ -7638,11 +7653,13 @@ impl App {
             }
             SettingsAction::NotchFill(fill) => {
                 self.config.notch_fill = fill;
+                self.retry_glass_capture();
                 self.on_fill_changed();
                 self.save_config();
             }
             SettingsAction::GlassPart(part) => {
                 self.config.glass_part = part;
+                self.retry_glass_capture();
                 self.on_fill_changed();
                 self.save_config();
             }
@@ -8142,6 +8159,26 @@ impl App {
         if !self.anim.running && self.glass == (0.0, 0.0) {
             self.drop_backdrop();
         }
+        self.sync_glass_dark();
+    }
+
+    /// The darkest backdrop pixel under the small state's shape, which its
+    /// tint is made for: the morph's target, or where it started while it
+    /// opens a panel. The blur's margin round it does not count. Read only
+    /// when the backdrop or that shape changed.
+    fn sync_glass_dark(&mut self) {
+        let dark = match (self.backdrop.as_deref(), self.win.as_ref()) {
+            (Some(b), Some(win)) => {
+                let small = if matches!(self.drawn, View::Panel(_)) { self.anim.from } else { self.anim.to };
+                let rect = glass::on_screen(win.screen_origin(), win.scale(), small);
+                Some(match self.glass_dark {
+                    Some(held @ (generation, at, _)) if generation == b.generation && at == rect => held,
+                    _ => (b.generation, rect, glass::darkest_within(b, rect)),
+                })
+            }
+            _ => None,
+        };
+        self.glass_dark = dark;
     }
 
     fn draw_frame(&mut self, now: Instant, eq_tick: bool) {
@@ -8175,14 +8212,12 @@ impl App {
         let palette = theme::island_palette(&self.config);
         // Kaca: the glass layer goes over the fill, which keeps its alpha
         // (1 for the panel, `view_fill` for the rest); no text shadow on it.
-        let glass = glass_frame(
+        let glass = glass::frame(
             self.glass_at(now),
             self.notch_style() == NotchStyle::Face,
-            matches!(self.drawn, View::Panel(_)),
-            self.config.style,
-            self.config.accent,
             self.config.glass_tint,
-            self.backdrop.as_ref().map(|b| b.darkest),
+            self.glass_dark.map(|(_, _, darkest)| darkest),
+            self.config.accent,
         );
         let look = CatLook::of(&self.config);
         let state = &self.state;
@@ -9439,29 +9474,14 @@ fn glass_tick_due(g: GlassTickGate) -> bool {
     g.live && g.settled && g.shown && !g.away && g.wanted && g.front
 }
 
-/// The margin round a backdrop capture, in physical px: the reach of the
-/// 3-pass box blur in full-size pixels, so the blur at the island's edge
-/// sees what lies past it.
-fn glass_pad(glass_blur: u8) -> i32 {
-    (3 * blur_radius(glass_blur) * DOWNSCALE) as i32
-}
-
-/// The screen rect (left, top, right, bottom, physical px) a backdrop for
-/// `shape` covers: the shape on screen, padded by `glass_pad`.
-fn glass_capture_rect(
-    origin: (i32, i32),
-    scale: f32,
-    shape: ShapeRect,
-    glass_blur: u8,
-) -> (i32, i32, i32, i32) {
-    let pad = glass_pad(glass_blur);
-    let px = |v: f32| v * scale;
-    (
-        origin.0 + px(shape.x).floor() as i32 - pad,
-        origin.1 + px(shape.y).floor() as i32 - pad,
-        origin.0 + px(shape.x + shape.w).ceil() as i32 + pad,
-        origin.1 + px(shape.y + shape.h).ceil() as i32 + pad,
-    )
+/// The screen rect a backdrop for `shape` (logical px in `win`) covers:
+/// padded by the blur's reach and clipped to the monitor under the shape's
+/// centre (`glass::capture_rect`).
+fn glass_capture_rect(win: &IslandWindow, shape: ShapeRect, glass_blur: u8) -> ScreenRect {
+    let centre = win.to_screen(shape.x + shape.w / 2.0, shape.y + shape.h / 2.0);
+    let (m, _) = crate::capture::win::monitor_at((centre.x, centre.y));
+    let monitor = (m.x, m.y, m.right(), m.bottom());
+    glass::capture_rect(win.screen_origin(), win.scale(), shape, glass_blur, monitor)
 }
 
 /// A backdrop captured for `old` still serves a shape whose capture rect is
@@ -9471,48 +9491,6 @@ fn backdrop_covers(old: (i32, i32, i32, i32), new: (i32, i32, i32, i32), slack: 
         && new.1 + slack >= old.1
         && new.2 - slack <= old.2
         && new.3 - slack <= old.3
-}
-
-/// The smallest shape holding both `a` and `b` (its radius is `a`'s).
-fn shape_union(a: ShapeRect, b: ShapeRect) -> ShapeRect {
-    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    ShapeRect {
-        x,
-        y,
-        w: (a.x + a.w).max(b.x + b.w) - x,
-        h: (a.y + a.h).max(b.y + b.h) - y,
-        radius: a.radius,
-    }
-}
-
-/// What a frame asks of the renderer for Kaca: nothing at share 0 or for
-/// Jadi muka; otherwise the panel tint is the slider's and the small states'
-/// is `small_tint` over the backdrop's darkest pixel (the slider's until a
-/// backdrop exists).
-fn glass_frame(
-    share: f32,
-    face: bool,
-    panel: bool,
-    style: Style,
-    accent: theme::Accent,
-    glass_tint: u8,
-    darkest: Option<u32>,
-) -> Option<GlassFrame> {
-    if share <= 0.0 || face {
-        return None;
-    }
-    let slider = f32::from(glass_tint) / 100.0;
-    let tint = match darkest {
-        Some(d) if !panel => small_tint(d, glass_tint),
-        _ => slider,
-    };
-    Some(GlassFrame {
-        share,
-        tint,
-        panel,
-        pill: style == Style::Pill,
-        accent,
-    })
 }
 
 fn is_clock_jump(msg: u32, wparam: WPARAM) -> bool {
@@ -14528,22 +14506,6 @@ mod tests {
     }
 
     #[test]
-    fn glass_capture_rect_pads_the_shape_by_the_blur() {
-        // (10, 0, 200 x 40) at 1.5 from (1000, 0) is (1015, 0)-(1315, 60);
-        // blur 36 is radius 9, so the pad is 3 * 9 * 4 = 108 physical px.
-        let s = ShapeRect {
-            x: 10.0,
-            y: 0.0,
-            w: 200.0,
-            h: 40.0,
-            radius: 12.0,
-        };
-        assert_eq!(glass_capture_rect((1000, 0), 1.5, s, 36), (907, -108, 1423, 168));
-        assert_eq!(glass_pad(36), 108);
-        assert_eq!(glass_pad(8), 24);
-    }
-
-    #[test]
     fn the_glass_tick_waits_while_the_island_is_lowered() {
         let on = GlassTickGate {
             live: true,
@@ -14576,48 +14538,4 @@ mod tests {
         assert!(!backdrop_covers(old, (-11, 0, 400, 200), 10));
     }
 
-    #[test]
-    fn a_morph_capture_covers_both_ends() {
-        let a = ShapeRect {
-            x: 100.0,
-            y: 0.0,
-            w: 500.0,
-            h: 300.0,
-            radius: 20.0,
-        };
-        let b = ShapeRect {
-            x: 250.0,
-            y: 0.0,
-            w: 200.0,
-            h: 40.0,
-            radius: 12.0,
-        };
-        let u = shape_union(a, b);
-        assert_eq!((u.x, u.y, u.w, u.h), (100.0, 0.0, 500.0, 300.0));
-        let c = ShapeRect { x: 50.0, w: 100.0, ..b };
-        let u = shape_union(c, b);
-        assert_eq!((u.x, u.y, u.w, u.h), (50.0, 0.0, 400.0, 40.0));
-    }
-
-    #[test]
-    fn glass_frame_follows_the_share() {
-        use crate::ui::glass::small_tint;
-        let acc = theme::Accent::Sage;
-        let frame = |share, face, panel, darkest| {
-            glass_frame(share, face, panel, Style::Notch, acc, 20, darkest)
-        };
-        assert_eq!(frame(0.0, false, true, Some(0)), None);
-        // Jadi muka never gets glass.
-        assert_eq!(frame(1.0, true, true, Some(0)), None);
-        let g = frame(0.4, false, true, Some(0)).unwrap();
-        assert_eq!((g.share, g.tint, g.panel, g.pill, g.accent), (0.4, 0.20, true, false, acc));
-        // Small states take the adaptive tint over the darkest backdrop pixel.
-        let g = frame(1.0, false, false, Some(0x000000)).unwrap();
-        assert_eq!(g.tint, small_tint(0x000000, 20));
-        assert!(g.tint > 0.20);
-        // Without a backdrop yet: the slider's tint.
-        assert_eq!(frame(1.0, false, false, None).unwrap().tint, 0.20);
-        let pill = glass_frame(1.0, false, false, Style::Pill, acc, 20, None).unwrap();
-        assert!(pill.pill);
-    }
 }
