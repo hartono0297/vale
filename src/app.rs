@@ -5178,19 +5178,24 @@ impl App {
     /// for a retry): a cheap look at what sits under the island, and a
     /// capture only when that changed or the shape outgrew the backdrop, at
     /// most once per `glass_policy::MIN_GAP`.
+    /// Not while lowered behind the windows ("Di belakang jendela"): the
+    /// z-order walk from the bottom finds nothing, so it would differ from
+    /// what was read on top; the Raise trigger captures on the way back.
     fn glass_tick(&mut self) {
-        let live = self.backdrop.is_some() || self.glass_env.capture_failed;
-        if !live
-            || self.anim.running
-            || self.anim.to_opacity != 1.0
-            || self.screen_away()
-            || !self.glass_wanted(&self.drawn)
-        {
-            return;
-        }
         let Some(win) = self.win.as_ref() else {
             return;
         };
+        let due = glass_tick_due(GlassTickGate {
+            live: self.backdrop.is_some() || self.glass_env.capture_failed,
+            settled: !self.anim.running,
+            shown: self.anim.to_opacity == 1.0,
+            away: self.screen_away(),
+            wanted: self.glass_wanted(&self.drawn),
+            front: win.front(),
+        });
+        if !due {
+            return;
+        }
         let to = self.anim.to;
         let blur = self.config.glass_blur;
         let target = glass_capture_rect(win.screen_origin(), win.scale(), to, blur);
@@ -5668,10 +5673,8 @@ impl App {
         // while it is still down, and draw the first (invisible) frame
         // before the island is raised so it does not pop for a frame.
         // `rise_wanted` is cheap; the covered read only runs for a raise.
-        if was == behind::Z::Bottom && z == behind::Z::Top {
-            // Kaca: what the island showed through while it was under the
-            // windows is not what is behind it on top.
-            self.glass_trigger(Trigger::Raise);
+        let raised = was == behind::Z::Bottom && z == behind::Z::Top;
+        if raised {
             if behind::rise_wanted(was, z, self.island_covered()) {
                 self.rise = Some(behind::Rise::new(now, self.motion().moves()));
                 self.draw(now);
@@ -5681,6 +5684,12 @@ impl App {
             self.rise = None;
         }
         self.set_front(z == behind::Z::Top);
+        if raised {
+            // Kaca: what the island showed through while it was under the
+            // windows is not what is behind it on top. Captured once it is
+            // on top, so what sits under it is read from there.
+            self.glass_trigger(Trigger::Raise);
+        }
         if self.behind_ms != 0 {
             self.pace(
                 TIMER_BEHIND,
@@ -9405,6 +9414,29 @@ fn slot_of(view: &View, eyes: bool) -> glass_policy::Slot {
         View::Notice(_) => Slot::Notice,
         _ => Slot::Closed,
     }
+}
+
+/// What `glass_tick` looks at before it reads what sits under the island.
+#[derive(Clone, Copy, Debug)]
+struct GlassTickGate {
+    /// A backdrop is held, or a failed capture waits for a retry.
+    live: bool,
+    /// No morph runs (the morph captures for itself).
+    settled: bool,
+    /// The island is on screen (not hidden or fading out).
+    shown: bool,
+    /// The session is locked or the display is off.
+    away: bool,
+    /// The view on screen is glass but for a failed capture.
+    wanted: bool,
+    /// The island is on top, not lowered behind the windows.
+    front: bool,
+}
+
+/// The `TIMER_SYSTEM` glass check runs only for a settled, shown glass
+/// island on top of the windows with someone at the screen.
+fn glass_tick_due(g: GlassTickGate) -> bool {
+    g.live && g.settled && g.shown && !g.away && g.wanted && g.front
 }
 
 /// The margin round a backdrop capture, in physical px: the reach of the
@@ -14509,6 +14541,27 @@ mod tests {
         assert_eq!(glass_capture_rect((1000, 0), 1.5, s, 36), (907, -108, 1423, 168));
         assert_eq!(glass_pad(36), 108);
         assert_eq!(glass_pad(8), 24);
+    }
+
+    #[test]
+    fn the_glass_tick_waits_while_the_island_is_lowered() {
+        let on = GlassTickGate {
+            live: true,
+            settled: true,
+            shown: true,
+            away: false,
+            wanted: true,
+            front: true,
+        };
+        assert!(glass_tick_due(on));
+        // Lowered behind the windows ("Di belakang jendela"): no look, no
+        // capture; the raise captures.
+        assert!(!glass_tick_due(GlassTickGate { front: false, ..on }));
+        assert!(!glass_tick_due(GlassTickGate { live: false, ..on }));
+        assert!(!glass_tick_due(GlassTickGate { settled: false, ..on }));
+        assert!(!glass_tick_due(GlassTickGate { shown: false, ..on }));
+        assert!(!glass_tick_due(GlassTickGate { away: true, ..on }));
+        assert!(!glass_tick_due(GlassTickGate { wanted: false, ..on }));
     }
 
     #[test]
