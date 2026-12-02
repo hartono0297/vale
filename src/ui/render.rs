@@ -2730,7 +2730,13 @@ impl Renderer {
         self.glass_polarity.set(Some(p));
         self.glass_behind.set(Some(under));
         self.glass_far.set(Some(far));
-        if panel { own } else { glass::small_palette(own, behind, p.ink()) }
+        if panel {
+            // dot_off is a quiet mark on the solid island, so over glass it
+            // all but vanishes. The caption colour already reads there.
+            Palette { dot_off: own.secondary, ..own }
+        } else {
+            glass::small_palette(own, behind, p.ink())
+        }
     }
 
     /// Kaca's layers over the (fading) solid fill, every one filled or
@@ -8986,6 +8992,36 @@ mod tests {
     }
 
     #[test]
+    fn glass_panel_dots_read_on_the_glass() {
+        // The inactive page dots take the caption colour on both polarities,
+        // over the backdrop that is worst for each: smoke over white, frost
+        // over black. The solid islands' dot_off is a quiet mark that
+        // vanishes on glass.
+        for (polarity, behind) in [
+            (glass::Polarity::Smoke, Behind::White),
+            (glass::Polarity::Frost, Behind::Black),
+        ] {
+            let page = Page::Calendar;
+            let shown = Page::ALL.to_vec();
+            let (r, px) = glass_panel_paint(page, polarity, behind, &|f| f.pages = Page::ALL.to_vec());
+            let s = shape_for(Style::Notch, panel_kind(page, false, false));
+            // The paint puts the palette back when it is done, so ask for the
+            // panel palette the same frame makes.
+            let b = behind.backdrop(s);
+            let e = glass::Extremes { darkest: b.darkest, lightest: b.lightest };
+            let g = glass::frame(1.0, false, 0, polarity, Some(e), Some(e), TEST_SMOKE, Accent::default()).unwrap();
+            let in_force = r.light_glass(g, true);
+            assert_eq!(in_force.dot_off, in_force.secondary, "{polarity:?}: dot_off is the caption colour");
+            let (dots, active) = crate::ui::panel_layout::page_dots(s, &shown, page);
+            let off = dots.iter().enumerate().find(|(i, _)| Some(*i) != active).expect("an inactive dot").1;
+            let (cy, dot_x) = (off.y + off.h / 2.0, off.x + off.w / 2.0);
+            let (dot, glass_beside) = (rgb_at(&px, 1.0, dot_x, cy), rgb_at(&px, 1.0, off.x - 3.0, cy));
+            let c = notch_colour::contrast(dot, glass_beside);
+            assert!(c >= 3.0, "{polarity:?} over {behind:?}: dot {dot:06X} on glass {glass_beside:06X} = {c:.2}");
+        }
+    }
+
+    #[test]
     fn the_panel_pages_fill_raised_through_the_plate_route() {
         // A raised fill set with `set_color` would be an opaque block on glass.
         for (name, src) in [
@@ -9196,9 +9232,11 @@ mod tests {
         let panel = theme::glass_palette(Accent::Terracotta);
         let dark = theme::island(Accent::default(), theme::Surface::Espresso);
         let clipboard = View::Panel(Page::Clipboard);
-        // Frost: the light glass palette; smoke keeps the island's own.
-        assert_eq!(palette_on_view(clipboard.clone(), Some(on_glass(1.0, 0.2))), panel);
-        assert_eq!(palette_on_view(clipboard, Some(on_smoke(1.0, 0.2))), dark);
+        // Frost: the light glass palette; smoke keeps the island's own. Both
+        // take the caption colour for dot_off, which reads on the glass.
+        let on_panel = |p: Palette| Palette { dot_off: p.secondary, ..p };
+        assert_eq!(palette_on_view(clipboard.clone(), Some(on_glass(1.0, 0.2))), on_panel(panel));
+        assert_eq!(palette_on_view(clipboard, Some(on_smoke(1.0, 0.2))), on_panel(dark));
         // Small states fall back to the polarity's ink over the tinted worst pixel.
         let small = palette_on(Some(on_glass(0.8, 0.55)));
         let behind = mix(0x000000, glass::FROST_RGB, 0.55);

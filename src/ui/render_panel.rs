@@ -714,6 +714,17 @@ impl Renderer {
         Ok(())
     }
 
+    /// A page dot's colour and alpha: the accent when lit. Else `dot_off`,
+    /// which on the glass panel is the caption colour, nudged by `glass_ink`
+    /// until it reaches 3:1 against the glass under the dot.
+    fn dot_ink(&self, lit: bool, dot: Rect, alpha: f32) -> (u32, f32) {
+        if lit {
+            (self.palette.accent, alpha)
+        } else {
+            self.glass_ink(self.palette.dot_off, alpha, dot, 3.0)
+        }
+    }
+
     /// The page dots, or, as the pointer comes to them, the dock: one icon
     /// per page that magnifies under the pointer (`ui::dock`). `dock.e` lerps
     /// each dot's rect to its resting icon's (`dock::morph_rect`) and
@@ -743,14 +754,16 @@ impl Renderer {
         for (i, dot) in dots.iter().enumerate() {
             let lit = Some(i) == active;
             let Some(icon) = icons.get(i) else {
-                self.set_color(if lit { p.accent } else { p.dot_off }, 1.0);
+                let (rgb, alpha) = self.dot_ink(lit, *dot, 1.0);
+                self.set_color(rgb, alpha);
                 self.fill_round(*dot, dot.w / 2.0);
                 continue;
             };
             // Grows from its bottom edge, around its resting centre x.
             let area = dock::morph_rect(*dot, *icon, e, frame.dock.scale(i));
             if e < 1.0 {
-                self.set_color(if lit { p.accent } else { p.dot_off }, 1.0 - e);
+                let (rgb, alpha) = self.dot_ink(lit, area, 1.0 - e);
+                self.set_color(rgb, alpha);
                 self.fill_round(area, area.w / 2.0);
             }
             let ink = if lit { p.accent } else { p.secondary };
@@ -4661,9 +4674,9 @@ impl Renderer {
             accent: p.accent,
             on_accent: p.on_accent,
             text: p.text,
-            // The glass panel's dot_off falls short on the glass: other
-            // months' days take the caption colour there.
-            dim: if self.plates_on.get() { p.secondary } else { p.dot_off },
+            // On the glass panel dot_off is the caption colour, so other
+            // months' days read there too.
+            dim: p.dot_off,
             dot: p.sage,
             hover: None,
         };
