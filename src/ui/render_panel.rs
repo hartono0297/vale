@@ -552,6 +552,10 @@ impl Renderer {
         alpha: f32,
     ) -> Result<()> {
         let layered = alpha < 1.0;
+        // Plates are per page: a page under another translation (a slide,
+        // the cross-fade) shares no card or glyph with the one before it.
+        self.plated.borrow_mut().clear();
+        self.inked.borrow_mut().clear();
         if layered {
             self.push_opacity(alpha.clamp(0.0, 1.0));
         }
@@ -624,6 +628,10 @@ impl Renderer {
             }
         }
 
+        // The chrome below (strip, dots, gear) sits in screen space, not in
+        // the last page's translated one.
+        self.plated.borrow_mut().clear();
+        self.inked.borrow_mut().clear();
         if let Some(notice) = frame.strip {
             let alpha = strip_motion.map_or(1.0, |m| m.alpha);
             self.paint_strip(s, notice, frame.strip_badge, alpha)?;
@@ -1839,7 +1847,10 @@ impl Renderer {
             }
             return Ok(());
         }
-        self.set_color(tile_color(&entry.source), 1.0);
+        // On the glass panel the tile is a touch darker, so its light letter
+        // keeps 4.5:1 on every hue.
+        let tile = tile_color(&entry.source);
+        self.set_color(if self.plates_on.get() { mix(tile, 0x000000, 0.15) } else { tile }, 1.0);
         self.fill_round(area, 6.0);
         let letter = tile_letter(&entry.source);
         self.text_colored(

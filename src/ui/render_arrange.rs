@@ -127,7 +127,7 @@ impl Renderer {
         }
         for (i, (chip, label)) in l.chips.iter().zip(&view.monitors).enumerate() {
             let on = i == view.monitor;
-            self.set_color(if on { p.accent } else { p.raised }, 1.0);
+            self.set_fill(if on { p.accent } else { p.raised }, 1.0);
             self.fill_round(*chip, chip.h / 2.0);
             let ink = if on { p.on_accent } else { p.secondary };
             self.text_colored(label, &self.fonts.small_center, *chip, ink, 1.0);
@@ -149,7 +149,7 @@ impl Renderer {
         }
         for (i, (lay, card)) in l.cards.iter().zip(&view.cards).enumerate() {
             let hot = view.hover_card == Some(i);
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(lay.card, radius::CARD);
             if hot {
                 self.stroke_round_width(
@@ -183,7 +183,7 @@ impl Renderer {
             );
         }
         for (lay, saved) in l.saved.iter().zip(&view.saved) {
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(lay.row, radius::BLOCK);
             self.paint_mini(lay.preview, &saved.rects, p.secondary, 0.4);
             self.text(&saved.name, &self.fonts.body_medium, lay.name, 1.0);
@@ -197,7 +197,7 @@ impl Renderer {
             .borrow_mut()
             .retain(|(key, _)| view.windows.iter().any(|w| w.key == key));
         for (lay, win) in l.windows.iter().zip(&view.windows) {
-            self.set_color(p.raised, 1.0);
+            self.set_raised(p.raised, 1.0);
             self.fill_round(lay.row, radius::BLOCK);
             let bitmap = win
                 .icon
@@ -359,7 +359,7 @@ impl Renderer {
             } else {
                 (p.raised_hi, p.text)
             };
-            self.set_color(fill, alpha);
+            self.set_fill(fill, alpha);
             self.fill_round(r, r.h / 2.0);
             self.solid_ink(|| {
                 self.text_colored(label, &self.fonts.button_center, r, ink, alpha);
@@ -389,7 +389,7 @@ impl Renderer {
     /// The name field: a rounded box with the text, a selection and a caret.
     fn paint_name_field(&self, r: Rect, name: ArrangeNameView) {
         let p = self.palette;
-        self.set_color(p.raised, 1.0);
+        self.set_raised(p.raised, 1.0);
         self.fill_round(r, 10.0);
         self.stroke_round_width(inset(r, 0.75, 0.75), 9.25, p.accent, FOCUS_W);
         let field = Rect {

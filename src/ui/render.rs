@@ -1155,13 +1155,14 @@ pub struct Renderer {
     raised_next: std::cell::Cell<bool>,
     /// What the panel has put a plate under so far (page space): raised fills
     /// and other opaque fills. Text inside one needs no plate of its own.
-    plated: std::cell::RefCell<Vec<Rect>>,
+    plated: std::cell::RefCell<Vec<(Rect, u32)>>,
     /// The ink of the text and icons drawn so far, so a later plate stops
     /// short of them rather than frosting over a neighbour.
     inked: std::cell::RefCell<Vec<Rect>>,
-    /// Test only: every text the panel drew, as its ink bounds and colour.
+    /// Test only: every text and icon the panel drew, as its ink bounds,
+    /// colour, alpha and whether it is an icon.
     #[cfg(test)]
-    text_log: std::cell::RefCell<Vec<(Rect, u32)>>,
+    text_log: std::cell::RefCell<Vec<(Rect, u32, f32, bool)>>,
     /// The WIC bitmap's pixels as they were before the debug self-check's
     /// full redraw, written back after it; reused between frames.
     #[cfg(debug_assertions)]
@@ -5325,18 +5326,80 @@ impl Renderer {
         let target = self.target.as_ref().expect("target ensured by paint");
         let c = unsafe { target.brush.GetColor() };
         let alpha = c.a * unsafe { target.brush.GetOpacity() };
-        if self.raised_next.replace(false) && r.w > 2.0 * radius && r.h > 2.0 {
+        let raised = self.raised_next.replace(false);
+        if raised && r.w > 2.0 * radius && r.h > 2.0 {
+            // The highlight fades with the fill it sits on.
+            let rel = (alpha / glass::PLATE_ALPHA).clamp(0.0, 1.0);
             let inset = radius.min(r.h / 2.0) * 0.6;
             let line = Rect { x: r.x + inset, y: r.y, w: r.w - 2.0 * inset, h: 1.0 };
             unsafe {
-                target.brush.SetColor(&color(0xFFFFFF, 0.8));
+                target.brush.SetColor(&color(0xFFFFFF, 0.8 * rel));
                 target.rt.FillRectangle(&d2d_rect(line), &target.brush);
                 target.brush.SetColor(&c);
             }
         }
-        if alpha >= 0.6 {
-            self.plated.borrow_mut().push(r);
+        // A raised fill is a plate however far it has faded (its label fades
+        // with it); any other fill only when mostly opaque.
+        if raised || alpha >= 0.6 {
+            // What the text on it reads against: a plate or raised fill is
+            // judged on the worst plate (black behind), any other fill as is.
+            let rgb = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u32);
+            let rgb = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+            let bg = if rgb == glass::PLATE_RGB || rgb == self.palette.raised || rgb == self.palette.raised_hi {
+                glass::worst_plate()
+            } else {
+                rgb
+            };
+            self.plated.borrow_mut().push((r, bg));
         }
+    }
+
+    /// What a glyph in `bounds` reads against on the glass panel: the plate or
+    /// fill drawn under it, else the worst plate.
+    fn plate_bg(&self, bounds: Rect) -> u32 {
+        self.plated
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(p, _)| {
+                bounds.x >= p.x - 0.01
+                    && bounds.right() <= p.right() + 0.01
+                    && bounds.y >= p.y - 0.01
+                    && bounds.bottom() <= p.bottom() + 0.01
+            })
+            .map_or_else(glass::worst_plate, |(_, bg)| *bg)
+    }
+
+    /// `rgb` as drawn at `alpha` over what is under `bounds` on the glass
+    /// panel: kept when it reaches `need` (4.5 for text, 3 for marks) against
+    /// it in the worst case, else drawn in the same hue pulled toward white
+    /// or INK, whichever reads, only as far as it takes. Off glass, as given.
+    fn glass_ink(&self, rgb: u32, alpha: f32, bounds: Rect, need: f32) -> (u32, f32) {
+        if !self.plates_on.get() {
+            return (rgb, alpha);
+        }
+        let bg = self.plate_bg(bounds);
+        // A dimmed look (0.6 to 0.75) is lifted to 0.75 on a plate, which
+        // INK still reads at; a fade below 0.6 is left to run its course.
+        let a = if (0.6..GLASS_DIM_FLOOR).contains(&alpha) { GLASS_DIM_FLOOR } else { alpha };
+        let a = a.clamp(0.0, 1.0);
+        // A little over the bar, for the tints that sit on a card (a veto's
+        // red wash) and lighten or darken what the glyph reads against.
+        let need = need + GLASS_INK_HEADROOM;
+        let reads = |c: u32| notch_colour::contrast(mix(bg, c, a), bg) >= need;
+        if reads(rgb) {
+            return (rgb, a);
+        }
+        let toward = if notch_colour::contrast(0xFFFFFF, bg) > notch_colour::contrast(notch_colour::INK, bg) {
+            0xFFFFFF
+        } else {
+            notch_colour::INK
+        };
+        let ink = (1..=20)
+            .map(|i| mix(rgb, toward, i as f32 / 20.0))
+            .find(|c| reads(*c))
+            .unwrap_or(toward);
+        (ink, a)
     }
 
     /// A Studio icon `size` px square centred in `area`, in the text colour;
@@ -5355,13 +5418,18 @@ impl Renderer {
         alpha: f32,
         accent: Option<u32>,
     ) {
+        let (mut ink, mut alpha) = (ink, alpha);
         if self.plates_on.get() {
-            self.loose_plate(Rect {
+            let bounds = Rect {
                 x: area.x + (area.w - size) / 2.0,
                 y: area.y + (area.h - size) / 2.0,
                 w: size,
                 h: size,
-            });
+            };
+            self.loose_plate(bounds, alpha);
+            (ink, alpha) = self.glass_ink(ink, alpha, bounds, 3.0);
+            #[cfg(test)]
+            self.text_log.borrow_mut().push((self.on_screen(bounds), ink, alpha, true));
         }
         let target = self.target.as_ref().expect("target ensured by paint");
         // On a see-through island: the same glyph in black, a pixel lower
@@ -5519,6 +5587,14 @@ impl Renderer {
         self.raised_next.set(false);
     }
 
+    /// Test only: `r` as the target's translation puts it on the surface.
+    #[cfg(test)]
+    fn on_screen(&self, r: Rect) -> Rect {
+        let mut m = Matrix3x2::identity();
+        unsafe { self.target.as_ref().expect("target ensured by paint").rt.GetTransform(&mut m) };
+        Rect { x: r.x + m.M31, y: r.y + m.M32, ..r }
+    }
+
     /// The palette for the CLI's terminal, which is dark on every surface: on
     /// the glass panel the island's own (dark) one, not the light panel's.
     fn term_palette(&self) -> Palette {
@@ -5558,7 +5634,7 @@ impl Renderer {
     /// A frosted plate under loose `ink` (text or an icon that has no raised
     /// fill under it): `ink` grown by 6 across and 2 down, radius 6. It stops
     /// short of glyphs already drawn beside it. Nothing off the glass panel.
-    fn loose_plate(&self, ink: Rect) {
+    fn loose_plate(&self, ink: Rect, alpha: f32) {
         if !self.plates_on.get() || ink.w <= 0.0 || ink.h <= 0.0 {
             return;
         }
@@ -5566,7 +5642,7 @@ impl Renderer {
             .plated
             .borrow()
             .iter()
-            .any(|p| ink.x >= p.x && ink.right() <= p.right() && ink.y >= p.y && ink.bottom() <= p.bottom());
+            .any(|(p, _)| ink.x >= p.x && ink.right() <= p.right() && ink.y >= p.y && ink.bottom() <= p.bottom());
         if !covered {
             let (mut l, mut r) = (ink.x - 6.0, ink.right() + 6.0);
             let (t, b) = (ink.y - 2.0, ink.bottom() + 2.0);
@@ -5582,7 +5658,9 @@ impl Renderer {
             }
             let plate = Rect { x: l, y: t, w: r - l, h: b - t };
             let target = self.target.as_ref().expect("target ensured by paint");
-            unsafe { target.brush.SetColor(&color(glass::PLATE_RGB, glass::PLATE_ALPHA)) };
+            // A fading glyph's plate fades with it.
+            let a = glass::PLATE_ALPHA * (alpha / GLASS_DIM_FLOOR_MIN).clamp(0.0, 1.0);
+            unsafe { target.brush.SetColor(&color(glass::PLATE_RGB, a)) };
             // `fill_round` notes it as a plate.
             self.fill_round(plate, 6.0);
         }
@@ -5660,6 +5738,7 @@ impl Renderer {
         let Ok(layout) = self.layout(&wide, format, area.w, area.h) else {
             return;
         };
+        let (mut rgb, mut alpha) = (rgb, alpha);
         if self.plates_on.get() {
             let mut m = DWRITE_TEXT_METRICS::default();
             if unsafe { layout.GetMetrics(&mut m) }.is_ok() {
@@ -5669,9 +5748,10 @@ impl Renderer {
                     w: m.width.min(area.w - m.left).max(0.0),
                     h: m.height.min(area.h - m.top).max(0.0),
                 };
-                self.loose_plate(ink);
+                self.loose_plate(ink, alpha);
+                (rgb, alpha) = self.glass_ink(rgb, alpha, ink, 4.5);
                 #[cfg(test)]
-                self.text_log.borrow_mut().push((ink, rgb));
+                self.text_log.borrow_mut().push((self.on_screen(ink), rgb, alpha, false));
             }
         }
         self.text_legible(
@@ -5747,6 +5827,14 @@ impl Renderer {
         );
     }
 }
+
+/// On a glass plate a look dimmed to 0.6..0.75 is drawn at 0.75, and the plate
+/// under a glyph is at full strength from 0.6 up (a fade below it takes the
+/// plate with it).
+const GLASS_DIM_FLOOR: f32 = 0.75;
+const GLASS_DIM_FLOOR_MIN: f32 = 0.6;
+/// Contrast kept over the bar when pulling a glyph colour onto a plate.
+const GLASS_INK_HEADROOM: f32 = 0.4;
 
 /// How dark the shadow under a see-through island's text is at full strength:
 /// the 1 px outline and the drop copy a pixel lower.
@@ -8263,52 +8351,419 @@ mod tests {
         assert!(near_rgb(got, surface, 1), "{got:06X}");
     }
 
-    #[test]
-    fn every_panel_text_sits_on_a_plate_over_black() {
-        // Glass share 1, tint 0.15, nothing but black behind: each text the
-        // panel draws has a plate (or a raised fill) under it that it reads on.
-        let s_of = |page| shape_for(Style::Notch, panel_kind(page, false, false));
-        let mut checked = 0;
-        let mut bad = Vec::new();
-        for page in Page::ALL {
-            let s = s_of(page);
-            let mut r = renderer();
-            r.set_backdrop(Some(Arc::new(flat_backdrop(0x000000, 8, 1))));
-            let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
-            let glass = GlassFrame { share: 1.0, tint: 0.15, panel: true, pill: false, accent: Accent::Terracotta };
-            let px = with_frame_tweaked(None, None, None, 1.0, |f| {
-                f.view = leak(View::Panel(page));
-                f.page = page;
-                f.glass = Some(glass);
-            }, |frame| {
-                r.palette = frame.palette;
-                painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
-            });
-            let log = r.text_log.borrow().clone();
-            assert!(!log.is_empty(), "{page:?} drew no text");
-            for (bounds, rgb) in log {
-                let (x, y) = (bounds.x - 2.0, bounds.y + bounds.h / 2.0);
-                if x < 0.0 || bounds.w < 1.0 {
-                    continue;
-                }
-                let sample = rgb_at(&px, 1.0, x, y);
-                // The CLI's terminal is its own opaque dark surface, the same
-                // on glass as on solid (its dimmed ghost text is the design's
-                // own and not glass's to fix): not a plate matter.
-                if sample == theme::TERMINAL_BG {
-                    continue;
-                }
-                checked += 1;
-                let c = notch_colour::contrast(rgb, sample);
-                if c < 4.5 {
-                    bad.push(format!("{page:?}: text {rgb:06X} on {sample:06X} = {c:.2} at {bounds:?}"));
-                }
+    /// `v` for a `&'static` frame field (tests only).
+    fn leaked<T>(v: T) -> &'static T {
+        Box::leak(Box::new(v))
+    }
+
+    /// The panel `page` on glass (share 1, tint 0.15, black behind) with
+    /// `tweak` applied: how many texts and icons it drew, those under their
+    /// bar against what they sit on (4.5:1 text, 3:1 icons, in the colour as
+    /// drawn at its alpha), and how many were too faint (alpha under 0.6, a
+    /// disabled or fading look) to judge.
+    fn glass_panel_audit(page: Page, tweak: &dyn Fn(&mut Frame)) -> (usize, Vec<String>, usize) {
+        let s = shape_for(Style::Notch, panel_kind(page, false, false));
+        let mut r = renderer();
+        r.set_backdrop(Some(Arc::new(flat_backdrop(0x000000, 8, 1))));
+        let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
+        let glass = GlassFrame { share: 1.0, tint: 0.15, panel: true, pill: false, accent: Accent::Terracotta };
+        let px = with_frame_tweaked(None, None, None, 1.0, |f| {
+            f.view = leak(View::Panel(page));
+            f.page = page;
+            f.glass = Some(glass);
+            tweak(f);
+        }, |frame| {
+            r.palette = frame.palette;
+            painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+        });
+        let log = r.text_log.borrow().clone();
+        let (mut checked, mut faint, mut bad) = (0, 0, Vec::new());
+        for (bounds, rgb, alpha, icon) in log {
+            let (x, y) = (bounds.x - 2.0, bounds.y + bounds.h / 2.0);
+            if x < 0.0 || y < 0.0 || bounds.w < 1.0 || x as usize >= px.w || y as usize >= px.h {
+                continue;
+            }
+            if alpha < 0.6 {
+                faint += 1;
+                continue;
+            }
+            // Not on the island (a page slid out past its edge, clipped away).
+            if px.alpha(x as usize, y as usize) < 250.0 {
+                continue;
+            }
+            let sample = rgb_at(&px, 1.0, x, y);
+            checked += 1;
+            let drawn = mix(sample, rgb, alpha);
+            let (c, need) = (notch_colour::contrast(drawn, sample), if icon { 3.0 } else { 4.5 });
+            if c < need {
+                let what = if icon { "icon" } else { "text" };
+                bad.push(format!("{page:?}: {what} {rgb:06X} at {alpha} on {sample:06X} = {c:.2} at {bounds:?}"));
             }
         }
-        assert!(checked > 20, "only {checked} texts were looked at");
-        assert!(bad.is_empty(), "{} texts under 4.5:1:
-{}", bad.len(), bad.join("
-"));
+        (checked, bad, faint)
+    }
+
+    /// The panel pages with data in them: a name, the page and what fills it.
+    /// Not reached: the media page's album art (a decoded image the
+    /// fixture would need) and the lyric (drawn in the notch, not the panel).
+    fn populated_panel_cases() -> Vec<(&'static str, Page, Box<dyn Fn(&mut Frame)>)> {
+        use crate::calendar::{CalEvent, CalStatus, CalendarSnapshot, EventTime};
+        use crate::clipboard::{Clip, ClipData, ClipKind};
+        use crate::devices::{Bus, Device, DeviceKind, Partition, Veto, VetoKind};
+        use crate::notif::NotifEntry;
+        use crate::pomodoro::{PomoSettings, Pomodoro};
+        use crate::ui::phone_view::{CodeView, PhoneView, QrView, RecvView, RowStatus, RowView, Warn};
+        use chrono::TimeZone;
+        let today = NaiveDate::from_ymd_opt(2026, 11, 14).unwrap();
+        let at = |h: u32, m: u32| {
+            let t = today.and_hms_opt(h, m, 0).unwrap();
+            EventTime::At(Local.from_local_datetime(&t).earliest().unwrap())
+        };
+        let p = theme::island(Accent::default(), theme::Surface::Espresso);
+        let ev = |id: &str, title: &str, start, end, color| CalEvent {
+            id: id.into(),
+            calendar_id: "primary".into(),
+            title: title.into(),
+            start,
+            end,
+            description: String::new(),
+            color,
+            editable: true,
+        };
+        let snapshot = leaked(CalendarSnapshot {
+            status: CalStatus::Ok,
+            events: vec![
+                ev("a", "Pameran arsitektur Jakarta", EventTime::AllDay(today), EventTime::AllDay(today + chrono::Days::new(3)), Some(p.sage)),
+                ev("b", "Ulang tahun Rani", EventTime::AllDay(today), EventTime::AllDay(today + chrono::Days::new(1)), Some(p.plum)),
+                ev("c", "Kopi pagi dengan tim", at(7, 0), at(7, 45), Some(p.plum)),
+                ev("d", "Rapat koordinasi MEP", at(13, 0), at(14, 0), Some(p.ochre)),
+                ev("e", "Review desain klien", at(16, 0), at(17, 30), None),
+            ],
+            from: today - chrono::Days::new(40),
+            to: today + chrono::Days::new(40),
+            fetched_at: None,
+        });
+        let media = leaked(MediaInfo {
+            title: "Senja di Kemang".into(),
+            artist: "Studio Ruang".into(),
+            playing: true,
+            art: None,
+            source_app: "Spotify.exe".into(),
+            session_key: 0,
+            can_seek: false,
+        });
+        let clip = |id, kind, pinned, data| Clip { id, kind, data, pinned, at: 1_700_000_000 };
+        let clips = leaked(vec![
+            clip(1, ClipKind::Text, true, ClipData::Text("Kisi-kisi kayu vertikal jarak 8 cm".into())),
+            clip(2, ClipKind::Link, false, ClipData::Text("https://example.com/proyek".into())),
+            clip(3, ClipKind::Code, false, ClipData::Text("let x = foo(1, 2);".into())),
+            clip(4, ClipKind::Color, false, ClipData::Text("#E2683C".into())),
+            clip(5, ClipKind::Text, false, ClipData::Text("Rapat jam 3".into())),
+        ]);
+        let clip_view = move |armed: bool| {
+            move |f: &mut Frame| {
+                f.clip = ClipView {
+                    enabled: true,
+                    items: clips.iter().collect(),
+                    total: clips.len(),
+                    query: "",
+                    selection: (0, 0),
+                    focused: false,
+                    selected: Some(2),
+                    scroll: 0,
+                    now: today.and_hms_opt(12, 0, 0).unwrap(),
+                    clearable: true,
+                    armed,
+                };
+            }
+        };
+        let notes = leaked(vec![
+            Note { id: "n1".into(), text: "Ide fasad\nKisi-kisi kayu vertikal.".into(), updated: 1_700_000_000, sticky: None },
+            Note { id: "n2".into(), text: "Daftar material\nBata ekspos, kaca low-e.".into(), updated: 1_700_000_100, sticky: None },
+        ]);
+        let reminders = leaked(vec![crate::reminders::Reminder {
+            id: "r1".into(),
+            text: "Kirim revisi gambar".into(),
+            due_unix: 1_800_000_000,
+            repeat: Default::default(),
+            done: false,
+            days: Vec::new(),
+        }]);
+        let notifs = leaked(vec![
+            NotifEntry {
+                id: 1,
+                at: 1_700_000_000,
+                read: false,
+                source: "WhatsApp".into(),
+                app_id: None,
+                title: "Rani".into(),
+                body: "Jadi makan siang?".into(),
+                site: None,
+            },
+            NotifEntry {
+                id: 2,
+                at: 1_700_000_050,
+                read: true,
+                source: "Chrome".into(),
+                app_id: None,
+                title: "Unduhan selesai".into(),
+                body: "laporan.pdf".into(),
+                site: Some("example.com".into()),
+            },
+        ]);
+        let devices = leaked(vec![
+            Device {
+                key: "A".into(),
+                name: "SanDisk Ultra".into(),
+                model: "SanDisk Ultra".into(),
+                kind: DeviceKind::Usb,
+                bus: Bus::Usb3,
+                partitions: vec![Partition {
+                    letter: 'E',
+                    label: "SANDISK".into(),
+                    fs: "exFAT".into(),
+                    total: 57 << 30,
+                    free: Some(38 << 30),
+                }],
+            },
+            Device {
+                key: "B".into(),
+                name: "WD Elements".into(),
+                model: "WD Elements 2621".into(),
+                kind: DeviceKind::Hdd,
+                bus: Bus::Usb3,
+                partitions: vec![Partition {
+                    letter: 'F',
+                    label: "Proyek".into(),
+                    fs: "NTFS".into(),
+                    total: 500 << 30,
+                    free: Some(150 << 30),
+                }],
+            },
+        ]);
+        let none = leaked(std::collections::HashSet::new());
+        let vetoes = leaked(std::collections::HashMap::from([(
+            "B".to_owned(),
+            Veto { kind: VetoKind::WindowsApp, name: "Excel (Laporan.xlsx)".into() },
+        )]));
+        let busy = leaked(std::collections::HashSet::from(["A".to_owned()]));
+        let pomo = |paused: bool| {
+            let mut pm = Pomodoro::new(PomoSettings::default());
+            let now = Instant::now();
+            pm.skip(now);
+            pm.skip(now);
+            pm.start_pause(now.checked_sub(std::time::Duration::from_secs(378)).unwrap_or(now));
+            if paused {
+                pm.start_pause(now);
+            }
+            leaked(pm)
+        };
+        let (running, paused) = (pomo(false), pomo(true));
+        let mut out = crate::cli::Output::default();
+        let mut echoes = crate::cli_panel::Echoes::default();
+        for (cmd, lines) in [
+            ("git status", vec!["On branch main"]),
+            ("cargo build", vec!["error: could not compile", "[exit 101]"]),
+            ("ls", vec!["a.txt", "[exit 0]"]),
+        ] {
+            echoes.mark(&out);
+            out.push(crate::cli::echo_line(cmd));
+            for l in lines {
+                out.push(l.to_owned());
+            }
+        }
+        let (out, echoes) = (leaked(out), leaked(echoes));
+        let cli = move |run: crate::cli_panel::RunState| {
+            move |f: &mut Frame| {
+                f.cli.output = out;
+                f.cli.echoes = echoes;
+                f.cli.run = run;
+                f.cli.cwd = "D:\\Proyek\\Rumah";
+            }
+        };
+        let ended = |code| crate::cli_panel::RunState::Ended {
+            code,
+            killed: false,
+            took: std::time::Duration::from_secs(3),
+        };
+        let qr = leaked(crate::phone::qr::make("http://192.168.18.42:47390/s/AbCdEf").expect("a QR"));
+        let rows = leaked(
+            [
+                ("IMG_0531.png", RowStatus::Done),
+                ("VID_2026.mp4", RowStatus::Receiving(62)),
+                ("scan.pdf", RowStatus::Failed),
+                ("foto.png", RowStatus::Cancelled),
+            ]
+            .map(|(name, status)| RowView {
+                name: name.into(),
+                size: 5 << 20,
+                kind: crate::shelf::ShelfKind::Image,
+                status,
+            }),
+        );
+        let phone = move |stage, qr_view: QrView<'static>| {
+            move |f: &mut Frame| {
+                f.phone = Some(leaked(PhoneView {
+                    stage,
+                    qr: qr_view,
+                    recv: RecvView { rows, chip: "Android", files: 2, bytes: 10 << 20 },
+                    net: crate::config::PhoneNet::Wifi,
+                    switch_live: true,
+                }));
+            }
+        };
+        let code = |remaining, public| {
+            QrView::Code(CodeView {
+                qr,
+                network: "Rumah-5G",
+                addr: "192.168.18.42:47390",
+                remaining,
+                public,
+                joined: "Tersambung: Android",
+                tailnet: false,
+                copied: false,
+            })
+        };
+        let mole = |phase, report: Option<&'static crate::mole::MoleReport>| {
+            move |f: &mut Frame| {
+                let opts = crate::mole::MoleOpts::default();
+                f.cleaner = Some(leaked(CleanerView {
+                    mode: crate::clean::CleanMode::Mole,
+                    checked: [false; 7],
+                    armed: false,
+                    scan: None,
+                    scanning: false,
+                    busy: false,
+                    mole: MoleView {
+                        phase,
+                        opts,
+                        show_log: false,
+                        version: Some("1.30.0"),
+                        tested: true,
+                        summary: None,
+                        log: leaked(Default::default()),
+                        report,
+                        scroll: 0,
+                    },
+                }));
+            }
+        };
+        let failed = leaked(crate::mole::MoleReport {
+            run: crate::mole::CleanRun { exit: Some(1), admin: crate::clean::AdminOutcome::NotAsked },
+            freed: 400 << 20,
+            drive: Some(('C', 47 << 30, 49 << 30)),
+        });
+        let done = leaked(crate::mole::MoleReport {
+            run: crate::mole::CleanRun { exit: Some(0), admin: crate::clean::AdminOutcome::NotAsked },
+            freed: 2 << 30,
+            drive: Some(('C', 47 << 30, 49 << 30)),
+        });
+        let dev = move |ejecting: &'static std::collections::HashSet<String>, expanded: Option<&'static str>| {
+            move |f: &mut Frame| {
+                f.devices = DevicesView { list: devices, ejecting, vetoes, expanded, scroll: 0.0 };
+            }
+        };
+        vec![
+            ("media", Page::Media, Box::new(move |f: &mut Frame| { f.media = Some(media); f.lyrics_on = true; })),
+            ("calendar month", Page::Calendar, Box::new(move |f: &mut Frame| f.calendar = snapshot)),
+            ("calendar day", Page::Calendar, Box::new(move |f: &mut Frame| { f.calendar = snapshot; f.cal_view = CalView::Day; })),
+            ("calendar week", Page::Calendar, Box::new(move |f: &mut Frame| { f.calendar = snapshot; f.cal_view = CalView::Week; })),
+            ("pomodoro running", Page::Pomodoro, Box::new(move |f: &mut Frame| f.pomodoro = running)),
+            ("pomodoro paused", Page::Pomodoro, Box::new(move |f: &mut Frame| f.pomodoro = paused)),
+            ("reminders", Page::Reminders, Box::new(move |f: &mut Frame| f.reminders = reminders)),
+            ("notes", Page::Notes, Box::new(move |f: &mut Frame| f.notes = notes)),
+            ("clipboard", Page::Clipboard, Box::new(clip_view(false))),
+            ("clipboard armed", Page::Clipboard, Box::new(clip_view(true))),
+            ("notifications", Page::Notifications, Box::new(move |f: &mut Frame| f.notif.items = notifs)),
+            ("notifications armed", Page::Notifications, Box::new(move |f: &mut Frame| { f.notif.items = notifs; f.notif.armed = true; })),
+            ("devices veto", Page::Devices, Box::new(dev(none, None))),
+            ("devices ejecting and expanded", Page::Devices, Box::new(dev(busy, Some("B")))),
+            ("cli ok", Page::Cli, Box::new(cli(ended(Some(0))))),
+            ("cli failed", Page::Cli, Box::new(cli(ended(Some(1))))),
+            ("cli running", Page::Cli, Box::new(cli(crate::cli_panel::RunState::Running { since: Instant::now() }))),
+            ("phone code", Page::Shelf, Box::new(phone(crate::model::PhoneStage::Qr, code(Some(200), false)))),
+            ("phone code public", Page::Shelf, Box::new(phone(crate::model::PhoneStage::Qr, code(Some(200), true)))),
+            ("phone code expired", Page::Shelf, Box::new(phone(crate::model::PhoneStage::Qr, code(None, false)))),
+            ("phone no network", Page::Shelf, Box::new(phone(crate::model::PhoneStage::Qr, QrView::Warning(Warn::NoLan)))),
+            ("phone receive", Page::Shelf, Box::new(phone(crate::model::PhoneStage::Receiving, code(Some(200), false)))),
+            ("mole failed", Page::System, Box::new(mole(MolePhase::Finished { ok: false }, Some(failed)))),
+            ("page slide", Page::Notes, Box::new(move |f: &mut Frame| {
+                clip_view(false)(f);
+                f.notes = notes;
+                f.page_slide = 0.5;
+                f.page_trail = [Some((Page::Clipboard, -0.5)), None];
+            })),
+            ("mole done", Page::System, Box::new(mole(MolePhase::Finished { ok: true }, Some(done)))),
+        ]
+    }
+
+    #[test]
+    fn a_faded_raised_fill_fades_its_highlight_and_stays_a_plate() {
+        let mut r = renderer();
+        r.palette = theme::glass_palette(Accent::Terracotta);
+        r.plates_on.set(true);
+        let card = Rect { x: 10.0, y: 10.0, w: 120.0, h: 30.0 };
+        let mut at = |a: f32| {
+            r.plated.borrow_mut().clear();
+            let px = painted(&mut r, (140.0, 50.0), |r| {
+                r.set_raised(r.palette.raised, a);
+                r.fill_round(card, 8.0);
+                // A label on the fill adds no plate of its own, faded or not.
+                let inner = Rect { x: 20.0, y: 16.0, w: 60.0, h: 18.0 };
+                r.text_colored("Hapus", &r.fonts.small, inner, r.palette.text, a);
+            });
+            let plates = r.plated.borrow().len();
+            (px.alpha(70, 10), plates)
+        };
+        let (full, full_plates) = at(1.0);
+        let (dim, dim_plates) = at(0.25);
+        assert_eq!((full_plates, dim_plates), (1, 1), "the fill is the one plate at any alpha");
+        // The highlight row: white at 0.8 over the plate at full strength,
+        // a quarter of the plate's alpha and the highlight's at 0.25.
+        assert!(full > 230.0, "full: {full}");
+        assert!(dim < full * 0.5, "the highlight fades with the fill: {dim} vs {full}");
+    }
+
+    #[test]
+    fn the_panel_pages_fill_raised_through_the_plate_route() {
+        // A raised fill set with `set_color` would be an opaque block on glass.
+        for (name, src) in [
+            ("render_panel.rs", include_str!("render_panel.rs")),
+            ("render_arrange.rs", include_str!("render_arrange.rs")),
+        ] {
+            for (n, line) in src.lines().enumerate() {
+                let code = line.trim_start();
+                if code.starts_with("//") {
+                    continue;
+                }
+                let bad = code.contains("set_color(p.raised") || code.contains("set_color(self.palette.raised");
+                assert!(!bad, "{name}:{}: {code}", n + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn every_panel_text_sits_on_a_plate_over_black() {
+        // Glass share 1, tint 0.15, nothing but black behind: each text and
+        // icon the panel draws has a plate (or a raised fill) under it that it
+        // reads on, empty pages and pages with data in them alike.
+        let (mut checked, mut bad) = (0, Vec::new());
+        for page in Page::ALL {
+            let (n, b, _) = glass_panel_audit(page, &|_| {});
+            checked += n;
+            bad.extend(b);
+        }
+        assert!(checked > 20, "only {checked} were looked at");
+        let mut cases = 0;
+        for (name, page, tweak) in populated_panel_cases() {
+            let (n, b, _) = glass_panel_audit(page, &*tweak);
+            assert!(n > 0, "{name} drew nothing");
+            cases += 1;
+            checked += n;
+            bad.extend(b.into_iter().map(|m| format!("[{name}] {m}")));
+        }
+        assert!(cases > 20, "{cases} populated cases");
+        assert!(bad.is_empty(), "{} of {checked} under their bar:\n{}", bad.len(), bad.join("\n"));
     }
 
     #[test]
