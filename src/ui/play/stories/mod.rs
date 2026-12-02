@@ -1269,6 +1269,30 @@ mod tests {
     }
 
     #[test]
+    fn a_shots_ear_flap_adds_to_the_apps_and_rest_has_none() {
+        assert_eq!(MascotShot::REST.ear_flap, 0.0);
+        assert_eq!(MascotShot::REST.pose(Pose::default()).ear_flap, 0.0);
+        let flap = MascotShot { ear_flap: 22.0, ..MascotShot::REST };
+        assert_eq!(flap.pose(Pose::default()).ear_flap, 22.0);
+        // The app's own flap (a happy notice) stays under the story's.
+        let base = Pose { ear_flap: 5.0, lift_px: 2.0, ..Pose::default() };
+        assert_eq!(flap.pose(base).ear_flap, 27.0);
+        // Nothing else of the pose changes.
+        assert_eq!(Pose { ear_flap: 0.0, ..flap.pose(base) }, Pose { ear_flap: 0.0, ..MascotShot::REST.pose(base) });
+    }
+
+    #[test]
+    fn a_flapping_slot_head_is_not_at_rest() {
+        let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
+        let rest = Shot::rest(Style::Notch, s);
+        let flap = |v: f32| Shot { slot: Slot::Story(MascotShot { ear_flap: v, ..MascotShot::REST }), ..rest.clone() };
+        assert!(near_rest(&flap(2e-3), 1e-3).is_err());
+        assert!(near_rest(&flap(5e-4), 1e-3).is_ok());
+        assert!(at_rest(Style::Notch, &flap(0.0)).is_ok());
+        assert!(at_rest(Style::Notch, &flap(1.0)).is_err());
+    }
+
+    #[test]
     fn every_story_is_ready() {
         // All but the corgi's three have a timeline: each is in the pool and
         // moves something halfway through, its own mascot with the clock on.
