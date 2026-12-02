@@ -8,10 +8,21 @@
 //! spots, suckers. Every still path is built once and kept
 //! (`RobotPainter::mascot_path`); only the octopus's moving arms (dance,
 //! greeting, typing) are built per frame while they move.
+//!
+//! The corgi is painted as the sheet's `head()`: both ears (each turned and
+//! stretched about its base by `corgi_ears`, the right one folded), the
+//! head, then, under a layer masked by the head, Merle's patches, the blush
+//! and the white (blaze, muzzle, cheeks, chin); after the eyes, its tongue,
+//! "w" mouth and nose. The face group slides 0.7 of the eyes' slide; the
+//! head's mask keeps it on the head without rebuilding anything per frame.
 
+use std::mem::ManuallyDrop;
+
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_COMBINE_MODE_INTERSECT, D2D1_ELLIPSE, ID2D1Geometry, ID2D1RenderTarget,
-    ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_COMBINE_MODE_INTERSECT, D2D1_ELLIPSE,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, ID2D1Geometry, ID2D1Layer,
+    ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::core::{Interface, Result as WinResult};
 use windows_numerics::{Matrix3x2, Vector2};
@@ -19,7 +30,10 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::theme::{CorgiColor, FalkColor, Mascot, OctopusColor};
 use crate::ui::cat_style::solid;
 use crate::ui::geometry::Rect;
-use crate::ui::robot::{Expr, GRID, HEAD, PAWS, Pose, RobotPainter, Seg, head_rect, path};
+use crate::ui::peek_face::PeekMark;
+use crate::ui::robot::{
+    Expr, GRID, HEAD, PAW_RX, PAW_RY, PAWS, Pose, RobotPainter, Seg, head_rect, path,
+};
 
 /// The egg.
 pub const FALK_BODY: &[Seg] = &[
@@ -360,10 +374,10 @@ pub fn octopus_rgb(c: OctopusColor) -> u32 {
     }
 }
 
-/// The corgi's coat colours. Track A paints `inner`, `white`, `nose`,
-/// `patch`, `blush` and `fold`.
+/// The corgi's coat colours: head, inner ears, white, nose, Merle's patch,
+/// blush (the head 50 % toward #E8607A) and the folded flap (the right ear
+/// 14 % toward black).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct CorgiInk {
     pub head: u32,
     pub inner: u32,
@@ -404,11 +418,232 @@ pub const CORGI_HEAD: &[Seg] = &[
     Seg::Close,
 ];
 
-/// Foundation placeholder: samples of the corgi's head. Track A adds the ears.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn corgi_outline(_expr: Expr, _pose: &Pose) -> Vec<(f32, f32)> {
+/// The standing left ear, then its inner ear.
+const CORGI_EAR_L: &[Seg] = &[
+    Seg::Move(10.0, 38.0),
+    Seg::Cubic(7.0, 28.0, 8.0, 15.0, 12.0, 9.5),
+    Seg::Quad(14.5, 6.5, 17.2, 9.2),
+    Seg::Cubic(22.5, 14.5, 26.5, 20.0, 29.0, 28.0),
+    Seg::Close,
+];
+const CORGI_IN_L: &[Seg] = &[
+    Seg::Move(13.6, 32.5),
+    Seg::Cubic(11.5, 26.0, 11.8, 17.5, 13.8, 14.0),
+    Seg::Quad(15.0, 12.4, 16.4, 13.8),
+    Seg::Cubic(20.0, 17.5, 23.0, 22.0, 24.6, 28.0),
+    Seg::Close,
+];
+/// The right ear up to its fold, the folded flap hanging outward, and the
+/// inner ear below the fold.
+const CORGI_EAR_R: &[Seg] = &[
+    Seg::Move(54.0, 38.0),
+    Seg::Cubic(57.0, 28.0, 56.6, 21.0, 55.4, 16.6),
+    Seg::Line(48.6, 13.6),
+    Seg::Cubic(44.0, 18.0, 38.0, 22.0, 35.0, 28.0),
+    Seg::Close,
+];
+const CORGI_FLAP: &[Seg] = &[
+    Seg::Move(55.4, 16.6),
+    Seg::Line(48.6, 13.6),
+    Seg::Cubic(52.0, 11.6, 57.5, 13.0, 61.8, 19.8),
+    Seg::Quad(63.4, 22.6, 61.0, 23.4),
+    Seg::Cubic(59.0, 23.4, 57.4, 20.0, 55.4, 16.6),
+    Seg::Close,
+];
+const CORGI_IN_R: &[Seg] = &[
+    Seg::Move(50.4, 32.5),
+    Seg::Cubic(52.5, 26.0, 52.6, 21.5, 52.0, 18.6),
+    Seg::Line(48.6, 17.0),
+    Seg::Cubic(45.6, 20.6, 41.4, 23.6, 39.4, 28.0),
+    Seg::Close,
+];
+/// The white blaze down the forehead to the nose.
+const CORGI_BLAZE: &[Seg] = &[
+    Seg::Move(29.0, 26.0),
+    Seg::Quad(32.0, 24.6, 35.0, 26.0),
+    Seg::Line(35.4, 40.0),
+    Seg::Quad(34.0, 44.6, 32.0, 44.6),
+    Seg::Quad(30.0, 44.6, 28.6, 40.0),
+    Seg::Close,
+];
+const CORGI_NOSE: &[Seg] = &[
+    Seg::Move(29.7, 46.2),
+    Seg::Quad(32.0, 45.1, 34.3, 46.2),
+    Seg::Quad(34.5, 48.0, 32.0, 49.0),
+    Seg::Quad(29.5, 48.0, 29.7, 46.2),
+    Seg::Close,
+];
+const CORGI_TONGUE: &[Seg] = &[
+    Seg::Move(30.9, 51.4),
+    Seg::Quad(32.0, 51.1, 33.1, 51.4),
+    Seg::Quad(33.4, 54.4, 32.0, 54.6),
+    Seg::Quad(30.6, 54.4, 30.9, 51.4),
+    Seg::Close,
+];
+/// The "w" mouth under the nose. Open figures: `path` draws them as lines,
+/// never filled.
+const CORGI_MOUTH: &[Seg] = &[
+    Seg::Move(32.0, 48.8),
+    Seg::Line(32.0, 50.4),
+    Seg::Move(29.3, 50.2),
+    Seg::Quad(30.65, 52.0, 32.0, 50.4),
+    Seg::Quad(33.35, 52.0, 34.7, 50.2),
+];
+/// Each ear turns and stretches about its base: left, right.
+pub const CORGI_PIVOTS: [(f32, f32); 2] = [(19.0, 31.0), (45.0, 31.0)];
+pub const CORGI_EAR_STROKE: f32 = 2.5;
+pub const CORGI_MOUTH_W: f32 = 1.2;
+pub const CORGI_TONGUE_RGB: u32 = 0xE8818F;
+/// The white ovals under the blaze: muzzle, two cheeks, chin (cx, cy, rx, ry).
+pub const CORGI_WHITE: [(f32, f32, f32, f32); 4] =
+    [(32.0, 47.6, 5.0, 4.5), (25.2, 53.0, 7.4, 7.4), (38.8, 53.0, 7.4, 7.4), (32.0, 59.5, 17.0, 4.5)];
+pub const CORGI_BLUSH: [(f32, f32, f32, f32); 2] = [(13.6, 49.2, 3.8, 2.4), (50.4, 49.2, 3.8, 2.4)];
+/// Merle's patches on the head: cx, cy, rx, ry, turn (deg).
+pub const CORGI_PATCHES: [(f32, f32, f32, f32, f32); 3] =
+    [(15.0, 33.0, 6.5, 4.6, -20.0), (49.0, 37.0, 3.6, 2.8, 0.0), (44.5, 30.5, 2.4, 1.8, 0.0)];
+/// The face group (white, blush, nose, mouth, tongue) slides this share of
+/// the eyes' slide across and down (the sheet's `fx * 0.7`, `fy * 0.5`).
+pub const CORGI_MUZZLE_SLIDE: (f32, f32) = (0.7, 0.5);
+/// The wave paw: centre and radii, the sock (cx, cy, rx, ry), the turn's
+/// pivot, its turn at rest and per unit of swing (deg).
+pub const CORGI_PAW: (f32, f32, f32, f32) = (55.0, 45.0, 4.6, 6.4);
+pub const CORGI_SOCK: (f32, f32, f32, f32) = (55.0, 41.8, 4.2, 3.2);
+pub const CORGI_PAW_PIVOT: (f32, f32) = (55.0, 51.0);
+pub const CORGI_PAW_TURN: (f32, f32) = (-18.0, 22.0);
+pub const CORGI_TWITCH_DEG: f32 = 10.0;
+/// An ear turned out also tucks this far toward the head per degree (grid
+/// units; turned in, it does not): the folded flap of the Sad ears (32 deg)
+/// would otherwise reach the clock beside the head when the corgi looks
+/// right at 160 x 28 (`the_looking_cat_stays_in_the_idle_island`). 0 at
+/// rest, so the still drawing is the sheet's.
+pub const CORGI_TUCK: f32 = 0.04;
+pub const CORGI_DANCE_DEG: f32 = 6.0;
+/// The shared yawning mouth (`robot::YAWN_MOUTH`, y 44.9..52.1) would cover
+/// the corgi's nose (down to y 49): on the corgi it sits this much lower,
+/// its top at the nose's bottom, and moves with the nose.
+pub const CORGI_YAWN_DY: f32 = 4.1;
+// The mini face (peek pill and Jadi muka).
+/// The muzzle, nose and mouth sit this much higher on the mini face than on
+/// the head, so they fit the 34 x 14 pill with the full look down.
+pub const CORGI_MINI_DY: f32 = -2.4;
+/// The blaze's strip up past the pill's and the notch's top: x, y, w, h.
+pub const CORGI_STRIP: (f32, f32, f32, f32) = (29.2, 14.0, 5.6, 16.0);
+pub const CORGI_MINI_BLUSH: [(f32, f32); 2] = [(18.75, 44.0), (45.25, 44.0)];
+pub const CORGI_MINI_BLUSH_R: f32 = 2.2;
+/// Merle's patches on the mini face, as dots (the sheet's `faceMarks` ovals).
+pub const CORGI_MINI_PATCHES: [(f32, f32, f32); 3] = [(13.0, 33.0, 5.0), (51.0, 36.0, 3.5), (-8.0, 45.0, 4.2)];
+
+/// The corgi's ear pose: `up` stretches both from their pivot by
+/// `1 + up / 26`; `left_deg` and `right_deg` turn each outward.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CorgiEars {
+    pub up: f32,
+    pub left_deg: f32,
+    pub right_deg: f32,
+}
+
+/// The corgi's ears for `expr`: the sheet's `EARS` table keyed by face (Alert
+/// up 4; Sleep 24 deg out, Sad 32, Happy 6; the sleep reminder's Drowsy and
+/// Yawn 12, Doze 19; every other face 0). On top: the dance's bounce
+/// (`CORGI_DANCE_DEG * |sin beat|` on Music and Sing), `pose.ear_flap` (the
+/// happy notice's flap, a story's bounce), and the blink's twitch
+/// (`CORGI_TWITCH_DEG` on the left ear while the eyes are shut, only on the
+/// faces whose ears stand: Idle, Focus, Alert, Think, Typing).
+pub fn corgi_ears(expr: Expr, pose: &Pose) -> CorgiEars {
+    let (up, rot) = match expr {
+        Expr::Alert => (4.0, 0.0),
+        Expr::Sleep => (0.0, 24.0),
+        Expr::Sad => (0.0, 32.0),
+        Expr::Happy => (0.0, 6.0),
+        Expr::Drowsy | Expr::Yawn => (0.0, 12.0),
+        Expr::Doze => (0.0, 19.0),
+        _ => (0.0, 0.0),
+    };
+    let dance = if pose.dancing && matches!(expr, Expr::Music | Expr::Sing) {
+        CORGI_DANCE_DEG * pose.beat.sin().abs()
+    } else {
+        0.0
+    };
+    let both = rot + dance + pose.ear_flap;
+    let stands = matches!(expr, Expr::Idle | Expr::Focus | Expr::Alert | Expr::Think | Expr::Typing);
+    let twitch = if pose.blink && stands { CORGI_TWITCH_DEG } else { 0.0 };
+    CorgiEars { up, left_deg: both + twitch, right_deg: both }
+}
+
+/// The ear's transform, grid to grid: the sheet's `rotate(r piv)
+/// translate(0 py) scale(1 s) translate(0 -py)`, positive degrees clockwise
+/// as in SVG and Direct2D (the left ear turns by `-left_deg`), then the
+/// ear tucked toward the head by `CORGI_TUCK` per degree turned out. The
+/// painter and the outline share it.
+pub fn corgi_ear_xf(left: bool, ears: CorgiEars) -> Matrix3x2 {
+    let (px, py) = CORGI_PIVOTS[usize::from(!left)];
+    let (turn, tuck) = if left {
+        (-ears.left_deg, CORGI_TUCK * ears.left_deg.max(0.0))
+    } else {
+        (ears.right_deg, -CORGI_TUCK * ears.right_deg.max(0.0))
+    };
+    Matrix3x2::translation(0.0, -py)
+        * Matrix3x2::scale(1.0, 1.0 + ears.up / 26.0)
+        * Matrix3x2::translation(0.0, py)
+        * Matrix3x2::rotation_around(turn, Vector2::new(px, py))
+        * Matrix3x2::translation(tuck, 0.0)
+}
+
+/// The tongue shows on Happy, or as a story says (`pose.tongue`); never on
+/// the yawn, whose open mouth has none.
+pub fn tongue_out(expr: Expr, pose: &Pose) -> bool {
+    expr != Expr::Yawn && pose.tongue.unwrap_or(expr == Expr::Happy)
+}
+
+/// The "w" mouth shows on every face but while the yawn's own mouth is
+/// open: on Yawn in the still pose (`pose.yawn` `None`, wide open) or while
+/// the yawn is more than shut (`Some(a)`, `a > 0`) it gives way to the
+/// shared yawning mouth; before the yawn opens and once it shuts it is back.
+pub fn corgi_w_mouth(expr: Expr, pose: &Pose) -> bool {
+    expr != Expr::Yawn || pose.yawn.is_some_and(|a| a <= 0.0)
+}
+
+/// The wave paw's turn about `CORGI_PAW_PIVOT`, in degrees.
+pub fn corgi_paw_turn(pose: &Pose) -> f32 {
+    CORGI_PAW_TURN.0 + CORGI_PAW_TURN.1 * if pose.waving { pose.wave } else { 0.0 }
+}
+
+/// `m` applied to a point (row vector, as Direct2D).
+fn apply(m: &Matrix3x2, (x, y): (f32, f32)) -> (f32, f32) {
+    (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32)
+}
+
+/// Grid points of the corgi's head, both ears and the folded flap at their
+/// pose (each with its `CORGI_EAR_STROKE`), and the wave paw on `Expr::Wave`;
+/// the clamp tests and the halo read it.
+pub fn corgi_outline(expr: Expr, pose: &Pose) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     sample(CORGI_HEAD, 16, &mut out);
+    let ears = corgi_ears(expr, pose);
+    let r = CORGI_EAR_STROKE / 2.0;
+    for (left, shapes) in [(true, &[CORGI_EAR_L][..]), (false, &[CORGI_EAR_R, CORGI_FLAP][..])] {
+        let xf = corgi_ear_xf(left, ears);
+        for segs in shapes {
+            let mut pts = Vec::new();
+            sample(segs, 12, &mut pts);
+            for p in pts {
+                let (x, y) = apply(&xf, p);
+                for k in 0..8 {
+                    let g = k as f32 * std::f32::consts::FRAC_PI_4;
+                    out.push((x + r * g.cos(), y + r * g.sin()));
+                }
+            }
+        }
+    }
+    if expr == Expr::Wave {
+        let (cx, cy, rx, ry) = CORGI_PAW;
+        let pivot = Vector2::new(CORGI_PAW_PIVOT.0, CORGI_PAW_PIVOT.1);
+        let turn = Matrix3x2::rotation_around(corgi_paw_turn(pose), pivot);
+        for k in 0..16 {
+            let g = k as f32 * std::f32::consts::PI / 8.0;
+            out.push(apply(&turn, (cx + rx * g.cos(), cy + ry * g.sin())));
+        }
+    }
     out
 }
 
@@ -463,7 +698,9 @@ pub fn octopus_outline(expr: Expr, pose: &Pose) -> Vec<(f32, f32)> {
 /// its head (`head_rect`). The falk: the egg's width, from the top of its
 /// crest for `expr` and `pose` down to the egg's base. The octopus: the
 /// mantle and the arms with their curls, x -3..67, y 9..61; the mantle alone
-/// when `pose.bare_octopus`, x 9..55, y 9..46.
+/// when `pose.bare_octopus`, x 9..55, y 9..46. The corgi: its head, both
+/// ears at their pose (the flap and the twitch included) and the wave paw
+/// (`corgi_outline`).
 pub fn mascot_box(m: Mascot, area: Rect, expr: Expr, pose: &Pose) -> (Rect, f32) {
     let k = area.w / GRID;
     let (x0, y0, x1, y1) = match m {
@@ -475,8 +712,10 @@ pub fn mascot_box(m: Mascot, area: Rect, expr: Expr, pose: &Pose) -> (Rect, f32)
         // The mantle alone (a story draws the long arms): x 9..55, y 9..46.
         Mascot::Octopus if pose.bare_octopus => (9.0, 9.0, 55.0, 46.0),
         Mascot::Octopus => (-3.0, 9.0, 67.0, 61.0),
-        // Head only until track A adds the ears at their highest.
-        Mascot::Corgi => (7.0, 26.5, 57.0, 58.5),
+        Mascot::Corgi => corgi_outline(expr, pose).iter().fold(
+            (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+            |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+        ),
     };
     (
         Rect {
@@ -491,7 +730,7 @@ pub fn mascot_box(m: Mascot, area: Rect, expr: Expr, pose: &Pose) -> (Rect, f32)
 
 // ---------- painting ----------
 
-/// A falk or octopus path the painter builds once and keeps.
+/// A falk, octopus or corgi path the painter builds once and keeps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum MascotShape {
     FalkBody,
@@ -504,8 +743,19 @@ pub(super) enum MascotShape {
     /// A typing feather tip at (0, 0); it is moved to each key.
     Tip,
     Mantle,
-    /// The corgi's head (`CORGI_HEAD`).
+    /// The corgi's head (`CORGI_HEAD`), its ears, inner ears and folded
+    /// flap (in the grid at rest; the painter turns them), blaze, nose, "w"
+    /// mouth (open lines) and tongue.
     CorgiHead,
+    CorgiEarL,
+    CorgiInL,
+    CorgiEarR,
+    CorgiFlap,
+    CorgiInR,
+    CorgiBlaze,
+    CorgiNose,
+    CorgiMouth,
+    CorgiTongue,
     /// Arm `i` of `expr` at rest (`arms(expr, &Pose::default())`).
     Arm(Expr, usize),
 }
@@ -522,6 +772,15 @@ impl MascotShape {
             MascotShape::Tip => feather_tip(0.0, 0.0),
             MascotShape::Mantle => MANTLE.to_vec(),
             MascotShape::CorgiHead => CORGI_HEAD.to_vec(),
+            MascotShape::CorgiEarL => CORGI_EAR_L.to_vec(),
+            MascotShape::CorgiInL => CORGI_IN_L.to_vec(),
+            MascotShape::CorgiEarR => CORGI_EAR_R.to_vec(),
+            MascotShape::CorgiFlap => CORGI_FLAP.to_vec(),
+            MascotShape::CorgiInR => CORGI_IN_R.to_vec(),
+            MascotShape::CorgiBlaze => CORGI_BLAZE.to_vec(),
+            MascotShape::CorgiNose => CORGI_NOSE.to_vec(),
+            MascotShape::CorgiMouth => CORGI_MOUTH.to_vec(),
+            MascotShape::CorgiTongue => CORGI_TONGUE.to_vec(),
             MascotShape::Arm(expr, i) => arm_segs(&arms(expr, &Pose::default())[i]),
         }
     }
@@ -537,7 +796,7 @@ fn ellipse((cx, cy, rx, ry): (f32, f32, f32, f32)) -> D2D1_ELLIPSE {
 
 impl RobotPainter {
     /// `shape`'s geometry, built the first time it is asked for.
-    fn mascot_path(&self, shape: MascotShape) -> Option<ID2D1Geometry> {
+    pub(super) fn mascot_path(&self, shape: MascotShape) -> Option<ID2D1Geometry> {
         if let Some((_, g)) = self.mascot_paths.borrow().iter().find(|(s, _)| *s == shape) {
             return Some(g.clone());
         }
@@ -699,21 +958,219 @@ impl RobotPainter {
 }
 
 impl RobotPainter {
-    /// Foundation placeholder: the head in the coat. Track A paints the ears,
-    /// muzzle and marks.
+    /// The corgi in `world`, under the eyes: the left ear, the right ear
+    /// with its folded flap (each at `corgi_ears(expr, pose)`), the head,
+    /// then, cut to the head by a layer, Merle's patches (in `world`) and the
+    /// blush and the white (in `muzzle`, the head plus 0.7 of the eyes'
+    /// slide).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_corgi_body(
         &self,
         rt: &ID2D1RenderTarget,
         brush: &ID2D1SolidColorBrush,
         coat: CorgiColor,
+        expr: Expr,
+        pose: &Pose,
+        (world, muzzle): (&Matrix3x2, &Matrix3x2),
+        alpha: f32,
+    ) {
+        let ink = corgi_ink(coat);
+        let ears = corgi_ears(expr, pose);
+        let outer_r = ink.patch.unwrap_or(ink.head);
+        let inner_r = ink.patch.map_or(ink.inner, |p| mix(p, ink.inner, 0.45));
+        let left = [(MascotShape::CorgiEarL, ink.head, true), (MascotShape::CorgiInL, ink.inner, false)];
+        let right = [
+            (MascotShape::CorgiEarR, outer_r, true),
+            (MascotShape::CorgiInR, inner_r, false),
+            (MascotShape::CorgiFlap, ink.fold, true),
+        ];
+        unsafe {
+            for (is_left, parts) in [(true, &left[..]), (false, &right[..])] {
+                rt.SetTransform(&(corgi_ear_xf(is_left, ears) * *world));
+                for &(shape, rgb, stroked) in parts {
+                    if let Some(g) = self.mascot_path(shape) {
+                        brush.SetColor(&solid(rgb, alpha));
+                        rt.FillGeometry(&g, brush, None);
+                        if stroked {
+                            rt.DrawGeometry(&g, brush, CORGI_EAR_STROKE, &self.round);
+                        }
+                    }
+                }
+            }
+            rt.SetTransform(world);
+            let Some(head) = self.mascot_path(MascotShape::CorgiHead) else {
+                return;
+            };
+            brush.SetColor(&solid(ink.head, alpha));
+            rt.FillGeometry(&head, brush, None);
+            // The marks run off the head as they slide: cut them to it. The
+            // mask is in the transform in force at the push (`world`).
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: D2D_RECT_F {
+                    left: -f32::MAX,
+                    top: -f32::MAX,
+                    right: f32::MAX,
+                    bottom: f32::MAX,
+                },
+                geometricMask: ManuallyDrop::new(Some(head)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            // No layer object: Direct2D manages one (Windows 8 and later).
+            rt.PushLayer(&params, None::<&ID2D1Layer>);
+            // The layer keeps its own reference while pushed.
+            drop(ManuallyDrop::into_inner(params.geometricMask));
+            if let Some(rgb) = ink.patch {
+                brush.SetColor(&solid(rgb, alpha));
+                for (cx, cy, rx, ry, turn) in CORGI_PATCHES {
+                    rt.SetTransform(&(Matrix3x2::rotation_around(turn, Vector2::new(cx, cy)) * *world));
+                    rt.FillEllipse(&ellipse((cx, cy, rx, ry)), brush);
+                }
+            }
+            rt.SetTransform(muzzle);
+            brush.SetColor(&solid(ink.blush, alpha));
+            for oval in CORGI_BLUSH {
+                rt.FillEllipse(&ellipse(oval), brush);
+            }
+            brush.SetColor(&solid(ink.white, alpha));
+            if let Some(g) = self.mascot_path(MascotShape::CorgiBlaze) {
+                rt.FillGeometry(&g, brush, None);
+            }
+            for oval in CORGI_WHITE {
+                rt.FillEllipse(&ellipse(oval), brush);
+            }
+            rt.PopLayer();
+        }
+    }
+
+    /// The corgi's face marks over the eyes, in `muzzle`: the tongue (on
+    /// Happy, or as a story says: `tongue_out`), the "w" mouth (not while
+    /// the yawn's own mouth is open: `corgi_w_mouth`) and the nose.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint_corgi_face(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        coat: CorgiColor,
+        expr: Expr,
+        pose: &Pose,
+        muzzle: &Matrix3x2,
+        alpha: f32,
+    ) {
+        let ink = corgi_ink(coat);
+        unsafe {
+            rt.SetTransform(muzzle);
+            if tongue_out(expr, pose)
+                && let Some(g) = self.mascot_path(MascotShape::CorgiTongue)
+            {
+                brush.SetColor(&solid(CORGI_TONGUE_RGB, alpha));
+                rt.FillGeometry(&g, brush, None);
+            }
+            brush.SetColor(&solid(ink.nose, alpha));
+            if corgi_w_mouth(expr, pose)
+                && let Some(g) = self.mascot_path(MascotShape::CorgiMouth)
+            {
+                rt.DrawGeometry(&g, brush, CORGI_MOUTH_W, &self.round);
+            }
+            if let Some(g) = self.mascot_path(MascotShape::CorgiNose) {
+                rt.FillGeometry(&g, brush, None);
+            }
+        }
+    }
+
+    /// The Wave face's raised paw with its white sock, in `world` (it tilts
+    /// with the face), turned by `corgi_paw_turn` about `CORGI_PAW_PIVOT`.
+    pub(super) fn paint_corgi_paw(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        coat: CorgiColor,
+        pose: &Pose,
         world: &Matrix3x2,
         alpha: f32,
     ) {
+        let ink = corgi_ink(coat);
+        let pivot = Vector2::new(CORGI_PAW_PIVOT.0, CORGI_PAW_PIVOT.1);
         unsafe {
-            rt.SetTransform(world);
-            brush.SetColor(&solid(corgi_ink(coat).head, alpha));
-            if let Some(g) = self.mascot_path(MascotShape::CorgiHead) {
-                rt.FillGeometry(&g, brush, None);
+            rt.SetTransform(&(Matrix3x2::rotation_around(corgi_paw_turn(pose), pivot) * *world));
+            brush.SetColor(&solid(ink.head, alpha));
+            rt.FillEllipse(&ellipse(CORGI_PAW), brush);
+            brush.SetColor(&solid(ink.white, alpha));
+            rt.FillEllipse(&ellipse(CORGI_SOCK), brush);
+        }
+    }
+
+    /// One of the corgi's mini face marks (`PeekMark::CorgiFur`, `CorgiNose`,
+    /// `CorgiMouth`) in the current (eyes' grid) transform, which it
+    /// restores: the white (the blaze's strip, the blaze, the muzzle moved
+    /// up `CORGI_MINI_DY`, the cheeks and the chin as on the head), the nose
+    /// or the "w" mouth moved up as far as the muzzle. Any other mark draws
+    /// nothing.
+    pub(super) unsafe fn fill_corgi_mark(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        alpha: f32,
+        mark: PeekMark,
+    ) {
+        unsafe {
+            let mut t = Matrix3x2::default();
+            rt.GetTransform(&mut t);
+            let raised = Matrix3x2::translation(0.0, CORGI_MINI_DY) * t;
+            match mark {
+                PeekMark::CorgiFur { rgb } => {
+                    brush.SetColor(&solid(rgb, alpha));
+                    let (x, y, w, h) = CORGI_STRIP;
+                    let strip = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
+                    rt.FillRectangle(&strip, brush);
+                    if let Some(g) = self.mascot_path(MascotShape::CorgiBlaze) {
+                        rt.FillGeometry(&g, brush, None);
+                    }
+                    let (cx, cy, rx, ry) = CORGI_WHITE[0];
+                    rt.FillEllipse(&ellipse((cx, cy + CORGI_MINI_DY, rx, ry)), brush);
+                    for &oval in &CORGI_WHITE[1..] {
+                        rt.FillEllipse(&ellipse(oval), brush);
+                    }
+                }
+                PeekMark::CorgiNose { rgb } => {
+                    if let Some(g) = self.mascot_path(MascotShape::CorgiNose) {
+                        rt.SetTransform(&raised);
+                        brush.SetColor(&solid(rgb, alpha));
+                        rt.FillGeometry(&g, brush, None);
+                    }
+                }
+                PeekMark::CorgiMouth { rgb } => {
+                    if let Some(g) = self.mascot_path(MascotShape::CorgiMouth) {
+                        rt.SetTransform(&raised);
+                        brush.SetColor(&solid(rgb, alpha));
+                        rt.DrawGeometry(&g, brush, CORGI_MOUTH_W, &self.round);
+                    }
+                }
+                PeekMark::Dot { .. } | PeekMark::Beak { .. } => {}
+            }
+            rt.SetTransform(&t);
+        }
+    }
+
+    /// The typing corgi's two white paws on the keys, at the cat's paw
+    /// places lifted by `paw_lift`, in `fixed` (the grid, not tilted).
+    pub(super) fn paint_corgi_paws(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        coat: CorgiColor,
+        paw_lift: [f32; 2],
+        fixed: &Matrix3x2,
+        alpha: f32,
+    ) {
+        unsafe {
+            rt.SetTransform(fixed);
+            brush.SetColor(&solid(corgi_ink(coat).white, alpha));
+            for (i, &(x, y)) in PAWS.iter().enumerate() {
+                rt.FillEllipse(&ellipse((x, y - paw_lift[i], PAW_RX, PAW_RY)), brush);
             }
         }
     }
@@ -908,6 +1365,11 @@ mod tests {
     /// `render_on` on a `size` px square canvas, the 64-unit area at (`at`,
     /// `at`): room for ink that leaves the area.
     fn render_in(painter: &RobotPainter, look: CatLook, expr: Expr, pose: Pose, size: u32, at: f32) -> Vec<u32> {
+        render_area(painter, look, expr, pose, size, Rect { x: at, y: at, w: 64.0, h: 64.0 })
+    }
+
+    /// The mascot painted into `area` on a `size` px square canvas.
+    fn render_area(painter: &RobotPainter, look: CatLook, expr: Expr, pose: Pose, size: u32, area: Rect) -> Vec<u32> {
         use windows::Win32::Graphics::Direct2D::Common::{
             D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
         };
@@ -947,7 +1409,6 @@ mod tests {
             let brush = rt.CreateSolidColorBrush(&solid(0, 1.0), None).expect("brush");
             rt.BeginDraw();
             rt.Clear(Some(&solid(0x000000, 1.0)));
-            let area = Rect { x: at, y: at, w: 64.0, h: 64.0 };
             painter.paint(&rt, &brush, area, expr, pose, 1.0, look);
             rt.EndDraw(None, None).expect("end draw");
             let mut out = vec![0u8; (size * size * 4) as usize];
@@ -978,6 +1439,11 @@ mod tests {
 
     fn falk(c: FalkColor) -> CatLook {
         CatLook { mascot: Mascot::Falk, falk: c, ..CatLook::default() }
+    }
+
+    /// `a` and `b` agree on every pixel of the 64 px image in `xs` x `ys`.
+    fn region_eq(a: &[u32], b: &[u32], xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> bool {
+        ys.clone().all(|y| xs.clone().all(|x| px(a, x, y) == px(b, x, y)))
     }
 
     fn octopus(c: OctopusColor) -> CatLook {
@@ -1017,11 +1483,165 @@ mod tests {
     }
 
     #[test]
+    fn the_corgi_paints_its_coat_ears_and_face() {
+        let ink = corgi_ink(CorgiColor::Jeruk);
+        let img = render(corgi(CorgiColor::Jeruk), Expr::Idle, Pose::default());
+        assert_near(px(&img, 10, 22), 0xF5873A); // the standing ear, outside its inner
+        assert_near(px(&img, 16, 20), 0xFFC2A2); // the left inner ear
+        assert_near(px(&img, 53, 30), 0xF5873A); // the right ear, beside the head
+        assert_near(px(&img, 47, 24), 0xFFC2A2); // the right inner ear
+        assert_near(px(&img, 58, 18), ink.fold); // the folded flap, a little darker
+        assert_near(px(&img, 18, 45), 0xF5873A); // the head
+        assert_near(px(&img, 32, 33), 0xFFFAF3); // the blaze
+        assert_near(px(&img, 35, 48), 0xFFFAF3); // the muzzle
+        assert_near(px(&img, 32, 52), 0xFFFAF3); // the cheeks under the mouth, no tongue
+        assert_near(px(&img, 24, 40), 0x17120F); // an eye
+        assert_near(px(&img, 32, 47), 0x33231C); // the nose
+        assert_near(px(&img, 13, 49), ink.blush); // a blush, the coat 50 % toward #E8607A
+        assert_eq!(ink.blush, 0xEF745A);
+        // The tongue is 2.2 units wide, so no pixel is all tongue: pink, not white.
+        let pink = |t: u32| (t >> 16) > 0xC0 && (t >> 8 & 0xFF) < 0xB0;
+        let happy = render(corgi(CorgiColor::Jeruk), Expr::Happy, Pose::default());
+        assert!(pink(px(&happy, 32, 52)), "#{:06X}", px(&happy, 32, 52));
+        let story = render(corgi(CorgiColor::Jeruk), Expr::Idle, Pose { tongue: Some(true), ..Pose::default() });
+        assert!(pink(px(&story, 32, 52)));
+        let shut = render(corgi(CorgiColor::Jeruk), Expr::Happy, Pose { tongue: Some(false), ..Pose::default() });
+        assert_near(px(&shut, 32, 52), 0xFFFAF3);
+    }
+
+    /// On Yawn the "w" mouth gives way to the shared yawning mouth, moved
+    /// below the nose; no tongue.
+    #[test]
+    fn the_yawning_corgi_opens_its_mouth_below_the_nose() {
+        let look = corgi(CorgiColor::Jeruk);
+        let still = render(look, Expr::Yawn, Pose::default());
+        assert_near(px(&still, 32, 47), 0x33231C); // the nose, uncovered
+        assert_near(px(&still, 32, 53), 0x17120F); // the open mouth under it
+        assert_near(px(&still, 30, 51), 0x17120F); // where the "w" would be, inside the mouth
+        assert_near(px(&still, 32, 57), 0xFFFAF3); // below it, the chin's white
+        // A story's tongue does not show in the yawn.
+        assert_eq!(still, render(look, Expr::Yawn, Pose { tongue: Some(true), ..Pose::default() }));
+    }
+
+    /// Before the yawn opens and once it has shut again the corgi keeps its
+    /// "w" mouth; while the yawn is open (or in the still pose) only the
+    /// yawning mouth shows. Never a tongue.
+    #[test]
+    fn the_corgi_keeps_its_w_mouth_while_the_yawn_is_shut() {
+        let look = corgi(CorgiColor::Jeruk);
+        let yawn = |a: Option<f32>, tongue| render(look, Expr::Yawn, Pose { yawn: a, tongue, ..Pose::default() });
+        let red = |img: &[u32], x, y| px(img, x, y) >> 16;
+        // (32, 49): the "w"'s stem under the nose, above a half-open yawn.
+        let shut = yawn(Some(0.0), None);
+        assert!(red(&shut, 32, 49) < 0x90, "the stem: #{:06X}", px(&shut, 32, 49));
+        assert_near(px(&shut, 32, 53), 0xFFFAF3); // no yawning mouth
+        assert_eq!(shut, yawn(Some(-0.3), None), "shut is shut");
+        assert_eq!(shut, yawn(Some(0.0), Some(true)), "no tongue");
+        let half = yawn(Some(0.5), None);
+        assert!(red(&half, 32, 49) > 0xE0, "no stem: #{:06X}", px(&half, 32, 49));
+        assert_near(px(&half, 32, 52), 0x17120F); // the yawning mouth, half open
+        assert_eq!(half, yawn(Some(0.5), Some(true)), "no tongue");
+        let still = yawn(None, None);
+        assert_near(px(&still, 32, 50), 0x17120F); // the full yawn covers the stem
+    }
+
+    #[test]
+    fn the_merle_corgi_has_its_patches_and_a_dark_ear() {
+        let img = render(corgi(CorgiColor::Merle), Expr::Idle, Pose::default());
+        assert_near(px(&img, 15, 33), 0x4A5168); // the big patch over the left eye's corner
+        assert_near(px(&img, 49, 37), 0x4A5168); // the small patch on the right cheek
+        assert_near(px(&img, 53, 30), 0x4A5168); // the right ear is the patch colour
+        assert_near(px(&img, 47, 24), 0x948494); // its inner ear: patch 45 % toward #EFC3C9
+        assert_near(px(&img, 16, 20), 0xEFC3C9); // the left inner ear
+        assert_near(px(&img, 10, 22), 0xA9B4C6); // the left ear is the coat
+        assert_near(px(&img, 58, 18), corgi_ink(CorgiColor::Merle).fold);
+    }
+
+    #[test]
+    fn the_folded_ear_stays_folded_in_every_face() {
+        for c in [CorgiColor::Jeruk, CorgiColor::Merle] {
+            let fold = corgi_ink(c).fold;
+            for e in Expr::ALL {
+                let img = render(corgi(c), e, Pose::default());
+                let n = img.iter().filter(|&&p| [16, 8, 0].iter().all(|s| ((p >> s) & 0xFF).abs_diff((fold >> s) & 0xFF) <= 6)).count();
+                assert!(n > 10, "{c:?} {e:?}: {n} fold pixels");
+            }
+        }
+    }
+
+    #[test]
+    fn the_white_and_the_blush_slide_inside_the_head() {
+        let look = corgi(CorgiColor::Jeruk);
+        // 12 dip of eye slide at one px per unit: the face group slides 8.4.
+        let far = render(look, Expr::Idle, Pose { eye_dx_dip: 12.0, ..Pose::default() });
+        assert_near(px(&far, 58, 49), 0x000000); // the blush would be here, past the head's edge
+        assert_near(px(&far, 22, 49), corgi_ink(CorgiColor::Jeruk).blush); // it moved
+        assert_near(px(&far, 13, 49), 0xF5873A);
+        // The head's mask is taken in the transform in force at the push, so
+        // it follows the head wherever and however large it is drawn.
+        let p = painter();
+        let blush = corgi_ink(CorgiColor::Jeruk).blush;
+        let at = |img: &[u32], x: u32, y: u32| img[(y * 192 + x) as usize];
+        // Offset: the grid's origin at (64, 64).
+        let moved = render_in(&p, look, Expr::Idle, Pose::default(), 192, 64.0);
+        assert_near(at(&moved, 64 + 32, 64 + 33), 0xFFFAF3); // the blaze
+        assert_near(at(&moved, 64 + 13, 64 + 49), blush);
+        // Offset and scaled twice: grid (x, y) is px (32 + 2x, 16 + 2y).
+        let area = Rect { x: 32.0, y: 16.0, w: 128.0, h: 128.0 };
+        let big = render_area(&p, look, Expr::Idle, Pose::default(), 192, area);
+        assert_near(at(&big, 96, 82), 0xFFFAF3); // the blaze at (32, 33)
+        assert_near(at(&big, 59, 114), blush); // the blush at (13.6, 49.2)
+        // 24 dip of eye slide at k 2 is 12 units: the blush moves 8.4 and
+        // is still cut at the head's edge.
+        let far = render_area(&p, look, Expr::Idle, Pose { eye_dx_dip: 24.0, ..Pose::default() }, 192, area);
+        assert_near(at(&far, 76, 114), blush); // the left blush at x 22
+        assert_near(at(&far, 148, 114), 0x000000); // the right one, past the edge at x 58
+    }
+
+    #[test]
+    fn the_left_ear_twitches_while_the_eyes_are_shut() {
+        let look = corgi(CorgiColor::Jeruk);
+        let shut = Pose { blink: true, ..Pose::default() };
+        let (open, closed) = (render(look, Expr::Idle, Pose::default()), render(look, Expr::Idle, shut));
+        assert!(!region_eq(&open, &closed, 0..30, 0..26), "the left ear turned");
+        assert!(region_eq(&open, &closed, 34..64, 0..26), "the right ear did not");
+        // Sad's ears already droop: no twitch.
+        assert!(region_eq(&render(look, Expr::Sad, Pose::default()), &render(look, Expr::Sad, shut), 0..64, 0..26));
+    }
+
+    #[test]
+    fn the_ears_flap_and_the_paw_waves() {
+        let look = corgi(CorgiColor::Karamel);
+        let flap = Pose { ear_flap: crate::ui::robot::FLAP_DEG, ..Pose::default() };
+        assert!(!region_eq(&render(look, Expr::Happy, Pose::default()), &render(look, Expr::Happy, flap), 0..64, 0..30));
+        let wave = |w: f32| render(look, Expr::Wave, Pose { waving: true, wave: w, ..Pose::default() });
+        assert_ne!(wave(-1.0), wave(1.0), "the paw swings");
+        let idle = render(look, Expr::Idle, Pose::default());
+        let ink = corgi_ink(CorgiColor::Karamel);
+        let white = |p: u32| [16, 8, 0].iter().all(|s| ((p >> s) & 0xFF).abs_diff((ink.white >> s) & 0xFF) <= 6);
+        assert!(wave(0.0).iter().zip(&idle).any(|(w, i)| w != i && white(*w)), "a white sock on the paw");
+    }
+
+    #[test]
+    fn the_typing_corgi_rests_white_paws_on_the_keys() {
+        let look = corgi(CorgiColor::Jeruk);
+        let img = render(look, Expr::Typing, Pose::default());
+        for (x, y) in PAWS {
+            assert_near(px(&img, x.round() as u32, y.round() as u32), 0xFFFAF3);
+        }
+    }
+
+    #[test]
     fn the_cat_ignores_the_other_mascots_pose_fields() {
-        let busy = Pose { flush: 1.0, hop_px: 0.0, waving: true, wave: 1.0, beat: 1.0, ..Pose::default() };
+        let busy = Pose { flush: 1.0, hop_px: 0.0, waving: true, wave: 1.0, beat: 1.0, ear_flap: 26.0, tongue: Some(true), ..Pose::default() };
         let a = render(CatLook::default(), Expr::Idle, Pose::default());
         let b = render(CatLook::default(), Expr::Idle, busy);
         assert_eq!(a, b);
+        // The falk and the octopus ignore the corgi's fields as well.
+        for look in [falk(FalkColor::Lutino), octopus(OctopusColor::Coral)] {
+            let corgi_only = Pose { ear_flap: 26.0, tongue: Some(true), ..Pose::default() };
+            assert_eq!(render(look, Expr::Idle, Pose::default()), render(look, Expr::Idle, corgi_only));
+        }
     }
 
     #[test]
@@ -1043,9 +1663,21 @@ mod tests {
         for look in [falk(FalkColor::Grey), octopus(OctopusColor::Blue)] {
             render_on(&p, look, Expr::Typing, Pose::default());
         }
+        for c in [CorgiColor::Jeruk, CorgiColor::Merle] {
+            for e in [Expr::Typing, Expr::Happy, Expr::Wave, Expr::Yawn] {
+                render_on(&p, corgi(c), e, Pose::default());
+            }
+        }
         let once = count();
         for look in [falk(FalkColor::Lutino), octopus(OctopusColor::Coral)] {
             render_on(&p, look, Expr::Typing, Pose { paw_lift: [1.6, 0.0], ..Pose::default() });
+        }
+        // Nothing new for a corgi coat, a flap, a twitch, a look or a swing.
+        for c in [CorgiColor::Krem, CorgiColor::Karamel] {
+            let busy = Pose { ear_flap: 20.0, blink: true, eye_dx_dip: 4.0, waving: true, wave: 0.5, ..Pose::default() };
+            for e in [Expr::Typing, Expr::Happy, Expr::Wave, Expr::Yawn] {
+                render_on(&p, corgi(c), e, busy);
+            }
         }
         assert_eq!(count(), once, "a coat or a lifted tip builds nothing new");
         let dancing = |beat| Pose { beat, ..Pose::default() }.dance(1.0, 0.5, 0.0);
@@ -1063,27 +1695,12 @@ mod tests {
     fn the_octopus_marks_are_espresso_and_nothing_wears_the_black_cats_rim() {
         use crate::theme::CatColor;
         for &color in CatColor::ALL {
-            for m in Mascot::ALL.iter().copied().filter(|m| *m != Mascot::Cat) {
+            for m in [Mascot::Falk, Mascot::Octopus, Mascot::Corgi] {
                 let look = CatLook { mascot: m, color, ..CatLook::default() };
                 assert_eq!(look.eye_rgb(), 0x17120F, "{m:?} {color:?}");
                 assert_eq!(look.rim(), None, "{m:?} {color:?}");
             }
         }
-    }
-
-    /// Foundation placeholder: the head in the coat and the shared eyes, the
-    /// halo box the head's. Track A replaces this test with the real painter's.
-    #[test]
-    fn the_corgi_placeholder_paints_its_head_in_the_coat() {
-        let img = render(corgi(CorgiColor::Jeruk), Expr::Idle, Pose::default());
-        assert_near(px(&img, 32, 52), 0xF5873A);
-        assert_near(px(&img, 12, 44), 0xF5873A);
-        assert_near(px(&img, 24, 40), 0x17120F); // an eye
-        let merle = render(corgi(CorgiColor::Merle), Expr::Idle, Pose::default());
-        assert_near(px(&merle, 32, 52), 0xA9B4C6);
-        let area = Rect { x: 0.0, y: 0.0, w: 64.0, h: 64.0 };
-        let (b, _) = mascot_box(Mascot::Corgi, area, Expr::Idle, &Pose::default());
-        assert_eq!((b.x, b.y, b.w, b.h), (7.0, 26.5, 50.0, 32.0));
     }
 
     #[test]
@@ -1099,6 +1716,15 @@ mod tests {
         assert!(f.y < 4.0, "the crest is inside: {}", f.y);
         let (alert, _) = mascot_box(Mascot::Falk, area, Expr::Alert, &p);
         assert!(alert.y < f.y, "the Alert crest stands taller");
+        let o = corgi_outline(Expr::Idle, &p);
+        let (l, t, r, b) = o.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, q| (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1)));
+        let (c, cr) = mascot_box(Mascot::Corgi, area, Expr::Idle, &p);
+        for (got, want) in [(c.x, 10.0 + l / 2.0), (c.y, t / 2.0), (c.x + c.w, 10.0 + r / 2.0), (c.y + c.h, b / 2.0), (cr, 8.5)] {
+            assert!((got - want).abs() < 1e-4, "{got} {want}");
+        }
+        assert!(c.y < 4.0, "the ears are inside: {}", c.y);
+        let (alert, _) = mascot_box(Mascot::Corgi, area, Expr::Alert, &p);
+        assert!(alert.y < c.y, "the Alert ears stand taller");
     }
 
     #[test]
@@ -1107,6 +1733,120 @@ mod tests {
         let (l, r) = o.iter().fold((f32::MAX, f32::MIN), |(l, r), p| (l.min(p.0), r.max(p.0)));
         assert!(l < 3.0 && r > 61.0, "arms reach the sides: {l}..{r}");
         assert!(o.iter().any(|p| p.1 < 10.0)); // the mantle top
+    }
+
+    #[test]
+    fn the_corgi_ears_carry_the_mood() {
+        use std::f32::consts::FRAC_PI_2;
+        let p = Pose::default();
+        let e = |x| corgi_ears(x, &p);
+        let ears = |up, l, r| CorgiEars { up, left_deg: l, right_deg: r };
+        assert_eq!(e(Expr::Idle), ears(0.0, 0.0, 0.0));
+        assert_eq!(e(Expr::Alert), ears(4.0, 0.0, 0.0));
+        assert_eq!(e(Expr::Sleep), ears(0.0, 24.0, 24.0));
+        assert_eq!(e(Expr::Sad), ears(0.0, 32.0, 32.0));
+        assert_eq!(e(Expr::Happy), ears(0.0, 6.0, 6.0));
+        for x in [Expr::Focus, Expr::Music, Expr::Sing, Expr::Think, Expr::Wave, Expr::Typing] {
+            assert_eq!(e(x), e(Expr::Idle), "{x:?}");
+        }
+        // The dance bounces both ears out with the beat, on Music and Sing only.
+        let dancing = Pose { dancing: true, beat: FRAC_PI_2, ..p };
+        assert_eq!(corgi_ears(Expr::Music, &dancing), ears(0.0, 6.0, 6.0));
+        assert_eq!(corgi_ears(Expr::Sing, &Pose { beat: -FRAC_PI_2, ..dancing }), ears(0.0, 6.0, 6.0));
+        assert_eq!(corgi_ears(Expr::Idle, &dancing), e(Expr::Idle));
+        // The flap and a story's bounce add to both ears, either way.
+        assert_eq!(corgi_ears(Expr::Happy, &Pose { ear_flap: 26.0, ..p }), ears(0.0, 32.0, 32.0));
+        assert_eq!(corgi_ears(Expr::Idle, &Pose { ear_flap: -5.0, ..p }), ears(0.0, -5.0, -5.0));
+        // The twitch: the standing left ear only, only while shut.
+        let shut = Pose { blink: true, ..p };
+        for x in [Expr::Idle, Expr::Focus, Expr::Alert, Expr::Think, Expr::Typing] {
+            let (o, s) = (e(x), corgi_ears(x, &shut));
+            assert_eq!(s, CorgiEars { left_deg: o.left_deg + 10.0, ..o }, "{x:?}");
+        }
+        for x in [Expr::Sad, Expr::Sleep, Expr::Happy, Expr::Music, Expr::Sing, Expr::Wave] {
+            assert_eq!(corgi_ears(x, &shut), e(x), "{x:?}");
+        }
+    }
+
+    /// The sleep reminder's hours turn the ears out toward Sleep's 24.
+    #[test]
+    fn the_corgi_ears_droop_by_the_hour() {
+        let p = Pose::default();
+        let rot = |x| {
+            let e = corgi_ears(x, &p);
+            assert_eq!((e.up, e.left_deg), (0.0, e.right_deg), "{x:?}");
+            e.right_deg
+        };
+        assert_eq!([Expr::Drowsy, Expr::Yawn, Expr::Doze, Expr::Sleep].map(rot), [12.0, 12.0, 19.0, 24.0]);
+        // Drowsy's slow blinks do not twitch an ear that is already out.
+        let shut = Pose { blink: true, ..p };
+        for x in [Expr::Drowsy, Expr::Yawn, Expr::Doze] {
+            assert_eq!(corgi_ears(x, &shut), corgi_ears(x, &p), "{x:?}");
+        }
+    }
+
+    #[test]
+    fn the_ear_transform_stretches_and_turns_about_the_pivot() {
+        let at = |m: Matrix3x2, (x, y): (f32, f32)| (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32);
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        let rest = CorgiEars { up: 0.0, left_deg: 0.0, right_deg: 0.0 };
+        for left in [true, false] {
+            let pivot = CORGI_PIVOTS[usize::from(!left)];
+            assert!(near(at(corgi_ear_xf(left, rest), (14.5, 6.5)), (14.5, 6.5)));
+            assert!(near(at(corgi_ear_xf(left, CorgiEars { up: 4.0, ..rest }), pivot), pivot));
+        }
+        // Up 4 stretches by 1 + 4/26 from the pivot's y.
+        let up = at(corgi_ear_xf(true, CorgiEars { up: 4.0, ..rest }), (19.0, 5.0));
+        assert!(near(up, (19.0, 31.0 - 26.0 * (1.0 + 4.0 / 26.0))));
+        // Outward: the left tip goes left, the right flap's tip goes right and
+        // down; each then tucks `CORGI_TUCK` per degree toward the head.
+        let l = at(corgi_ear_xf(true, CorgiEars { left_deg: 10.0, ..rest }), (14.5, 6.5));
+        assert!(near(l, (10.314 + 0.4, 7.654)), "{l:?}");
+        let r = at(corgi_ear_xf(false, CorgiEars { right_deg: 32.0, ..rest }), (63.4, 22.6));
+        assert!(near(r, (65.055 - 1.28, 33.627)), "{r:?}");
+        // Turned in, no tuck.
+        let i = at(corgi_ear_xf(true, CorgiEars { left_deg: -5.0, ..rest }), (19.0, 31.0));
+        assert!(near(i, (19.0, 31.0)), "{i:?}");
+    }
+
+    #[test]
+    fn the_tongue_is_out_on_happy_unless_a_story_says_otherwise() {
+        let p = Pose::default();
+        assert!(tongue_out(Expr::Happy, &p));
+        for x in Expr::ALL.into_iter().filter(|x| *x != Expr::Happy) {
+            assert!(!tongue_out(x, &p), "{x:?}");
+        }
+        assert!(tongue_out(Expr::Idle, &Pose { tongue: Some(true), ..p }));
+        assert!(!tongue_out(Expr::Happy, &Pose { tongue: Some(false), ..p }));
+        // The yawn's open mouth has no tongue, whatever a story says.
+        assert!(!tongue_out(Expr::Yawn, &Pose { tongue: Some(true), ..p }));
+    }
+
+    #[test]
+    fn the_corgi_outline_holds_the_head_the_ears_and_the_paw() {
+        use crate::ui::robot::FLAP_DEG;
+        let b = |x, p: &Pose| {
+            corgi_outline(x, p).iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, q| {
+                (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1))
+            })
+        };
+        let p = Pose::default();
+        let idle = b(Expr::Idle, &p);
+        assert!((idle.0 - 7.0).abs() < 0.3, "the head's left: {idle:?}");
+        assert!(idle.1 > 6.0 && idle.1 < 7.5, "the ear tips with their stroke: {idle:?}");
+        assert!(idle.2 > 63.0 && idle.2 < 64.5, "the folded flap: {idle:?}");
+        assert!((idle.3 - 58.5).abs() < 1e-3, "the chin: {idle:?}");
+        assert!(b(Expr::Alert, &p).1 < 4.0, "the Alert ears stand taller");
+        // Sad's ears turn 32 deg out and tuck 1.28 in (`CORGI_TUCK`).
+        let sad = b(Expr::Sad, &p);
+        assert!(sad.0 < 2.0 && sad.2 > 64.5 && sad.2 < 66.0, "{sad:?}");
+        assert_eq!(b(Expr::Happy, &Pose { ear_flap: FLAP_DEG, ..p }), sad, "a flapping happy corgi reaches as far as a sad one");
+        // The wave paw stays left of x 61 at every swing.
+        for wave in [-1.0, 0.0, 1.0] {
+            let w = b(Expr::Wave, &Pose { waving: true, wave, ..p });
+            assert!(w.2 < 64.5, "{wave}: {w:?}");
+            assert!(corgi_outline(Expr::Wave, &Pose { waving: true, wave, ..p }).len() > corgi_outline(Expr::Idle, &p).len());
+        }
     }
 
     #[test]
@@ -1167,6 +1907,34 @@ mod tests {
             }
         }
         (l, t, r, b)
+    }
+
+    #[test]
+    fn the_corgi_ink_stays_inside_its_outline() {
+        // What the clamp tests read is what is painted: the outline's box
+        // holds every pixel of ink, and is no more than 1.5 units looser.
+        let p = painter();
+        let (canvas, at) = (192, 64.0);
+        let poses = [
+            Pose::default(),
+            Pose { blink: true, ..Pose::default() },
+            Pose { ear_flap: crate::ui::robot::FLAP_DEG, ..Pose::default() },
+        ];
+        // Faces with nothing floating beside the head (no z's, notes, dots, heart, laptop).
+        for c in [CorgiColor::Jeruk, CorgiColor::Merle] {
+            for e in [Expr::Idle, Expr::Happy, Expr::Focus, Expr::Alert, Expr::Sad] {
+                for pose in poses {
+                    let o = corgi_outline(e, &pose);
+                    let ob = o.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, q| (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1)));
+                    let face_bob = crate::ui::robot::face(e, false).bob;
+                    let i = ink(&render_in(&p, corgi(c), e, pose, canvas, at), canvas, at);
+                    let ob = (ob.0, ob.1 + face_bob, ob.2, ob.3 + face_bob);
+                    assert!(i.0 >= ob.0 - 1.0 && i.1 >= ob.1 - 1.0 && i.2 <= ob.2 + 1.0 && i.3 <= ob.3 + 1.0, "{c:?} {e:?} {pose:?}: ink {i:?} leaves {ob:?}");
+                    let slack = (i.0 - ob.0).max(i.1 - ob.1).max(ob.2 - i.2).max(ob.3 - i.3);
+                    assert!(slack <= 1.5, "{c:?} {e:?}: ink {i:?} against {ob:?}");
+                }
+            }
+        }
     }
 
     #[test]

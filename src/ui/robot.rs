@@ -954,6 +954,9 @@ pub enum FaceBoxKind {
     Spot,
     /// A calico patch: a big circle the caller clips to the island's outline.
     Patch,
+    /// Slides with the look and runs off the outline, which clips it; never
+    /// clamped (the corgi's white).
+    Fur,
 }
 
 /// A box of the face as drawn, in dip.
@@ -968,8 +971,8 @@ pub struct FaceBox {
 
 /// The coat's marks on the face notch, in the eyes' grid: the calico's
 /// patches as on the head (big circles, top-left orange and bottom-right
-/// dark, larger than the notch, so clipped to it), the octopus's spots as
-/// on the shrunk pill.
+/// dark, larger than the notch, so clipped to it), the octopus's spots and
+/// Merle's patches as on the shrunk pill.
 pub fn face_coat(look: CatLook) -> Vec<(PeekMark, FaceBoxKind)> {
     use super::cat_style::{DARK_CIRCLE, ORANGE_CIRCLE, PATCH_DARK, PATCH_ORANGE};
     match look.mascot {
@@ -985,8 +988,26 @@ pub fn face_coat(look: CatLook) -> Vec<(PeekMark, FaceBoxKind)> {
             .into_iter()
             .map(|m| (m, FaceBoxKind::Spot))
             .collect(),
+        // Merle's dot at x -8 reaches past the face: clipped like a calico
+        // patch.
+        Mascot::Corgi => peek_face(look, 0)
+            .coat_marks
+            .into_iter()
+            .map(|m| (m, FaceBoxKind::Patch))
+            .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The marks Jadi muka slides with the look: the shrunk pill's
+/// (`peek_face(look, 0).face_marks`), plus the corgi's "w" mouth, which
+/// shows on the face notch only.
+pub fn face_notch_marks(look: CatLook) -> Vec<PeekMark> {
+    let mut v = peek_face(look, 0).face_marks;
+    if look.mascot == Mascot::Corgi {
+        v.push(PeekMark::CorgiMouth { rgb: crate::ui::mascot::corgi_ink(look.corgi).nose });
+    }
+    v
 }
 
 /// The face's look as a slide in dip: the eyes' own slide
@@ -1021,8 +1042,11 @@ pub fn face_boxes(
         let (x, y, k) = (m.at.0, m.at.1, m.k);
         push((x + k * l, y + k * t, x + k * r, y + k * b), slide, FaceBoxKind::Mark);
     }
-    for b in mark_boxes(&peek_face(look, 0).face_marks) {
+    for b in mark_boxes(&face_notch_marks(look)) {
         push(b, slide, FaceBoxKind::Mark);
+    }
+    for b in mark_boxes(&peek_face(look, 0).fur) {
+        push(b, slide, FaceBoxKind::Fur);
     }
     for (mark, kind) in face_coat(look) {
         for b in mark_boxes(&[mark]) {
@@ -1394,8 +1418,8 @@ impl RobotPainter {
     /// `look` is the mascot, its coat and accessory. The cat's order is one
     /// silhouette (see `cat_style`): the Black cat's rim, the ears and head in
     /// one colour, the calico patches, the face marks, the accessory. The
-    /// falk and the octopus paint their own body in place of the first three
-    /// (`mascot`). A caller that fades the mascot does it with a layer round
+    /// falk, the octopus and the corgi paint their own body in place of the
+    /// first three (`mascot`). A caller that fades the mascot does it with a layer round
     /// this call, as the renderer does, so the passes do not show through
     /// one another.
     pub fn paint(
@@ -1483,6 +1507,11 @@ impl RobotPainter {
             } else {
                 Matrix3x2::translation(slide, face.eye_shift.1 + pose.glance_y + eye_lift) * world
             };
+            // The corgi's face group (white, blush, nose, mouth) slides less
+            // than the eyes, so it stays on the head.
+            let (mx, my) = crate::ui::mascot::CORGI_MUZZLE_SLIDE;
+            let muzzle =
+                Matrix3x2::translation(mx * slide, my * (face.eye_shift.1 + pose.glance_y)) * world;
             match look.mascot {
                 Mascot::Cat => {
                     // 1. The Black cat's rim, under everything: the ears
@@ -1546,7 +1575,7 @@ impl RobotPainter {
                     self.paint_octopus_body(rt, brush, look.octopus, expr, &pose, &world, alpha);
                 }
                 Mascot::Corgi => {
-                    self.paint_corgi_body(rt, brush, look.corgi, &world, alpha);
+                    self.paint_corgi_body(rt, brush, look.corgi, expr, &pose, (&world, &muzzle), alpha);
                 }
             }
             // 4. The face marks.
@@ -1600,6 +1629,11 @@ impl RobotPainter {
                     Part::Mouth { cx, cy, r } => {
                         let open = pose.yawn.unwrap_or(1.0);
                         if look.mascot != Mascot::Falk && open > 0.0 {
+                            // The corgi's sits below its nose and moves with it.
+                            if look.mascot == Mascot::Corgi {
+                                let dy = crate::ui::mascot::CORGI_YAWN_DY;
+                                rt.SetTransform(&(Matrix3x2::translation(0.0, dy) * muzzle));
+                            }
                             brush.SetColor(&color(look.eye_rgb(), 1.0));
                             rt.FillEllipse(
                                 &D2D1_ELLIPSE {
@@ -1617,12 +1651,23 @@ impl RobotPainter {
             if look.mascot == Mascot::Falk {
                 self.paint_falk_beak(rt, brush, expr, &pose, &eyes, alpha);
             }
+            // So are the corgi's tongue, mouth and nose; the Wave face
+            // raises its paw, swinging or not.
+            if look.mascot == Mascot::Corgi {
+                self.paint_corgi_face(rt, brush, look.corgi, expr, &pose, &muzzle, alpha);
+                if expr == Expr::Wave {
+                    self.paint_corgi_paw(rt, brush, look.corgi, &pose, &world, alpha);
+                }
+            }
             // 5. The accessory, on top of everything.
             self.paint_accessory(rt, brush, look, face.ears, (&world, &eyes), alpha);
             // 6. The typing cat's paws, over the laptop and the head; the
             // falk's feather tips; the octopus types with its arms.
             if typing && look.mascot == Mascot::Falk {
                 self.paint_falk_tips(rt, brush, look.falk, pose.paw_lift, &fixed, alpha);
+            }
+            if typing && look.mascot == Mascot::Corgi {
+                self.paint_corgi_paws(rt, brush, look.corgi, pose.paw_lift, &fixed, alpha);
             }
             if typing && look.mascot == Mascot::Cat {
                 rt.SetTransform(&fixed);
@@ -1767,8 +1812,9 @@ impl RobotPainter {
     /// The face on the notch ("Jadi muka"): marks only, no head, ears, body,
     /// laptop or paws. Its eyes' centre (grid point (32, 40)) sits on
     /// `centre`, one grid unit `face_unit(scale)` dip. In order: the coat's
-    /// marks fixed to the face (calico patches, octopus spots), the cheeks
-    /// and beak, then `face_marks(expr, pose.blink)`: the eyes in the eye
+    /// marks fixed to the face (calico patches, octopus spots, Merle's
+    /// patches), the corgi's white, the cheeks, beak, blush, nose and mouth
+    /// (`face_notch_marks`), then `face_marks(expr, pose.blink)`: the eyes in the eye
     /// colour, the z's and thought dots in the face's ink (dark where it
     /// reads at 4.5:1, else cream), the heart in raspberry where that holds
     /// 3:1 on the face, else the ink. The look slides every mark but the
@@ -1823,7 +1869,8 @@ impl RobotPainter {
             self.fill_marks(rt, brush, alpha, &coat);
             let marks = grid(sx, sy) * previous;
             rt.SetTransform(&marks);
-            self.fill_marks(rt, brush, alpha, &face.face_marks);
+            self.fill_marks(rt, brush, alpha, &face.fur);
+            self.fill_marks(rt, brush, alpha, &face_notch_marks(look));
             for m in face_marks(expr, pose.blink) {
                 rt.SetTransform(
                     &(Matrix3x2::scale(m.k, m.k) * Matrix3x2::translation(m.at.0, m.at.1) * marks),
@@ -1920,6 +1967,9 @@ impl RobotPainter {
                             rt.FillGeometry(&g, brush, None);
                         }
                     }
+                    PeekMark::CorgiFur { .. }
+                    | PeekMark::CorgiNose { .. }
+                    | PeekMark::CorgiMouth { .. } => self.fill_corgi_mark(rt, brush, alpha, *mark),
                 }
             }
         }
@@ -2293,6 +2343,10 @@ pub const WAVE_MS: u64 = 900;
 pub const WAVE_SWINGS: u32 = 3;
 /// The octopus's flush on an alert: one half-sine, `FLUSH_MS` long.
 pub const FLUSH_MS: u64 = 700;
+/// The corgi's ear flap on a "done" notice: three outward beats of
+/// `FLAP_DEG` in `FLAP_MS`.
+pub const FLAP_MS: u64 = 600;
+pub const FLAP_DEG: f32 = 26.0;
 /// A Claude session counts as working this long after its last activity.
 pub const CLAUDE_WORKING_FOR: Duration = Duration::from_secs(120);
 /// A finished CLI command shows Happy or Sad this long.
@@ -2394,6 +2448,16 @@ pub fn flush_amount(elapsed: Duration) -> f32 {
         return 0.0;
     }
     (std::f32::consts::PI * ms as f32 / FLUSH_MS as f32).sin()
+}
+
+/// The corgi's ear flap, in degrees outward, `elapsed` after a "done"
+/// notice appeared: three beats of `FLAP_DEG` (`|sin|`), then 0.
+pub fn flap_angle(elapsed: Duration) -> f32 {
+    let ms = elapsed.as_millis() as u64;
+    if ms >= FLAP_MS {
+        return 0.0;
+    }
+    FLAP_DEG * (3.0 * std::f32::consts::PI * ms as f32 / FLAP_MS as f32).sin().abs()
 }
 
 /// The sleep reminder's one-shot on its Drowsy, Yawn and Doze faces: it
@@ -2627,8 +2691,8 @@ const LAPTOP_LOGO_ALPHA: f32 = 0.85;
 /// The two paws (left, right) at rest, and their size. The Black coat's paws
 /// get a thin outline in its rim colour.
 pub(super) const PAWS: [(f32, f32); 2] = [(1.0, 52.6), (9.5, 52.6)];
-const PAW_RX: f32 = 3.8;
-const PAW_RY: f32 = 2.4;
+pub(super) const PAW_RX: f32 = 3.8;
+pub(super) const PAW_RY: f32 = 2.4;
 const PAW_OUTLINE: f32 = 1.0;
 
 /// The laptop's box in dip for a cat drawn in `area`: grid x -27 to 9, y
@@ -2777,6 +2841,13 @@ pub fn typing_wanted(i: &RobotInputs) -> bool {
 
 // ---- The robot's state ----
 
+/// The mascots that draw the greeting's wave (the falk's crest, the
+/// octopus's raised arm, the corgi's paw). An explicit list, so a new mascot
+/// runs no frame clock for a motion it does not paint.
+fn draws_wave(m: Mascot) -> bool {
+    matches!(m, Mascot::Falk | Mascot::Octopus | Mascot::Corgi)
+}
+
 /// What the robot remembers between events. Pure: the caller passes the time.
 #[derive(Clone, Debug)]
 pub struct Brain {
@@ -2795,7 +2866,7 @@ pub struct Brain {
     bounce: Option<Instant>,
     /// The octopus's flush began (with the bounce).
     flush: Option<Instant>,
-    /// The falk's hop began.
+    /// A fresh Happy notice began: the falk's hop, the corgi's ear flap.
     hop: Option<Instant>,
     /// The greeting's wave began; kept while the Wave face shows.
     wave: Option<Instant>,
@@ -2931,7 +3002,7 @@ impl Brain {
     /// (and the octopus's flush) when motion is allowed. True when a bounce
     /// started. `notice` is a token that changes with every notice shown
     /// (`None` for any other view): a new token with a Happy face starts the
-    /// falk's hop, with the Wave face the greeting's wave, with a Drowsy, Yawn
+    /// falk's hop and the corgi's ear flap, with the Wave face the greeting's wave, with a Drowsy, Yawn
     /// or Doze face the sleep reminder's one-shot. Hover never has one.
     pub fn observe(
         &mut self,
@@ -2978,8 +3049,8 @@ impl Brain {
     }
 
     /// Lift and bounce at `spot` and `now` (none without motion), the
-    /// mascot's own one-shots (falk hop, falk and octopus wave, octopus
-    /// flush), the sleepy faces' one-shot (Drowsy's slow blinks, the yawn, the
+    /// mascot's own one-shots (falk hop, corgi ear flap, the falk's, the
+    /// octopus's and the corgi's wave, octopus flush), the sleepy faces' one-shot (Drowsy's slow blinks, the yawn, the
     /// doze's sink), and the blink.
     pub fn pose(
         &self,
@@ -2996,7 +3067,7 @@ impl Brain {
             };
         }
         let since = |at: Instant| now.saturating_duration_since(at);
-        let waves = mascot != Mascot::Cat;
+        let waves = draws_wave(mascot);
         let drowse = |face: Expr| self.drowse.filter(|_| self.shown == Some(face)).map(since);
         let sink = drowse(Expr::Doze).map_or(0.0, doze_sink);
         Pose {
@@ -3020,12 +3091,18 @@ impl Brain {
                 .flush
                 .filter(|_| mascot == Mascot::Octopus)
                 .map_or(0.0, |at| flush_amount(since(at))),
+            ear_flap: self
+                .hop
+                .filter(|_| mascot == Mascot::Corgi)
+                .map_or(0.0, |at| flap_angle(since(at))),
             ..Pose::default()
         }
     }
 
     /// A lift, bounce or the mascot's one-shot at `spot` is still moving: the
-    /// frame clock must run.
+    /// frame clock must run. Each one-shot counts only for the mascots that
+    /// draw it: the hop for the falk, the ear flap for the corgi, the flush
+    /// for the octopus, the wave for `draws_wave`.
     pub fn moving(&self, spot: Spot, now: Instant, moves: bool, mascot: Mascot) -> bool {
         let within = |at: Option<Instant>, ms: u64| {
             at.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(ms))
@@ -3034,7 +3111,8 @@ impl Brain {
             && (within(self.lift_since(spot), LIFT_MS)
                 || within(self.bounce, BOUNCE_MS * BOUNCES)
                 || (mascot == Mascot::Falk && within(self.hop, HOP_MS))
-                || (mascot != Mascot::Cat && within(self.wave, WAVE_MS))
+                || (mascot == Mascot::Corgi && within(self.hop, FLAP_MS))
+                || (draws_wave(mascot) && within(self.wave, WAVE_MS))
                 || (mascot == Mascot::Octopus && within(self.flush, FLUSH_MS))
                 || within(self.drowse, DROWSE_MS))
     }
@@ -4180,6 +4258,73 @@ mod tests {
             !b.pose(g, t0 + Duration::from_millis(75), true, false, Mascot::Cat)
                 .waving
         );
+    }
+
+    #[test]
+    fn the_ear_flap_is_three_beats_in_600_ms() {
+        assert_eq!((FLAP_MS, FLAP_DEG), (600, 26.0));
+        let at = |ms| flap_angle(Duration::from_millis(ms));
+        assert_eq!(at(0), 0.0);
+        assert!((at(100) - 26.0).abs() < 1e-3);
+        assert!(at(200).abs() < 1e-3);
+        assert!((at(300) - 26.0).abs() < 1e-3);
+        assert!((at(500) - 26.0).abs() < 1e-3);
+        assert_eq!(at(600), 0.0);
+        assert_eq!(at(5_000), 0.0);
+        assert!((0..600).all(|ms| (0.0..=FLAP_DEG).contains(&at(ms))));
+    }
+
+    /// Review focus: switching mascot while a happy notice's flap runs. The
+    /// clock runs only for a mascot that draws the motion, only while it lasts.
+    #[test]
+    fn the_corgi_flaps_its_ears_once_per_happy_notice() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut b = Brain::new(t0);
+        let n = Spot::Notice(NoticeSort::ClaudeDone);
+        b.observe(Some(Expr::Happy), Some(1), t0, true);
+        let flap = |b: &Brain, at: u64, m| b.pose(n, t0 + ms(at), true, false, m).ear_flap;
+        assert!((flap(&b, 100, Mascot::Corgi) - FLAP_DEG).abs() < 1e-3);
+        assert!(flap(&b, 200, Mascot::Corgi).abs() < 1e-3);
+        assert_eq!(flap(&b, 600, Mascot::Corgi), 0.0);
+        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+            assert_eq!(flap(&b, 100, m), 0.0, "{m:?}");
+        }
+        assert_eq!(b.pose(n, t0 + ms(200), true, false, Mascot::Corgi).hop_px, 0.0, "the corgi does not hop");
+        assert!(b.moving(n, t0 + ms(599), true, Mascot::Corgi));
+        assert!(!b.moving(n, t0 + ms(600), true, Mascot::Corgi));
+        assert!(!b.moving(n, t0 + ms(100), true, Mascot::Cat));
+        assert!(!b.moving(n, t0 + ms(100), true, Mascot::Octopus));
+        assert!(!b.moving(n, t0 + ms(450), true, Mascot::Falk), "the falk's hop ended at 400");
+        // Motion not Full: no flap, no clock.
+        assert_eq!(b.pose(n, t0 + ms(100), false, false, Mascot::Corgi).ear_flap, 0.0);
+        assert!(!b.moving(n, t0 + ms(100), false, Mascot::Corgi));
+        // The same notice again does not restart it; a new one does.
+        let t1 = t0 + Duration::from_secs(2);
+        b.observe(Some(Expr::Happy), Some(1), t1, true);
+        assert!(!b.moving(n, t1 + ms(100), true, Mascot::Corgi));
+        b.observe(Some(Expr::Happy), Some(2), t1, true);
+        assert!(b.moving(n, t1 + ms(100), true, Mascot::Corgi));
+        assert!((b.pose(n, t1 + ms(100), true, false, Mascot::Corgi).ear_flap - FLAP_DEG).abs() < 1e-3);
+    }
+
+    /// Review focus: switching mascot while a greeting wave runs.
+    #[test]
+    fn the_wave_runs_the_clock_only_for_the_mascots_that_draw_it() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut b = Brain::new(t0);
+        let g = Spot::Notice(NoticeSort::Greeting(DayPeriod::Morning));
+        b.observe(Some(Expr::Wave), Some(3), t0, true);
+        for m in [Mascot::Falk, Mascot::Octopus, Mascot::Corgi] {
+            let p = b.pose(g, t0 + ms(75), true, false, m);
+            assert!(p.waving && (p.wave - 1.0).abs() < 1e-3, "{m:?}");
+            assert!(b.moving(g, t0 + ms(100), true, m), "{m:?}");
+            assert!(!b.moving(g, t0 + ms(WAVE_MS), true, m), "{m:?}");
+            assert_eq!(p.ear_flap, 0.0, "{m:?}: a wave is no flap");
+        }
+        assert!(!b.pose(g, t0 + ms(75), true, false, Mascot::Cat).waving);
+        assert!(!b.moving(g, t0 + ms(100), true, Mascot::Cat));
     }
 
     #[test]

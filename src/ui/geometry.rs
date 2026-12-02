@@ -1939,7 +1939,8 @@ mod tests {
 
     /// The grid points of mascot `m`'s body for `expr` and `pose`: the cat's
     /// head and its ears' round strokes (both grown by `grow`, the Black
-    /// coat's rim), the falk's egg and crest, the octopus's mantle and arms.
+    /// coat's rim), the falk's egg and crest, the octopus's mantle and arms,
+    /// the corgi's head, ears (flap and twitch included) and wave paw.
     fn body_outline(
         m: Mascot,
         f: &crate::ui::robot::Face,
@@ -2098,7 +2099,7 @@ mod tests {
     fn every_mascot_stays_in_the_notice_badge() {
         use crate::theme::CatAccessory;
         use crate::ui::cat_style::accessory_corners;
-        use crate::ui::robot::{DOZE_NOD_DIP, DOZE_TILT_DEG, Expr, HOP_PX, Pose, face, mark_bounds};
+        use crate::ui::robot::{DOZE_NOD_DIP, DOZE_TILT_DEG, Expr, FLAP_DEG, HOP_PX, Pose, face, mark_bounds};
         let mut checked = 0u32;
         for style in [Style::Pill, Style::Notch] {
             for size in sizes() {
@@ -2115,9 +2116,12 @@ mod tests {
                         .into_iter()
                         .chain(sleepy)
                     {
-                        let f = face(expr, false);
                         let waves: &[f32] = if expr == Expr::Wave { &[-1.0, 0.0, 1.0] } else { &[0.0] };
                         let hops: &[f32] = if m == Mascot::Falk { &[0.0, HOP_PX] } else { &[0.0] };
+                        // The corgi flaps its ears on a done notice.
+                        let flaps: &[f32] = if m == Mascot::Corgi { &[0.0, FLAP_DEG] } else { &[0.0] };
+                        // Blinking, its standing left ear twitches out.
+                        let blinks: &[bool] = if m == Mascot::Corgi { &[false, true] } else { &[false] };
                         let motions: &[Pose] = if sleepy.contains(&expr) {
                             &[
                                 Pose::default(),
@@ -2128,11 +2132,15 @@ mod tests {
                             &[Pose::default()]
                         };
                         for &wave in waves {
+                            for (&flap, &blink) in flaps.iter().flat_map(|f| blinks.iter().map(move |b| (f, b))) {
+                            let f = face(expr, blink);
                             for (&hop, &motion) in hops.iter().flat_map(|h| motions.iter().map(move |p| (h, p))) {
                                 let pose = Pose {
                                     waving: expr == Expr::Wave,
                                     wave,
                                     hop_px: hop,
+                                    ear_flap: flap,
+                                    blink,
                                     ..motion
                                 };
                                 let check = |what: &str, p: (f32, f32), mark: bool| {
@@ -2140,7 +2148,7 @@ mod tests {
                                     let y = y - hop;
                                     assert!(
                                         shape_contains(style, n, x, y),
-                                        "{m:?} {style:?} {size:?} {expr:?} wave {wave} hop {hop} yawn {:?} nod {} {what}: ({x}, {y}) leaves the notice {n:?}", pose.yawn, pose.nod_dip
+                                        "{m:?} {style:?} {size:?} {expr:?} wave {wave} hop {hop} flap {flap} blink {blink} yawn {:?} nod {} {what}: ({x}, {y}) leaves the notice {n:?}", pose.yawn, pose.nod_dip
                                     );
                                 };
                                 for p in body_outline(m, &f, expr, &pose, 0.0) {
@@ -2160,6 +2168,7 @@ mod tests {
                                         checked += 1;
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -2411,7 +2420,8 @@ mod tests {
                             let f = face(expr, blink);
                             // The body: the cat's head and ears' round strokes, the
                             // falk's egg and crest, the octopus's mantle and arms.
-                            let cat = body_outline(m, &f, expr, &Pose::default(), 0.0);
+                            // Blinking, the corgi's left ear twitches.
+                            let cat = body_outline(m, &f, expr, &Pose { blink, ..Pose::default() }, 0.0);
                             // Every mark's box corners: the eyes (lifted by the
                             // mascot's eye lift) and what floats beside the head.
                             let marks: Vec<(f32, f32)> = f
@@ -2543,9 +2553,10 @@ mod tests {
     }
 
     /// One coat of each kind of face: plain, calico patches, cheeks and beak,
-    /// a beak alone, octopus spots, the Black cat's amber eyes.
+    /// a beak alone, octopus spots, the Black cat's amber eyes, Merle's
+    /// patches with the corgi's white and mouth.
     fn face_looks() -> Vec<crate::ui::cat_style::CatLook> {
-        use crate::theme::{CatColor, FalkColor};
+        use crate::theme::{CatColor, CorgiColor, FalkColor};
         use crate::ui::cat_style::CatLook;
         let cat = |color| CatLook { mascot: Mascot::Cat, color, ..CatLook::default() };
         let falk = |falk| CatLook { mascot: Mascot::Falk, falk, ..CatLook::default() };
@@ -2556,6 +2567,7 @@ mod tests {
             falk(FalkColor::Lutino),
             falk(FalkColor::WhiteFace),
             CatLook { mascot: Mascot::Octopus, ..CatLook::default() },
+            CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Merle, ..CatLook::default() },
         ]
     }
 
@@ -2614,8 +2626,9 @@ mod tests {
                                             if let Some(c) = clock {
                                                 assert!(b.r < c, "{what}: {b:?} reaches the clock at {c}");
                                             }
-                                            // Calico patches are clipped to the shape.
-                                            if b.kind == FaceBoxKind::Patch {
+                                            // Calico and Merle patches and the corgi's
+                                            // white are clipped to the shape.
+                                            if matches!(b.kind, FaceBoxKind::Patch | FaceBoxKind::Fur) {
                                                 continue;
                                             }
                                             for (x, y) in [(b.l, b.t), (b.r, b.t), (b.l, b.b), (b.r, b.b)] {
@@ -2912,11 +2925,11 @@ mod tests {
                                     }
                                     for blink in [false, true] {
                                         for b in face_boxes(look, expr, blink, centre, scale, slide, pose.nod_dip) {
-                                            if b.kind == FaceBoxKind::Patch {
-                                                continue;
-                                            }
                                             if let Some(c) = clock {
                                                 assert!(b.r < c, "{what} blink {blink}: {b:?} reaches the clock at {c}");
+                                            }
+                                            if matches!(b.kind, FaceBoxKind::Patch | FaceBoxKind::Fur) {
+                                                continue;
                                             }
                                             for (x, y) in [(b.l, b.t), (b.r, b.t), (b.l, b.b), (b.r, b.b)] {
                                                 assert!(
@@ -3380,8 +3393,10 @@ mod tests {
                             for (vx, vy) in glances {
                                 for lift in paws {
                                     // The octopus's typing arms follow the paw lift.
+                                    // Blinking, the corgi's left ear twitches out.
                                     let pose = Pose {
                                         paw_lift: lift,
+                                        blink,
                                         ..Pose::default().glancing(vx, vy)
                                     };
                                     let check = |what: &str, (x, y): (f32, f32)| {
@@ -3521,12 +3536,19 @@ mod tests {
         use crate::ui::peek_face::peek_face;
         use crate::ui::robot::{eyes_boxes_at, eyes_centre, eyes_offset_in};
         // The marks that slide with the eyes: none on the cat, cheeks and a
-        // beak on the Lutino falk, the beak alone on the WhiteFace one.
-        let looks = [
+        // beak on the Lutino falk, the beak alone on the WhiteFace one, the
+        // blush and nose on the corgi.
+        let corgis = crate::theme::CorgiColor::ALL
+            .iter()
+            .map(|&corgi| CatLook { mascot: Mascot::Corgi, corgi, ..CatLook::default() });
+        let looks: Vec<CatLook> = [
             CatLook::default(),
             CatLook { mascot: Mascot::Falk, falk: FalkColor::Lutino, ..CatLook::default() },
             CatLook { mascot: Mascot::Falk, falk: FalkColor::WhiteFace, ..CatLook::default() },
-        ];
+        ]
+        .into_iter()
+        .chain(corgis)
+        .collect();
         let steps = |min: u32, max: u32, step: usize, default: u32| {
             let mut v: Vec<u32> = (min..=max).step_by(step).chain([default, max]).collect();
             v.sort_unstable();
@@ -3659,6 +3681,24 @@ mod tests {
                     assert!(island_contains(style, pill, px, py, 0.0), "{style:?} cheek {k}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_corgi_looks_nearly_as_far_as_the_cat() {
+        use crate::pointer_watch::{EYES_LOOK_DOWN_DIP, EYES_LOOK_X_DIP};
+        use crate::theme::{CorgiColor, Mascot};
+        use crate::ui::cat_style::CatLook;
+        use crate::ui::peek_face::peek_face;
+        use crate::ui::robot::eyes_offset_in;
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Jeruk, ..CatLook::default() };
+        let marks = peek_face(look, 0).face_marks;
+        for style in [Style::Pill, Style::Notch] {
+            let pill = shape_sized(style, NotchSize::DEFAULT, ShapeKind::Eyes);
+            let (x, _) = eyes_offset_in(style, pill, EYES_LOOK_X_DIP, 0.0, &marks);
+            assert!(x >= 3.0 && x <= EYES_LOOK_X_DIP, "{style:?} {x}");
+            let (_, y) = eyes_offset_in(style, pill, 0.0, EYES_LOOK_DOWN_DIP, &marks);
+            assert!(y >= 1.4, "{style:?} {y}");
         }
     }
 
