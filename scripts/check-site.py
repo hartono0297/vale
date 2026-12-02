@@ -52,7 +52,8 @@ TEXT_SUFFIXES = {".html", ".css", ".js", ".md", ".svg", ".json", ".xml", ".webma
 EM_DASH = "—"
 DOCK_TABS = ["tab-" + n for n in ("calendar", "pomodoro", "record", "reminders", "notes", "music", "mixer", "clipboard",
                                   "notifications", "shelf", "system", "devices", "cli", "arrange", "shortcuts")]
-MASCOT_SYMBOLS = ["falk-idle", "falk-happy", "falk-sleep", "octo-idle", "octo-happy", "octo-sleep"]
+MASCOT_SYMBOLS = ["falk-idle", "falk-happy", "falk-sleep", "octo-idle", "octo-happy", "octo-sleep",
+                  "corgi-idle", "corgi-happy", "corgi-sleep"]
 MASCOT_USES = ["u-cat", "u-falk", "u-octo"]
 STORY_PAGES = [t[len("tab-"):] for t in DOCK_TABS]  # the story's data-page ids are the dock's page ids
 PLAY_CARDS = ["sign", "draw", "captions", "phone", "typing", "susun", "copy", "mascots"]
@@ -475,7 +476,7 @@ def main():
             if section not in page.details:
                 problem("index.html", f"#{section} has no <details>")
 
-    # The mascot sprite: the cat, the cockatiel and the octopus, three moods each; every
+    # The mascot sprite: the cat, the cockatiel, the octopus and the corgi, three moods each; every
     # notch svg.nc holds one <use> per mascot; the coat group is named "Coat".
     if "index.html" in pages:
         page = pages["index.html"]

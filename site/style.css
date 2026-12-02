@@ -61,15 +61,18 @@
   --rim: transparent;
   --pa: 0;
 
-  /* The cockatiel and the octopus. The cat's own variables above always hold the
-     cat's coat; these hold the other two mascots' (Lutino and Coral by default;
-     --oc-spot is the body mixed 18 % toward black, set by site.js). */
+  /* The cockatiel, the octopus and the corgi. The cat's own variables above always
+     hold the cat's coat; these hold the other three mascots' (Lutino, Coral and
+     Orange by default; --oc-spot is the body mixed 18 % toward black, set by site.js). */
   --fk-body: #F1E4A2;
   --fk-face: #F6D04A;
   --fk-crest: #F6D04A;
   --fk-cheek: #EC6B3A;
   --oc-body: #E87C8E;
   --oc-spot: #BE6674;
+  /* The corgi's variables, Orange by default, written by site.js. */
+  --cg-head: #F5873A; --cg-earr: #F5873A; --cg-inner: #FFC2A2; --cg-inr: #FFC2A2;
+  --cg-fold: #D37432; --cg-white: #FFFAF3; --cg-blush: #EF745A; --cg-patch: #4A5168; --cg-pa: 0;
   /* The go-to-top tail: its tip colour (set with the coat) and its outline. */
   --tip: #F4EDE4;
   --tail-edge: #A89A8B;
