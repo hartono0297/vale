@@ -8846,7 +8846,7 @@ mod tests {
     fn mascot_play_row_is_offered_to_every_mascot() {
         use crate::theme::MascotPlay as P;
         for lang in [Lang::Id, Lang::En] {
-            for mascot in [Mascot::Cat, Mascot::Octopus, Mascot::Falk] {
+            for mascot in [Mascot::Cat, Mascot::Octopus, Mascot::Falk, Mascot::Corgi] {
                 let s = State {
                     lang,
                     robot: true,

@@ -2,16 +2,20 @@
 //! the mascot at any moment of its timeline (`Shot`). Pure: the renderer
 //! paints a shot, nothing here touches Direct2D.
 
+pub mod ambil_angka;
 pub mod bantal_angka;
 pub mod bungee;
+mod corgi_cast;
 pub mod kelelawar;
 pub mod maling_angka;
+pub mod pantat_lubang;
 pub mod peluk_pulau;
 pub mod penasaran_jam;
 pub mod petak_umpet;
 pub mod piano_ekor;
 pub mod syal_ekor;
 pub mod terbang_keliling;
+pub mod zoomies;
 
 use std::f32::consts::{PI, TAU};
 
@@ -43,6 +47,9 @@ pub fn ready(story: Story) -> bool {
             | Story::Bungee
             | Story::Kelelawar
             | Story::TerbangKeliling
+            | Story::Zoomies
+            | Story::AmbilAngka
+            | Story::PantatLubang
     )
 }
 
@@ -576,10 +583,9 @@ pub fn shot(story: Story, stage: &Stage) -> Shot {
         Story::Bungee => bungee::shot(stage),
         Story::Kelelawar => kelelawar::shot(stage),
         Story::TerbangKeliling => terbang_keliling::shot(stage),
-        // Placeholder: track D dispatches to the corgi stories' modules.
-        Story::Zoomies | Story::AmbilAngka | Story::PantatLubang => {
-            Shot::rest(stage.style, stage.shape)
-        }
+        Story::Zoomies => zoomies::shot(stage),
+        Story::AmbilAngka => ambil_angka::shot(stage),
+        Story::PantatLubang => pantat_lubang::shot(stage),
     };
     debug_assert!(bare_heads_fit(story, &shot), "{story:?} draws a bare head");
     shot
@@ -1239,20 +1245,6 @@ mod tests {
         assert_eq!(kept(1.0, 0.2, 0.8), 1.0, "while it plays");
     }
 
-    /// Foundation placeholder: track D gives each its timeline and removes this.
-    #[test]
-    fn the_corgi_stories_rest_until_their_timelines_land() {
-        let look = CatLook { mascot: Mascot::Corgi, ..Default::default() };
-        for style in [Style::Pill, Style::Notch] {
-            let s = crate::ui::play::testing::shape(style, 190.0, 34.0);
-            for story in [Story::Zoomies, Story::AmbilAngka, Story::PantatLubang] {
-                assert!(!ready(story), "{story:?}");
-                let beat = Beat { spread: 1.0, alpha: 1.0, t: story.secs() / 2.0, cut_at: None };
-                assert_eq!(shot(story, &Stage::idle(style, s, beat, look, true)), Shot::rest(style, s));
-            }
-        }
-    }
-
     #[test]
     fn a_shot_adds_its_ear_flap_to_the_pose() {
         let base = Pose { ear_flap: 4.0, ..Pose::default() };
@@ -1269,11 +1261,46 @@ mod tests {
     }
 
     #[test]
+    fn the_corgi_stories_are_their_modules() {
+        let look = CatLook { mascot: Mascot::Corgi, ..Default::default() };
+        let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
+        for t in [0.5, 3.0, 6.0] {
+            let st = Stage::idle(Style::Notch, s, Beat { spread: 1.0, alpha: 1.0, t, cut_at: None }, look, true);
+            assert_eq!(shot(Story::Zoomies, &st), zoomies::shot(&st));
+            assert_eq!(shot(Story::AmbilAngka, &st), ambil_angka::shot(&st));
+            assert_eq!(shot(Story::PantatLubang, &st), pantat_lubang::shot(&st));
+        }
+    }
+
+    #[test]
+    fn a_shots_ear_flap_adds_to_the_apps_and_rest_has_none() {
+        assert_eq!(MascotShot::REST.ear_flap, 0.0);
+        assert_eq!(MascotShot::REST.pose(Pose::default()).ear_flap, 0.0);
+        let flap = MascotShot { ear_flap: 22.0, ..MascotShot::REST };
+        assert_eq!(flap.pose(Pose::default()).ear_flap, 22.0);
+        // The app's own flap (a happy notice) stays under the story's.
+        let base = Pose { ear_flap: 5.0, lift_px: 2.0, ..Pose::default() };
+        assert_eq!(flap.pose(base).ear_flap, 27.0);
+        // Nothing else of the pose changes.
+        assert_eq!(Pose { ear_flap: 0.0, ..flap.pose(base) }, Pose { ear_flap: 0.0, ..MascotShot::REST.pose(base) });
+    }
+
+    #[test]
+    fn a_flapping_slot_head_is_not_at_rest() {
+        let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
+        let rest = Shot::rest(Style::Notch, s);
+        let flap = |v: f32| Shot { slot: Slot::Story(MascotShot { ear_flap: v, ..MascotShot::REST }), ..rest.clone() };
+        assert!(near_rest(&flap(2e-3), 1e-3).is_err());
+        assert!(near_rest(&flap(5e-4), 1e-3).is_ok());
+        assert!(at_rest(Style::Notch, &flap(0.0)).is_ok());
+        assert!(at_rest(Style::Notch, &flap(1.0)).is_err());
+    }
+
+    #[test]
     fn every_story_is_ready() {
-        // All but the corgi's three have a timeline: each is in the pool and
-        // moves something halfway through, its own mascot with the clock on.
-        // Track D removes the filter.
-        for story in crate::ui::play::trigger::ALL.into_iter().filter(|s| s.mascot() != Mascot::Corgi) {
+        // All thirteen have a timeline: each is in the pool and moves
+        // something halfway through, its own mascot with the clock on.
+        for story in crate::ui::play::trigger::ALL {
             assert!(ready(story), "{story:?}");
             let look = CatLook { mascot: story.mascot(), ..Default::default() };
             let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);

@@ -8626,7 +8626,7 @@ mod tests {
         for &mascot in Mascot::ALL {
             for &accessory in CatAccessory::ALL {
                 r.cat.set(CatLook { mascot, accessory, ..CatLook::default() });
-                for (expr, crest) in [(Expr::Idle, 1.0), (Expr::Alert, 1.75), (Expr::Happy, 0.7)] {
+                for (expr, crest, flap) in [(Expr::Idle, 1.0, 0.0), (Expr::Alert, 1.75, 26.0), (Expr::Happy, 0.7, -16.0)] {
                     for (rot_deg, size) in [(0.0, 1.0), (35.0, 0.86), (-80.0, 1.3), (180.0, 1.0)] {
                         let shot = MascotShot {
                             dx: 0.0,
@@ -8642,7 +8642,7 @@ mod tests {
                             bare_octopus: false,
                             flush: 0.0,
                             alpha: 1.0,
-                            ear_flap: 0.0,
+                            ear_flap: flap,
                         };
                         let head = Draw::Head { at: (90.0, 110.0), shot };
                         let b = head.bounds();

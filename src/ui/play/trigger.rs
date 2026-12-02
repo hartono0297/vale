@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn every_mascot_owns_at_least_two_stories_without_the_clock() {
         // By design, once every story is ready (Part 2).
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             assert!(owned(m, true).len() >= 3, "{m:?}");
             assert!(owned(m, false).len() >= 2, "{m:?} without the clock");
             assert!(owned(m, false).iter().all(|s| !s.needs_clock()), "{m:?}");
@@ -256,7 +256,7 @@ mod tests {
     fn with_the_clock_off_every_mascot_keeps_two_stories() {
         // The real pool, ready stories only: the four clock stories drop out
         // and each mascot still has two to choose between.
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             let pool = pool(m, false);
             assert!(pool.len() >= 2, "{m:?}: {pool:?}");
             assert!(pool.iter().all(|s| !s.needs_clock()), "{m:?}: {pool:?}");
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn only_ready_stories_are_in_the_pool() {
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             for clock_on in [true, false] {
                 let want: Vec<Story> = owned(m, clock_on).into_iter().filter(|s| ready(*s)).collect();
                 assert_eq!(pool(m, clock_on), want, "{m:?} clock_on={clock_on}");
@@ -275,7 +275,7 @@ mod tests {
         // Derived, no per-mascot lists (P27): every story is ready, so the
         // pool is all the mascot owns, never empty and never a clock story
         // with the clock off.
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             for clock_on in [true, false] {
                 assert_eq!(pool(m, clock_on), owned(m, clock_on), "{m:?} clock_on={clock_on}");
                 assert!(!pool(m, clock_on).is_empty(), "{m:?} clock_on={clock_on}");
@@ -286,12 +286,13 @@ mod tests {
 
     #[test]
     fn has_ready_says_whether_the_pool_has_a_story() {
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             for clock_on in [true, false] {
                 assert_eq!(has_ready(m, clock_on), !pool(m, clock_on).is_empty(), "{m:?} clock_on={clock_on}");
             }
         }
         assert!(has_ready(Mascot::Falk, true));
+        assert!(has_ready(Mascot::Corgi, false));
     }
 
     #[test]
@@ -321,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_pick_never_repeats_the_last_story() {
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             for clock_on in [true, false] {
                 let p = owned(m, clock_on);
                 for &last in &p {
@@ -341,7 +342,7 @@ mod tests {
 
     #[test]
     fn a_pick_reaches_every_other_story_in_the_pool() {
-        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+        for &m in Mascot::ALL {
             let p = owned(m, true);
             let last = Some(p[0]);
             let seen: std::collections::HashSet<Story> = (0..50)
@@ -370,6 +371,8 @@ mod tests {
                 pick(Mascot::Falk, false, None, Moment::Greeting, roll),
                 Story::TerbangKeliling
             );
+            assert_eq!(pick(Mascot::Corgi, false, None, Moment::Greeting, roll), Story::Zoomies);
+            assert_eq!(pick(Mascot::Corgi, true, None, Moment::Hour, roll), Story::AmbilAngka);
         }
         assert!(
             !pick(Mascot::Cat, false, None, Moment::Hour, 0).needs_clock(),
@@ -501,18 +504,16 @@ mod tests {
     }
 
     #[test]
-    fn the_corgi_owns_three_stories_that_wait_for_their_timelines() {
+    fn the_corgi_owns_three_stories_two_without_the_clock() {
         let corgi = [Story::Zoomies, Story::AmbilAngka, Story::PantatLubang];
         assert!(corgi.iter().all(|s| s.mascot() == Mascot::Corgi));
         assert_eq!(owned(Mascot::Corgi, true), corgi.to_vec());
         assert_eq!(owned(Mascot::Corgi, false), vec![Story::Zoomies, Story::PantatLubang]);
         assert_eq!(corgi.map(Story::secs), [8.6, 8.6, 7.6]);
         assert_eq!(Story::warm(Mascot::Corgi), Story::Zoomies);
-        // Not ready until track D: no pool, so the corgi never plays yet.
-        for clock_on in [true, false] {
-            assert!(pool(Mascot::Corgi, clock_on).is_empty(), "clock_on={clock_on}");
-            assert!(!has_ready(Mascot::Corgi, clock_on), "clock_on={clock_on}");
-        }
+        assert_eq!(pool(Mascot::Corgi, true), corgi.to_vec());
+        assert_eq!(pool(Mascot::Corgi, false), vec![Story::Zoomies, Story::PantatLubang]);
+        assert!(has_ready(Mascot::Corgi, true) && has_ready(Mascot::Corgi, false));
     }
 
     #[test]
