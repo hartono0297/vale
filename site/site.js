@@ -251,14 +251,15 @@
   }
 
   /* ---------- the mascot and its coat ----------
-     Three mascots: the cat, the cockatiel (falk) and the octopus (octo). The
-     choice is data-mascot on <html> (CSS shows the matching <use> in the notch).
+     Four mascots: the cat, the cockatiel (falk), the octopus (octo) and the corgi.
+     The choice is data-mascot on <html> (CSS shows the matching <use> in the notch).
      Each mascot keeps its own coat in custom properties on <html>: the cat's
      seven (--coat --earl --earr --eye --rim --pa, and --tip for the go-to-top
      tail's tip) ALWAYS hold the cat's coat, even while another mascot is picked,
      because the walking cat, the tail, the story cat and the wish stay cat-only;
-     --fk-body --fk-face --fk-crest --fk-cheek hold the cockatiel's and --oc-body
-     --oc-spot the octopus's. DECIDED for the site: Black has the #75675B rim and
+     --fk-body --fk-face --fk-crest --fk-cheek hold the cockatiel's, --oc-body
+     --oc-spot the octopus's and --cg-head --cg-earr --cg-inner --cg-inr --cg-fold
+     --cg-white --cg-blush --cg-pa the corgi's (--cg-patch is a constant in :root). DECIDED for the site: Black has the #75675B rim and
      amber eyes (the app's own rim is #8E7CB8). The brand logo and the header brand
      stay terracotta. tint is the notch tint for that coat. Storage is only a
      convenience: blocked or missing storage means Cat and each mascot's default. */
@@ -290,6 +291,18 @@
         purple: { label: 'Purple', body: '#A98BD6', tint: '#A98BD6' },
         sea: { label: 'Sea blue', body: '#5FA8C9', tint: '#5FA8C9' }
       }
+    },
+    /* The corgi's four coats are the app's "Cerah" palette. inr (the right inner
+       ear on Merle mixes the patch and the inner), fold and blush are precomputed
+       from the spec's mixes; tint is the head colour and follows notch_colour::tint. */
+    corgi: {
+      label: 'Corgi', def: 'jeruk',
+      coats: {
+        jeruk: { label: 'Orange', head: '#F5873A', earr: '#F5873A', inner: '#FFC2A2', inr: '#FFC2A2', fold: '#D37432', white: '#FFFAF3', blush: '#EF745A', pa: '0', tint: '#F5873A' },
+        karamel: { label: 'Caramel', head: '#DB9450', earr: '#DB9450', inner: '#F6C99E', inr: '#F6C99E', fold: '#BC7F45', white: '#FFF8EE', blush: '#E27A65', pa: '0', tint: '#DB9450' },
+        merle: { label: 'Blue merle', head: '#A9B4C6', earr: '#4A5168', inner: '#EFC3C9', inr: '#948494', fold: '#404659', white: '#FFFAF3', blush: '#C98AA0', pa: '1', tint: '#A9B4C6' },
+        krem: { label: 'Cream', head: '#EEC68C', earr: '#EEC68C', inner: '#FFC4B4', inr: '#FFC4B4', fold: '#CDAA78', white: '#FFFBF4', blush: '#EB9383', pa: '0', tint: '#EEC68C' }
+      }
     }
   };
 
@@ -311,7 +324,7 @@
     var group = $('.coats');
     var listeners = [];
     var mascot = 'cat';
-    var coats = { cat: MASCOTS.cat.def, falk: MASCOTS.falk.def, octo: MASCOTS.octo.def };
+    var coats = { cat: MASCOTS.cat.def, falk: MASCOTS.falk.def, octo: MASCOTS.octo.def, corgi: MASCOTS.corgi.def };
     var m;
     for (m in MASCOTS) {
       var saved = readPref('vale-coat-' + m);
@@ -336,9 +349,18 @@
         st.setProperty('--fk-face', k.face);
         st.setProperty('--fk-crest', k.crest);
         st.setProperty('--fk-cheek', k.cheek);
-      } else {
+      } else if (name === 'octo') {
         st.setProperty('--oc-body', k.body);
         st.setProperty('--oc-spot', darken(k.body, 0.18));
+      } else if (name === 'corgi') {
+        st.setProperty('--cg-head', k.head);
+        st.setProperty('--cg-earr', k.earr);
+        st.setProperty('--cg-inner', k.inner);
+        st.setProperty('--cg-inr', k.inr);
+        st.setProperty('--cg-fold', k.fold);
+        st.setProperty('--cg-white', k.white);
+        st.setProperty('--cg-blush', k.blush);
+        st.setProperty('--cg-pa', k.pa);
       }
     }
     /* Pages without the chips (privacy, terms, 404) only wear the stored cat
@@ -406,8 +428,8 @@
      #F4EDE4 holds 5:1 and the caption colour #A89A8B holds 4.5:1 on the result
      (no accent cap: the site's notch has no accent glyph on it). faceFill is
      the colour Face fills the notch with (the app's peek_face fill): the cat's
-     coat, the cockatiel's face colour, the octopus's body; faceInk is #17120F
-     where it holds 4.5:1 on that fill, else cream. */
+     coat, the cockatiel's face colour, the octopus's body, the corgi's head; faceInk
+     is #17120F where it holds 4.5:1 on that fill, else cream. */
   var N_SURFACE = '#17120F';
   var N_CREAM = '#F4EDE4';
   var N_CAPTION = '#A89A8B';
@@ -438,7 +460,7 @@
     return N_SURFACE;
   }
   function faceFill(mascot, k) {
-    return mascot === 'cat' ? k.coat : mascot === 'falk' ? k.face : k.body;
+    return mascot === 'cat' ? k.coat : mascot === 'falk' ? k.face : mascot === 'corgi' ? k.head : k.body;
   }
   function faceInk(fill) { return contrastOf(N_SURFACE, fill) >= 4.5 ? N_SURFACE : N_CREAM; }
 
