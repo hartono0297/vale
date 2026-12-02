@@ -1365,6 +1365,11 @@ mod tests {
     /// `render_on` on a `size` px square canvas, the 64-unit area at (`at`,
     /// `at`): room for ink that leaves the area.
     fn render_in(painter: &RobotPainter, look: CatLook, expr: Expr, pose: Pose, size: u32, at: f32) -> Vec<u32> {
+        render_area(painter, look, expr, pose, size, Rect { x: at, y: at, w: 64.0, h: 64.0 })
+    }
+
+    /// The mascot painted into `area` on a `size` px square canvas.
+    fn render_area(painter: &RobotPainter, look: CatLook, expr: Expr, pose: Pose, size: u32, area: Rect) -> Vec<u32> {
         use windows::Win32::Graphics::Direct2D::Common::{
             D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
         };
@@ -1404,7 +1409,6 @@ mod tests {
             let brush = rt.CreateSolidColorBrush(&solid(0, 1.0), None).expect("brush");
             rt.BeginDraw();
             rt.Clear(Some(&solid(0x000000, 1.0)));
-            let area = Rect { x: at, y: at, w: 64.0, h: 64.0 };
             painter.paint(&rt, &brush, area, expr, pose, 1.0, look);
             rt.EndDraw(None, None).expect("end draw");
             let mut out = vec![0u8; (size * size * 4) as usize];
@@ -1573,6 +1577,25 @@ mod tests {
         assert_near(px(&far, 58, 49), 0x000000); // the blush would be here, past the head's edge
         assert_near(px(&far, 22, 49), corgi_ink(CorgiColor::Jeruk).blush); // it moved
         assert_near(px(&far, 13, 49), 0xF5873A);
+        // The head's mask is taken in the transform in force at the push, so
+        // it follows the head wherever and however large it is drawn.
+        let p = painter();
+        let blush = corgi_ink(CorgiColor::Jeruk).blush;
+        let at = |img: &[u32], x: u32, y: u32| img[(y * 192 + x) as usize];
+        // Offset: the grid's origin at (64, 64).
+        let moved = render_in(&p, look, Expr::Idle, Pose::default(), 192, 64.0);
+        assert_near(at(&moved, 64 + 32, 64 + 33), 0xFFFAF3); // the blaze
+        assert_near(at(&moved, 64 + 13, 64 + 49), blush);
+        // Offset and scaled twice: grid (x, y) is px (32 + 2x, 16 + 2y).
+        let area = Rect { x: 32.0, y: 16.0, w: 128.0, h: 128.0 };
+        let big = render_area(&p, look, Expr::Idle, Pose::default(), 192, area);
+        assert_near(at(&big, 96, 82), 0xFFFAF3); // the blaze at (32, 33)
+        assert_near(at(&big, 59, 114), blush); // the blush at (13.6, 49.2)
+        // 24 dip of eye slide at k 2 is 12 units: the blush moves 8.4 and
+        // is still cut at the head's edge.
+        let far = render_area(&p, look, Expr::Idle, Pose { eye_dx_dip: 24.0, ..Pose::default() }, 192, area);
+        assert_near(at(&far, 76, 114), blush); // the left blush at x 22
+        assert_near(at(&far, 148, 114), 0x000000); // the right one, past the edge at x 58
     }
 
     #[test]
