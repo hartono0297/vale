@@ -50,6 +50,7 @@ pub fn effective_style(style: NotchStyle, robot_on: bool) -> NotchStyle {
 }
 
 /// The coat's notch colour ("Warna dari"); the accent with the mascot off.
+/// The octopus and the corgi give their head colour.
 pub fn tint(look: CatLook, robot_on: bool, accent: u32) -> u32 {
     if !robot_on {
         return accent;
@@ -259,6 +260,11 @@ mod tests {
             let l = CatLook { mascot: Mascot::Corgi, corgi: *c, ..CatLook::default() };
             assert_eq!(on(l), crate::ui::mascot::corgi_ink(*c).head);
         }
+        let corgi = |c| CatLook { mascot: Mascot::Corgi, corgi: c, ..CatLook::default() };
+        assert_eq!(on(corgi(CorgiColor::Jeruk)), 0xF5873A);
+        assert_eq!(on(corgi(CorgiColor::Karamel)), 0xDB9450);
+        assert_eq!(on(corgi(CorgiColor::Merle)), 0xA9B4C6);
+        assert_eq!(on(corgi(CorgiColor::Krem)), 0xEEC68C);
         for l in looks() {
             assert_eq!(tint(l, false, a), a);
         }
