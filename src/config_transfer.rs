@@ -267,7 +267,7 @@ pub fn read_incoming(bytes: &[u8]) -> Result<Incoming, ImportError> {
 fn read_back(key: &str, value: &Value) -> Option<Value> {
     let mut one = Map::new();
     one.insert(key.into(), value.clone());
-    let cfg = config::try_parse(&Value::Object(one).to_string())?;
+    let cfg = config::try_parse_part(one)?;
     config_object(&cfg).remove(key)
 }
 
@@ -683,6 +683,17 @@ mod tests {
         assert_eq!(own.len(), 1);
         // The general fields moved at the same time.
         assert_eq!(applied.notch_width, 250);
+    }
+
+    #[test]
+    fn import_takes_glass_tint_and_blur() {
+        let from = Config {
+            glass_tint: 45,
+            glass_blur: 30,
+            ..Config::default()
+        };
+        let applied = apply(&Config::default(), &file_of(&from)).unwrap();
+        assert_eq!((applied.glass_tint, applied.glass_blur), (45, 30));
     }
 
     #[test]

@@ -1003,13 +1003,23 @@ fn migrate_hotkeys(value: &mut serde_json::Value) {
 /// The current Kaca revision: 2 is the clear glass.
 const GLASS_REV: u8 = 2;
 
+/// `part`, a few keys of a config rather than a whole file, read as a config;
+/// `None` when it is not one. A part is never an old file, so the one-time
+/// glass reset leaves its tint and blur alone.
+pub fn try_parse_part(mut part: serde_json::Map<String, serde_json::Value>) -> Option<Config> {
+    part.entry("glass_rev").or_insert(GLASS_REV.into());
+    try_parse(&serde_json::Value::Object(part).to_string())
+}
+
 /// A file below `glass_rev` 2 has the tint and blur that were only test values
 /// for the first, milky glass. They go back to the clear defaults once, and the
-/// file is marked so a later choice of the same numbers is kept.
+/// file is marked so a later choice of the same numbers is kept. A revision
+/// that is not a whole number up to 255 counts as old too, so it cannot fail
+/// the whole file.
 fn migrate_glass(value: &mut serde_json::Value) {
     let Some(map) = value.as_object_mut() else { return };
-    let rev = map.get("glass_rev").and_then(serde_json::Value::as_u64).unwrap_or(0);
-    if rev >= u64::from(GLASS_REV) {
+    let rev = map.get("glass_rev").and_then(serde_json::Value::as_u64);
+    if rev.is_some_and(|r| (u64::from(GLASS_REV)..=u64::from(u8::MAX)).contains(&r)) {
         return;
     }
     map.insert("glass_tint".into(), GLASS_TINT_DEFAULT.into());
@@ -3258,6 +3268,21 @@ mod tests {
         assert_eq!((c.glass_tint, c.glass_blur, c.glass_rev), (0, 20, 2));
         let c = parse(r#"{"notch_fill":"Glass","glass_tint":80,"glass_blur":48,"glass_rev":2}"#);
         assert_eq!((c.glass_tint, c.glass_blur, c.glass_rev), (80, 48, 2));
+    }
+
+    #[test]
+    fn a_glass_rev_out_of_range_is_stale() {
+        for rev in ["256", "99999", "-1", "1", "2.5", "\"2\"", "null", "[2]"] {
+            let text = format!(r#"{{"notch_fill":"Glass","glass_tint":80,"glass_blur":48,"glass_rev":{rev}}}"#);
+            let c = try_parse(&text).unwrap_or_else(|| panic!("glass_rev {rev} rejected the file"));
+            assert_eq!(
+                (c.notch_fill, c.glass_tint, c.glass_blur, c.glass_rev),
+                (NotchFill::Glass, 0, 20, 2),
+                "glass_rev {rev}"
+            );
+        }
+        let c = parse(r#"{"glass_tint":80,"glass_rev":255}"#);
+        assert_eq!((c.glass_tint, c.glass_rev), (80, 255));
     }
 
     #[test]
