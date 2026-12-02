@@ -2293,6 +2293,10 @@ pub const WAVE_MS: u64 = 900;
 pub const WAVE_SWINGS: u32 = 3;
 /// The octopus's flush on an alert: one half-sine, `FLUSH_MS` long.
 pub const FLUSH_MS: u64 = 700;
+/// The corgi's ear flap on a "done" notice: three outward beats of
+/// `FLAP_DEG` in `FLAP_MS`.
+pub const FLAP_MS: u64 = 600;
+pub const FLAP_DEG: f32 = 26.0;
 /// A Claude session counts as working this long after its last activity.
 pub const CLAUDE_WORKING_FOR: Duration = Duration::from_secs(120);
 /// A finished CLI command shows Happy or Sad this long.
@@ -2394,6 +2398,16 @@ pub fn flush_amount(elapsed: Duration) -> f32 {
         return 0.0;
     }
     (std::f32::consts::PI * ms as f32 / FLUSH_MS as f32).sin()
+}
+
+/// The corgi's ear flap, in degrees outward, `elapsed` after a "done"
+/// notice appeared: three beats of `FLAP_DEG` (`|sin|`), then 0.
+pub fn flap_angle(elapsed: Duration) -> f32 {
+    let ms = elapsed.as_millis() as u64;
+    if ms >= FLAP_MS {
+        return 0.0;
+    }
+    FLAP_DEG * (3.0 * std::f32::consts::PI * ms as f32 / FLAP_MS as f32).sin().abs()
 }
 
 /// The sleep reminder's one-shot on its Drowsy, Yawn and Doze faces: it
@@ -2777,6 +2791,13 @@ pub fn typing_wanted(i: &RobotInputs) -> bool {
 
 // ---- The robot's state ----
 
+/// The mascots that draw the greeting's wave (the falk's crest, the
+/// octopus's raised arm, the corgi's paw). An explicit list, so a new mascot
+/// runs no frame clock for a motion it does not paint.
+fn draws_wave(m: Mascot) -> bool {
+    matches!(m, Mascot::Falk | Mascot::Octopus | Mascot::Corgi)
+}
+
 /// What the robot remembers between events. Pure: the caller passes the time.
 #[derive(Clone, Debug)]
 pub struct Brain {
@@ -2795,7 +2816,7 @@ pub struct Brain {
     bounce: Option<Instant>,
     /// The octopus's flush began (with the bounce).
     flush: Option<Instant>,
-    /// The falk's hop began.
+    /// A fresh Happy notice began: the falk's hop, the corgi's ear flap.
     hop: Option<Instant>,
     /// The greeting's wave began; kept while the Wave face shows.
     wave: Option<Instant>,
@@ -2931,7 +2952,7 @@ impl Brain {
     /// (and the octopus's flush) when motion is allowed. True when a bounce
     /// started. `notice` is a token that changes with every notice shown
     /// (`None` for any other view): a new token with a Happy face starts the
-    /// falk's hop, with the Wave face the greeting's wave, with a Drowsy, Yawn
+    /// falk's hop and the corgi's ear flap, with the Wave face the greeting's wave, with a Drowsy, Yawn
     /// or Doze face the sleep reminder's one-shot. Hover never has one.
     pub fn observe(
         &mut self,
@@ -2978,8 +2999,8 @@ impl Brain {
     }
 
     /// Lift and bounce at `spot` and `now` (none without motion), the
-    /// mascot's own one-shots (falk hop, falk and octopus wave, octopus
-    /// flush), the sleepy faces' one-shot (Drowsy's slow blinks, the yawn, the
+    /// mascot's own one-shots (falk hop, corgi ear flap, the falk's, the
+    /// octopus's and the corgi's wave, octopus flush), the sleepy faces' one-shot (Drowsy's slow blinks, the yawn, the
     /// doze's sink), and the blink.
     pub fn pose(
         &self,
@@ -2996,7 +3017,7 @@ impl Brain {
             };
         }
         let since = |at: Instant| now.saturating_duration_since(at);
-        let waves = mascot != Mascot::Cat;
+        let waves = draws_wave(mascot);
         let drowse = |face: Expr| self.drowse.filter(|_| self.shown == Some(face)).map(since);
         let sink = drowse(Expr::Doze).map_or(0.0, doze_sink);
         Pose {
@@ -3020,12 +3041,18 @@ impl Brain {
                 .flush
                 .filter(|_| mascot == Mascot::Octopus)
                 .map_or(0.0, |at| flush_amount(since(at))),
+            ear_flap: self
+                .hop
+                .filter(|_| mascot == Mascot::Corgi)
+                .map_or(0.0, |at| flap_angle(since(at))),
             ..Pose::default()
         }
     }
 
     /// A lift, bounce or the mascot's one-shot at `spot` is still moving: the
-    /// frame clock must run.
+    /// frame clock must run. Each one-shot counts only for the mascots that
+    /// draw it: the hop for the falk, the ear flap for the corgi, the flush
+    /// for the octopus, the wave for `draws_wave`.
     pub fn moving(&self, spot: Spot, now: Instant, moves: bool, mascot: Mascot) -> bool {
         let within = |at: Option<Instant>, ms: u64| {
             at.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(ms))
@@ -3034,7 +3061,8 @@ impl Brain {
             && (within(self.lift_since(spot), LIFT_MS)
                 || within(self.bounce, BOUNCE_MS * BOUNCES)
                 || (mascot == Mascot::Falk && within(self.hop, HOP_MS))
-                || (mascot != Mascot::Cat && within(self.wave, WAVE_MS))
+                || (mascot == Mascot::Corgi && within(self.hop, FLAP_MS))
+                || (draws_wave(mascot) && within(self.wave, WAVE_MS))
                 || (mascot == Mascot::Octopus && within(self.flush, FLUSH_MS))
                 || within(self.drowse, DROWSE_MS))
     }
@@ -4180,6 +4208,73 @@ mod tests {
             !b.pose(g, t0 + Duration::from_millis(75), true, false, Mascot::Cat)
                 .waving
         );
+    }
+
+    #[test]
+    fn the_ear_flap_is_three_beats_in_600_ms() {
+        assert_eq!((FLAP_MS, FLAP_DEG), (600, 26.0));
+        let at = |ms| flap_angle(Duration::from_millis(ms));
+        assert_eq!(at(0), 0.0);
+        assert!((at(100) - 26.0).abs() < 1e-3);
+        assert!(at(200).abs() < 1e-3);
+        assert!((at(300) - 26.0).abs() < 1e-3);
+        assert!((at(500) - 26.0).abs() < 1e-3);
+        assert_eq!(at(600), 0.0);
+        assert_eq!(at(5_000), 0.0);
+        assert!((0..600).all(|ms| (0.0..=FLAP_DEG).contains(&at(ms))));
+    }
+
+    /// Review focus: switching mascot while a happy notice's flap runs. The
+    /// clock runs only for a mascot that draws the motion, only while it lasts.
+    #[test]
+    fn the_corgi_flaps_its_ears_once_per_happy_notice() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut b = Brain::new(t0);
+        let n = Spot::Notice(NoticeSort::ClaudeDone);
+        b.observe(Some(Expr::Happy), Some(1), t0, true);
+        let flap = |b: &Brain, at: u64, m| b.pose(n, t0 + ms(at), true, false, m).ear_flap;
+        assert!((flap(&b, 100, Mascot::Corgi) - FLAP_DEG).abs() < 1e-3);
+        assert!(flap(&b, 200, Mascot::Corgi).abs() < 1e-3);
+        assert_eq!(flap(&b, 600, Mascot::Corgi), 0.0);
+        for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
+            assert_eq!(flap(&b, 100, m), 0.0, "{m:?}");
+        }
+        assert_eq!(b.pose(n, t0 + ms(200), true, false, Mascot::Corgi).hop_px, 0.0, "the corgi does not hop");
+        assert!(b.moving(n, t0 + ms(599), true, Mascot::Corgi));
+        assert!(!b.moving(n, t0 + ms(600), true, Mascot::Corgi));
+        assert!(!b.moving(n, t0 + ms(100), true, Mascot::Cat));
+        assert!(!b.moving(n, t0 + ms(100), true, Mascot::Octopus));
+        assert!(!b.moving(n, t0 + ms(450), true, Mascot::Falk), "the falk's hop ended at 400");
+        // Motion not Full: no flap, no clock.
+        assert_eq!(b.pose(n, t0 + ms(100), false, false, Mascot::Corgi).ear_flap, 0.0);
+        assert!(!b.moving(n, t0 + ms(100), false, Mascot::Corgi));
+        // The same notice again does not restart it; a new one does.
+        let t1 = t0 + Duration::from_secs(2);
+        b.observe(Some(Expr::Happy), Some(1), t1, true);
+        assert!(!b.moving(n, t1 + ms(100), true, Mascot::Corgi));
+        b.observe(Some(Expr::Happy), Some(2), t1, true);
+        assert!(b.moving(n, t1 + ms(100), true, Mascot::Corgi));
+        assert!((b.pose(n, t1 + ms(100), true, false, Mascot::Corgi).ear_flap - FLAP_DEG).abs() < 1e-3);
+    }
+
+    /// Review focus: switching mascot while a greeting wave runs.
+    #[test]
+    fn the_wave_runs_the_clock_only_for_the_mascots_that_draw_it() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut b = Brain::new(t0);
+        let g = Spot::Notice(NoticeSort::Greeting(DayPeriod::Morning));
+        b.observe(Some(Expr::Wave), Some(3), t0, true);
+        for m in [Mascot::Falk, Mascot::Octopus, Mascot::Corgi] {
+            let p = b.pose(g, t0 + ms(75), true, false, m);
+            assert!(p.waving && (p.wave - 1.0).abs() < 1e-3, "{m:?}");
+            assert!(b.moving(g, t0 + ms(100), true, m), "{m:?}");
+            assert!(!b.moving(g, t0 + ms(WAVE_MS), true, m), "{m:?}");
+            assert_eq!(p.ear_flap, 0.0, "{m:?}: a wave is no flap");
+        }
+        assert!(!b.pose(g, t0 + ms(75), true, false, Mascot::Cat).waving);
+        assert!(!b.moving(g, t0 + ms(100), true, Mascot::Cat));
     }
 
     #[test]
