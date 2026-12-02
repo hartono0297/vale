@@ -11,7 +11,8 @@ use crate::i18n::Lang;
 use crate::pages::{PageEntry, PanelPages};
 use crate::pomodoro::PomoSettings;
 use crate::theme::{
-    Accent, CatAccessory, CatColor, FalkColor, Mascot, MascotPlay, OctopusColor, Surface, WindowTheme,
+    Accent, CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, MascotPlay, OctopusColor,
+    Surface, WindowTheme,
 };
 use crate::tiles::{ShortcutTiles, TileEntry};
 use crate::ui::geometry::{
@@ -235,6 +236,9 @@ pub struct Config {
     /// The octopus's coat. A bad value reads as Coral.
     #[serde(default, deserialize_with = "octopus_color")]
     pub octopus_color: OctopusColor,
+    /// The corgi's coat. A bad value reads as Jeruk.
+    #[serde(default, deserialize_with = "corgi_color")]
+    pub corgi_color: CorgiColor,
     /// How often the mascot plays on its own. A bad value reads as Sesekali.
     #[serde(default, deserialize_with = "mascot_play")]
     pub mascot_play: MascotPlay,
@@ -560,6 +564,12 @@ fn octopus_color<'de, D: Deserializer<'de>>(d: D) -> Result<OctopusColor, D::Err
         .unwrap_or_default())
 }
 
+/// A corgi coat name; anything else is Jeruk.
+fn corgi_color<'de, D: Deserializer<'de>>(d: D) -> Result<CorgiColor, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_str().and_then(CorgiColor::from_name).unwrap_or_default())
+}
+
 /// An accessory name; anything else is None.
 fn cat_accessory<'de, D: Deserializer<'de>>(d: D) -> Result<CatAccessory, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
@@ -862,6 +872,7 @@ impl Default for Config {
             mascot: Mascot::Cat,
             falk_color: FalkColor::Lutino,
             octopus_color: OctopusColor::Coral,
+            corgi_color: CorgiColor::Jeruk,
             mascot_play: MascotPlay::Sesekali,
             mascot_hours: 1,
             cat_accessory: CatAccessory::None,
@@ -1020,6 +1031,7 @@ pub fn merge_owned(disk: Config, mem: &Config) -> Config {
         mascot: mem.mascot,
         falk_color: mem.falk_color,
         octopus_color: mem.octopus_color,
+        corgi_color: mem.corgi_color,
         mascot_play: mem.mascot_play,
         mascot_hours: mem.mascot_hours,
         cat_accessory: mem.cat_accessory,
@@ -1451,6 +1463,7 @@ mod tests {
             mascot: Mascot::Octopus,
             falk_color: FalkColor::Grey,
             octopus_color: OctopusColor::Blue,
+            corgi_color: CorgiColor::Merle,
             mascot_play: MascotPlay::Sapaan,
             mascot_hours: 4,
             cat_accessory: CatAccessory::Bow,
@@ -1557,8 +1570,8 @@ mod tests {
         assert_eq!(parse(&serde_json::to_string(&c).unwrap()), c);
         let merged = merge_owned(Config::default(), &c);
         assert_eq!(
-            (merged.mascot, merged.falk_color, merged.octopus_color),
-            (Mascot::Octopus, FalkColor::Grey, OctopusColor::Blue)
+            (merged.mascot, merged.falk_color, merged.octopus_color, merged.corgi_color),
+            (Mascot::Octopus, FalkColor::Grey, OctopusColor::Blue, CorgiColor::Merle)
         );
         assert_eq!(merged.mascot_hours, 4);
     }
@@ -3328,6 +3341,49 @@ mod tests {
         let c: Config =
             serde_json::from_str(r#"{"mascot":"Octopus","octopus_color":"Blue"}"#).unwrap();
         assert_eq!(Coat::of(&c), Coat::Octopus(OctopusColor::Blue));
+    }
+
+    #[test]
+    fn the_corgi_coat_is_lenient_and_belongs_to_the_island() {
+        assert_eq!(Config::default().corgi_color, CorgiColor::Jeruk);
+        for (json, want) in [
+            (r#"{"corgi_color":"Merle"}"#, CorgiColor::Merle),
+            (r#"{"corgi_color":"krem"}"#, CorgiColor::Krem),
+            (r#"{"corgi_color":"Pudel"}"#, CorgiColor::Jeruk),
+            (r#"{"corgi_color":3}"#, CorgiColor::Jeruk),
+            (r#"{"corgi_color":null}"#, CorgiColor::Jeruk),
+            (r#"{}"#, CorgiColor::Jeruk),
+        ] {
+            assert_eq!(parse(json).corgi_color, want, "{json}");
+        }
+        let mem = Config { corgi_color: CorgiColor::Karamel, ..Config::default() };
+        assert_eq!(merge_owned(Config::default(), &mem).corgi_color, CorgiColor::Karamel);
+        let json = serde_json::to_string(&mem).unwrap();
+        assert!(json.contains(r#""corgi_color":"Karamel""#), "{json}");
+    }
+
+    /// Review focus (downgrade): a config this version writes with the corgi,
+    /// read by a Vale that does not know "Corgi", "Bandana" or "corgi_color".
+    /// That reader reads unknown names leniently, field by field, as this one
+    /// does, so names this version does not know stand in for them: the
+    /// mascot falls back to the cat, the accessory to none, and nothing else
+    /// resets.
+    #[test]
+    fn a_mascot_or_coat_this_version_does_not_know_falls_back_alone() {
+        let c = parse(
+            r#"{"mascot":"Dachshund","corgi_color":"Pudel","cat_accessory":"Kalung",
+                "cat_color":"Calico","falk_color":"Grey","octopus_color":"Blue",
+                "notch_width":250,"accent":"Plum"}"#,
+        );
+        assert_eq!(
+            (c.mascot, c.corgi_color, c.cat_accessory),
+            (Mascot::Cat, CorgiColor::Jeruk, CatAccessory::None)
+        );
+        assert_eq!(
+            (c.cat_color, c.falk_color, c.octopus_color),
+            (CatColor::Calico, FalkColor::Grey, OctopusColor::Blue)
+        );
+        assert_eq!((c.notch_width, c.accent), (250, Accent::Plum));
     }
 
     #[test]

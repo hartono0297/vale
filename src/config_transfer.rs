@@ -62,6 +62,7 @@ pub const EXPORTED: &[&str] = &[
     "cat_color",
     "falk_color",
     "octopus_color",
+    "corgi_color",
     "mascot_play",
     "mascot_hours",
     "cat_accessory",
@@ -480,6 +481,12 @@ pub fn default_export_name(lang: Lang, today: NaiveDate) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_corgi_coat_travels_with_the_mascot() {
+        let cfg = Config { corgi_color: crate::theme::CorgiColor::Merle, ..Config::default() };
+        assert_eq!(general_settings(&cfg)["corgi_color"], "Merle");
+    }
 
     fn obj(v: Value) -> Map<String, Value> {
         match v {
