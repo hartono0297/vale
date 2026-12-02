@@ -264,14 +264,15 @@ pub fn anchors(m: Mascot) -> Anchors {
             hp: (11.0, 53.0, 33.0, 3.0),
             eye_lift: mascot::OCT_EYE_LIFT,
         },
-        // `left` / `right` / `band` are the falk's until track A places them.
-        // `hp`'s band top is 16.4 (the cat's), not the spec's 14.5: at 14.5
-        // its box covers the Music note's dot at (55.4, 13).
+        // The flower at the standing ear's base, the bow at the folded
+        // ear's, the scarf under the mouth (it ends at 51.8). `hp`'s band
+        // top is 16.4 (the cat's), not the spec's 14.5: at 14.5 its box
+        // covers the Music note's dot at (55.4, 13).
         Mascot::Corgi => Anchors {
             top: (32.0, 26.5),
-            left: (20.0, 29.0),
-            right: (44.0, 29.0),
-            band: (48.5, 53.5),
+            left: (17.0, 28.0),
+            right: (47.0, 28.0),
+            band: (52.0, 57.0),
             tie: (32.0, 58.0),
             hp: (7.0, 57.0, 42.0, 16.4),
             eye_lift: 0.0,
@@ -1897,9 +1898,9 @@ mod tests {
             anchors(Mascot::Corgi),
             Anchors {
                 top: (32.0, 26.5),
-                left: (20.0, 29.0),
-                right: (44.0, 29.0),
-                band: (48.5, 53.5),
+                left: (17.0, 28.0),
+                right: (47.0, 28.0),
+                band: (52.0, 57.0),
                 tie: (32.0, 58.0),
                 hp: (7.0, 57.0, 42.0, 16.4),
                 eye_lift: 0.0,
@@ -2771,6 +2772,10 @@ mod tests {
             );
         }
         assert_eq!(anchors(Mascot::Octopus).top, (32.0, 9.0));
+        let c = anchors(Mascot::Corgi);
+        assert_eq!((c.top, c.tie, c.hp, c.eye_lift), ((32.0, 26.5), (32.0, 58.0), (7.0, 57.0, 42.0, 16.4), 0.0));
+        // The flower and the bow at the ears' bases, the scarf under the mouth.
+        assert_eq!((c.left, c.right, c.band), ((17.0, 28.0), (47.0, 28.0), (52.0, 57.0)));
     }
 
     #[test]
