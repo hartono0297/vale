@@ -16,16 +16,13 @@ use crate::ui::play::stories::{Draw, MascotShot, circle_segs};
 use crate::ui::robot::Seg;
 
 /// The island floor on the grid: the feet rest on it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const FLOOR_Y: f32 = 74.0;
 
 /// The figure's head sits this many grid units right of its origin, times
 /// its facing.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const HEAD_DX: f32 = 4.0;
 
 /// Under the chin: the body grows from here when the figure appears.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const GROW_PIVOT: (f32, f32) = (34.0, 60.0);
 
 /// How the body stands or moves. `phase` is the gait's (radians, two
@@ -34,7 +31,6 @@ pub const GROW_PIVOT: (f32, f32) = (34.0, 60.0);
 /// `wiggle` -1 to 1 turns the rump; `wag` sets the tail going fast; `t`
 /// (seconds) runs the breathing and the tail.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct BodyPose {
     pub phase: f32,
     pub gait: f32,
@@ -49,7 +45,6 @@ pub struct BodyPose {
 
 impl BodyPose {
     /// Standing still at walking speed, breathing from `t` 0.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub const STAND: BodyPose = BodyPose {
         phase: 0.0,
         gait: 0.0,
@@ -67,7 +62,6 @@ impl BodyPose {
 /// negative), how far the chest and the rump drop, the sploot's front and
 /// rear shares (`f_p`, `r_p`) and the torso's tilt (degrees, clockwise).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Rig {
     pub bob: f32,
     pub front_drop: f32,
@@ -81,7 +75,6 @@ pub struct Rig {
 /// while still (blended by `gait`); the sploot drops the chest first, then
 /// the rump; the bow drops the chest and lifts the rump; the sit drops the
 /// rump.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn rig(p: &BodyPose) -> Rig {
     let f_p = (p.sploot / 0.6).clamp(0.0, 1.0);
     let r_p = ((p.sploot - 0.35) / 0.65).clamp(0.0, 1.0);
@@ -97,14 +90,12 @@ pub fn rig(p: &BodyPose) -> Rig {
 /// small late counter-bob while trotting, half the breath standing) and an
 /// ear swing `flap` (degrees, outward) while trotting.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Follow {
     pub dy: f32,
     pub flap: f32,
 }
 
 /// The sheet's `headFollow`, blended by `gait`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn head_follow(p: &BodyPose) -> Follow {
     let r = rig(p);
     let dy = 0.85 * r.front_drop
@@ -116,7 +107,6 @@ pub fn head_follow(p: &BodyPose) -> Follow {
 
 /// The torso: a soft bean, the chest tucked under the chin (x <= 45) so
 /// nothing sticks out past the head.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn torso() -> Vec<Seg> {
     vec![
         Seg::Move(38.0, 41.0),
@@ -149,7 +139,6 @@ fn ccw_circle(c: (f32, f32), r: f32) -> Vec<Seg> {
 /// What the whites and the Merle patches are cut to: the torso and the
 /// round rump, both turning the same way so the nonzero fill covers their
 /// overlap.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn body_clip() -> Vec<Seg> {
     let mut clip = torso();
     clip.extend(ccw_circle((-24.0, 52.0), 14.0));
@@ -187,7 +176,6 @@ fn gait_of(p: &BodyPose, off: f32) -> (f32, f32) {
 /// rump with its wagging tail stub, the bean, the Merle patches and the
 /// whites cut to the body, tilted by the poses and breathing); the near
 /// rear leg and the near front leg (upper, sock).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn body(p: &BodyPose, ink: CorgiInk) -> Vec<Draw> {
     let r = rig(p);
     let far = mix(ink.head, 0x000000, 0.2);
@@ -278,7 +266,6 @@ pub fn body(p: &BodyPose, ink: CorgiInk) -> Vec<Draw> {
 /// units more (a pant, a carried digit) and wearing `head` (its face, look
 /// and ear flap). Origin on the grid, feet on `FLOOR_Y`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Figure {
     pub face: f32,
     pub grow: f32,
@@ -290,7 +277,6 @@ pub struct Figure {
 /// How big the body is as it grows from under the chin: from 0.35 at
 /// `grow` 0, eased out with a small overshoot (up to about 1.03) to 1.
 /// Below 0 it stays at 0.35.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn grow_scale(grow: f32) -> f32 {
     if grow >= 1.0 {
         return 1.0;
@@ -301,14 +287,12 @@ pub fn grow_scale(grow: f32) -> f32 {
 
 /// The head's pivot (`HEAD_PIVOT` of its own grid) on the figure's grid:
 /// `HEAD_DX` toward its facing, following the body.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn head_point(f: &Figure) -> (f32, f32) {
     (32.0 + HEAD_DX * f.face, 40.0 + head_follow(&f.pose).dy + f.head_dy)
 }
 
 /// Where a carried clock digit lies in the mouth (its centre, right of the
 /// nose toward the facing), on the figure's grid.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn mouth_point(f: &Figure) -> (f32, f32) {
     (32.0 + 22.0 * f.face, 54.0 + head_follow(&f.pose).dy + f.head_dy)
 }
@@ -319,7 +303,6 @@ pub fn mouth_point(f: &Figure) -> (f32, f32) {
 /// facing, and its ears take the trot's swing on top of `head.ear_flap`.
 /// The body's own fade as it grows (`(2 grow).clamp(0, 1)`) is the
 /// caller's part alpha.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn figure_items(f: &Figure, ink: CorgiInk) -> (Draw, Draw) {
     let gs = grow_scale(f.grow);
     let body = Draw::Group {
@@ -352,7 +335,6 @@ pub fn figure_items(f: &Figure, ink: CorgiInk) -> (Draw, Draw) {
 /// 1) stretches them. The whole rump's turn (`8 wig` degrees) is the
 /// story's group.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct RumpPose {
     pub wig: f32,
     pub paddle: f32,
@@ -381,7 +363,6 @@ fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<Seg> {
 /// about its hip (x, 22): the leg a round-capped stroke, its sock an
 /// ellipse), the back, the two haunches, the Merle patches (Merle only),
 /// the whites, the tail stub's `Group` last.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn rump(p: &RumpPose, ink: CorgiInk) -> Vec<Draw> {
     let leg = |x: f32, angle: f32| Draw::Group {
         at: (x, 22.0),

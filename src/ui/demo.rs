@@ -148,8 +148,7 @@
 //!   story. Always the falk (its coat from `DI_FALK_COLOR`, `DI_CAT_ACCESSORY`
 //!   as above).
 //! - The corgi's three stories, each frozen at two moments, always with the
-//!   corgi (its coat from `DI_CORGI_COLOR`, `DI_CAT_ACCESSORY` as above);
-//!   until their timelines land the island shows at rest:
+//!   corgi (its coat from `DI_CORGI_COLOR`, `DI_CAT_ACCESSORY` as above):
 //!   - Zoomies: `bata-play-zoomies-turn` (1.85 s, turning at the clock, the
 //!     island swaying) and `bata-play-zoomies-sploot` (5.5 s, flat in a
 //!     sploot, panting, the lip dented).

@@ -17,13 +17,11 @@ use crate::ui::play::art::corgi::{FLOOR_Y, Figure, HEAD_DX, figure_items, head_p
 use crate::ui::robot::{Expr, GRID};
 
 /// The sheet's `ease2`: quadratic in-out.
-#[cfg_attr(not(test), allow(dead_code))]
 fn ease2(p: f32) -> f32 {
     if p < 0.5 { 2.0 * p * p } else { 1.0 - (-2.0 * p + 2.0).powi(2) / 2.0 }
 }
 
 /// The sheet's `seg`: 0 before `a`, 1 after `b`, eased in and out between.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn seg(t: f32, a: f32, b: f32) -> f32 {
     ease2(((t - a) / (b - a)).clamp(0.0, 1.0))
 }
@@ -35,7 +33,6 @@ pub(super) fn seg(t: f32, a: f32, b: f32) -> f32 {
 /// `rest` the slot head's pivot; `top` the figure origin's y with its head
 /// exactly on the slot head's; `floor` its y with the feet on the lip.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Lane {
     pub unit: f32,
     pub left: f32,
@@ -55,7 +52,6 @@ pub(super) struct Lane {
 /// clock box (the sheet's 146 grazes it); facing right the head's front is
 /// 25 dip short of it. Without the clock `right` mirrors the left stop's
 /// clearance of the island's right corner.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn lane(style: Style, s: ShapeRect, room: IdleLayout) -> Option<Lane> {
     let slot = room.robot?;
     let r = corner_radius(style, s);
@@ -78,7 +74,6 @@ pub(super) fn lane(style: Style, s: ShapeRect, room: IdleLayout) -> Option<Lane>
 /// through 0 while it turns), how far it trots (`gait`, 0 to 1) and the
 /// gait's phase (radians).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Walk {
     pub x: f32,
     pub face: f32,
@@ -93,7 +88,6 @@ pub(super) struct Walk {
 /// the legs never jump; the trot eases in and out over the first and last
 /// sixth of a moving stretch and is 0 on holds, before the first stop and
 /// after the last.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn walk(t: f32, stops: &[(f32, f32, f32)], stride: f32) -> Walk {
     let (mut x, mut face) = (stops[0].1, stops[0].2);
     let mut dist = 0.0;
@@ -123,7 +117,6 @@ pub(super) fn walk(t: f32, stops: &[(f32, f32, f32)], stride: f32) -> Walk {
 /// raises (negative) or lowers it (dip), `fig` its pose, facing, growth
 /// and face.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Cast {
     pub show: f32,
     pub x: f32,
@@ -135,7 +128,6 @@ pub(super) struct Cast {
 /// carried digit's centre) and its turn with the island (degrees,
 /// clockwise).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Cue {
     pub head: (f32, f32),
     pub mouth: (f32, f32),
@@ -161,7 +153,6 @@ fn apply(m: &Matrix3x2, p: (f32, f32)) -> (f32, f32) {
 /// empty (or the resting head fading back in) and the figure stands from
 /// `lane.top` (its head on the slot head's) down to `lane.floor` as it
 /// grows, its body fading in by `2 grow`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn cast(out: &mut Shot, lane: &Lane, m: &Matrix3x2, a: f32, c: &Cast, ink: CorgiInk) -> Cue {
     let u = lane.unit;
     let fig_k = kept(a, 0.15, 0.73);

@@ -1196,7 +1196,7 @@
 
     /* ----- poke, and the wish after five presses within 2 s ----- */
     /* Poke words, one list per mascot (the cockatiel does not meow). */
-    var SAYS = { cat: ['mrrp!', 'meow', 'hi!', 'nya~'], falk: ['chirp!', 'hi!', 'tweet'], octo: ['blub', 'hi!', 'boop'], corgi: ['wuf!', 'arf', 'hi!', 'boop'] };
+    var SAYS = { cat: ['mrrp!', 'meow', 'hi!', 'nya~'], falk: ['chirp!', 'hi!', 'tweet'], octo: ['blub', 'hi!', 'boop'], corgi: ['wuf!', 'arf', 'hi!', 'yip'] };
     var sayAt = 0;
     var presses = [];
     var looking = false;
