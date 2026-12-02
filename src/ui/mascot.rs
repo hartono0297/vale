@@ -374,10 +374,10 @@ pub fn octopus_rgb(c: OctopusColor) -> u32 {
     }
 }
 
-/// The corgi's coat colours. Track A paints `inner`, `white`, `nose`,
-/// `patch`, `blush` and `fold`.
+/// The corgi's coat colours: head, inner ears, white, nose, Merle's patch,
+/// blush (the head 50 % toward #E8607A) and the folded flap (the right ear
+/// 14 % toward black).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct CorgiInk {
     pub head: u32,
     pub inner: u32,
