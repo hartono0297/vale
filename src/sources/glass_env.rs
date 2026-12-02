@@ -5,10 +5,9 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
-use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GetForegroundWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
+    GW_HWNDNEXT, GetForegroundWindow, GetWindow, IsWindowVisible,
     SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 
@@ -16,8 +15,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Under {
     pub foreground: isize,
-    /// First three visible, non-cloaked windows of other processes under the
-    /// island whose frame meets its rect: (hwnd, (left, top, right, bottom)).
+    /// First three visible, non-cloaked windows under the island whose frame
+    /// meets its rect, Vale's own Settings or lyrics card included:
+    /// (hwnd, (left, top, right, bottom)).
     pub below: [(isize, (i32, i32, i32, i32)); 3],
 }
 
@@ -95,13 +95,15 @@ fn frame_bounds(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// The foreground window and the first three windows under `island` (in
-/// z-order) that meet `rect`, skipping hidden, cloaked and own windows.
+/// z-order) that meet `rect`, skipping hidden and cloaked ones. The walk
+/// starts below the island, so the island itself is never one of them;
+/// Vale's other windows (Settings, the lyrics card) count like any other,
+/// so moving one under the island captures again.
 pub fn under_island(island: HWND, rect: (i32, i32, i32, i32)) -> Under {
     let mut out = Under {
         foreground: unsafe { GetForegroundWindow() }.0 as isize,
         ..Default::default()
     };
-    let own = unsafe { GetCurrentProcessId() };
     let mut found = 0;
     let mut cur = island;
     for _ in 0..WALK_LIMIT {
@@ -109,12 +111,7 @@ pub fn under_island(island: HWND, rect: (i32, i32, i32, i32)) -> Under {
             Ok(h) if !h.is_invalid() => h,
             _ => break,
         };
-        if !unsafe { IsWindowVisible(cur) }.as_bool() || is_cloaked(cur) {
-            continue;
-        }
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(cur, Some(&mut pid)) };
-        if pid == own {
+        if cur == island || !unsafe { IsWindowVisible(cur) }.as_bool() || is_cloaked(cur) {
             continue;
         }
         let Some(b) = frame_bounds(cur) else { continue };
