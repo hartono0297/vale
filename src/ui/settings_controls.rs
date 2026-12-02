@@ -1790,7 +1790,7 @@ impl Painter<'_> {
             None
         } else {
             s.glass
-                .and_then(|(tint, blur)| self.glass_paint(screen, s.accent, tint, blur))
+                .and_then(|(tint, blur)| self.glass_paint(screen, s.island, s.accent, tint, blur))
         };
         let pal = match &glass {
             Some(g) => g.palette,
@@ -2006,7 +2006,7 @@ impl Painter<'_> {
     /// once per (size, blur), and what the notch over it is painted with: the
     /// backdrop, the tint and the palette for text on it. `None` when the
     /// preview has no size.
-    fn glass_paint(&self, screen: Rect, accent: Accent, tint: u8, blur: u8) -> Option<GlassPaint> {
+    fn glass_paint(&self, screen: Rect, island: Palette, accent: Accent, tint: u8, blur: u8) -> Option<GlassPaint> {
         use super::glass;
         let (mut dpi_x, mut dpi_y) = (96.0f32, 96.0f32);
         unsafe { self.rt.GetDpi(&mut dpi_x, &mut dpi_y) };
@@ -2024,11 +2024,13 @@ impl Painter<'_> {
             *cache = Some(GlassSample { key, backdrop, bitmap });
         }
         let sample = cache.as_ref()?;
-        let tint = glass::small_tint(sample.backdrop.darkest, tint);
-        let behind = mix(sample.backdrop.darkest, super::notch_colour::CREAM, tint);
+        let extremes = glass::Extremes { darkest: sample.backdrop.darkest, lightest: sample.backdrop.lightest };
+        let look = glass_look(extremes, island, accent, tint);
         Some(GlassPaint {
-            palette: glass::small_palette(theme::glass_palette(accent), behind),
-            tint,
+            palette: look.palette,
+            tint: look.tint,
+            polarity: look.polarity,
+            smoke: island.surface,
             bitmap: sample.bitmap.clone(),
             // One backdrop pixel is `step` physical px, so `step / scale` dip.
             k: sample.backdrop.step / scale,
@@ -2058,9 +2060,9 @@ impl Painter<'_> {
     }
 
     /// The preview island as Kaca, as `render.rs` paints the island: the
-    /// sample wallpaper, the cream tint, a 1 dip white rim, the bottom sheen
-    /// and the pink and cyan fringes, each filled or stroked through the
-    /// island's own anti-aliased outline (never a rectangle cut afterwards).
+    /// sample wallpaper, the smoke or frost tint, a 1 dip white rim and the
+    /// bottom sheen, each filled or stroked through the island's own
+    /// anti-aliased outline (never a rectangle cut afterwards).
     /// Glass has no shoulders, and no shadow falls outside it.
     fn glass_island(&self, shape: super::geometry::ShapeRect, style: Style, g: &GlassPaint) {
         use super::glass;
@@ -2083,13 +2085,13 @@ impl Painter<'_> {
                 self.rt.FillGeometry(&outline, &brush, None);
             }
         }
-        self.set(super::notch_colour::CREAM, g.tint);
+        self.set(g.polarity.tint_rgb(g.smoke), g.tint);
         unsafe { self.rt.FillGeometry(&outline, self.brush, None) };
 
         // The rim is drawn twice as wide under the outline's mask, which
         // leaves 1 dip of it inside. On a Notch it fades in below the top
         // edge, which meets the screen; a Pill has it all round.
-        let rim = glass::RIM_ALPHA;
+        let rim = g.polarity.rim();
         let at = |x: f32, y: f32| Vector2::new(x, y);
         let bottom = shape.y + shape.h;
         let fading = (style == Style::Notch)
@@ -2121,17 +2123,14 @@ impl Painter<'_> {
             }
             self.rt.PopLayer();
         }
-        // The sheen fading up from the bottom edge, then the fringes inside
-        // the left and right edges.
-        let right = shape.x + shape.w;
-        let (pink, pink_alpha) = glass::FRINGE_LEFT;
-        let (cyan, cyan_alpha) = glass::FRINGE_RIGHT;
-        let layers = [
-            self.glass_gradient(at(0.0, bottom - glass::SHEEN_H), at(0.0, bottom), 0xFFFFFF, &[(0.0, 0.0), (1.0, rim)]),
-            self.glass_gradient(at(shape.x, 0.0), at(shape.x + glass::FRINGE_W, 0.0), pink, &[(0.0, pink_alpha), (1.0, 0.0)]),
-            self.glass_gradient(at(right - glass::FRINGE_W, 0.0), at(right, 0.0), cyan, &[(0.0, 0.0), (1.0, cyan_alpha)]),
-        ];
-        for brush in layers.iter().flatten() {
+        // The sheen fading up from the bottom edge.
+        let sheen = self.glass_gradient(
+            at(0.0, bottom - glass::SHEEN_H),
+            at(0.0, bottom),
+            0xFFFFFF,
+            &[(0.0, 0.0), (1.0, g.polarity.sheen())],
+        );
+        if let Some(brush) = &sheen {
             unsafe { self.rt.FillGeometry(&outline, brush, None) };
         }
     }
@@ -2199,12 +2198,40 @@ impl Painter<'_> {
 struct GlassPaint {
     /// The island's palette for text and marks over the tinted wallpaper.
     palette: Palette,
-    /// The cream tint's alpha over it.
+    /// The tint's alpha over it.
     tint: f32,
+    /// Smoke or frost, which sets the tint, rim and sheen.
+    polarity: super::glass::Polarity,
+    /// The island's surface colour, which smoke tints with.
+    smoke: u32,
     bitmap: Option<ID2D1Bitmap>,
     /// Dip per backdrop pixel, and the dip the wallpaper's top-left sits at.
     k: f32,
     at: (f32, f32),
+}
+
+/// What the preview's glass looks like over the sample wallpaper.
+struct GlassLook {
+    polarity: super::glass::Polarity,
+    tint: f32,
+    palette: Palette,
+}
+
+/// The polarity, tint and text palette for the sample wallpaper's
+/// `extremes`, decided as the island decides them with nothing held: smoke
+/// tints with the island's surface and keeps its dark palette, frost uses the
+/// light glass palette. The preview is a small state, so no raised tile.
+fn glass_look(extremes: super::glass::Extremes, island: Palette, accent: Accent, slider: u8) -> GlassLook {
+    use super::glass::{self, Polarity};
+    let smoke = island.surface;
+    let polarity = glass::decide(extremes, smoke, None);
+    let tint = glass::tint(polarity, extremes, smoke, false, slider);
+    let behind = mix(glass::worst(polarity, extremes), polarity.tint_rgb(smoke), tint);
+    let panel = match polarity {
+        Polarity::Smoke => island,
+        Polarity::Frost => theme::glass_palette(accent),
+    };
+    GlassLook { polarity, tint, palette: glass::small_palette(panel, behind, polarity.ink()) }
 }
 
 /// A Kaca preview island's outline: the Notch without its shoulders, or the Pill.
@@ -2660,6 +2687,7 @@ pub(super) fn line_format(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::glass;
 
     /// The preview's Gradasi checks the accent on the bottom colour as the
     /// notch does (`gradient_palette`); Polos keeps the palette as it is.
@@ -2839,6 +2867,119 @@ mod tests {
             let without = render_cat(1.0, CatLook { mascot, ..CatLook::default() }, 0x2A2140);
             assert!(with.chunks(4).filter(|p| near(p)).count() > 20, "{mascot:?}");
             assert_eq!(without.chunks(4).filter(|p| near(p)).count(), 0, "{mascot:?}");
+        }
+    }
+
+    /// The preview's glass island over a flat grey backdrop, 128 x 64 px,
+    /// as premultiplied BGRA from Direct2D's software rasterizer. The
+    /// island's shape is x 16..112, y 0..40.
+    fn render_glass_island(polarity: glass::Polarity) -> Vec<u8> {
+        use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED;
+        use windows::Win32::Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+            WICBitmapCacheOnLoad,
+        };
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        };
+        const W: u32 = 128;
+        const H: u32 = 64;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let gfx = Gfx::new(UiFont::Sans).expect("gfx");
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).expect("wic");
+            let bitmap = wic
+                .CreateBitmap(W, H, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)
+                .expect("bitmap");
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
+            let rt = gfx.d2d.CreateWicBitmapRenderTarget(&bitmap, &props).expect("target");
+            let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None).expect("brush");
+            let layer = rt.CreateLayer(None).expect("layer");
+            rt.BeginDraw();
+            rt.Clear(Some(&color(0x808080, 1.0)));
+            let painter = Painter {
+                rt: &rt,
+                brush: &brush,
+                layer: &layer,
+                gfx: &gfx,
+                p: theme::window(Accent::default(), theme::WindowTheme::Dark, false),
+                alpha: 1.0,
+            };
+            let grey = vec![0x80u8; (W * H * 4) as usize];
+            let paint = GlassPaint {
+                palette: theme::glass_palette(Accent::default()),
+                tint: 0.3,
+                polarity,
+                smoke: 0x17120F,
+                bitmap: painter.bgra_bitmap(W, H, &grey),
+                k: 1.0,
+                at: (0.0, 0.0),
+            };
+            let shape = super::super::geometry::ShapeRect { x: 16.0, y: 0.0, w: 96.0, h: 40.0, radius: 12.0 };
+            painter.glass_island(shape, Style::Notch, &paint);
+            rt.EndDraw(None, None).expect("end draw");
+            let mut out = vec![0u8; (W * H * 4) as usize];
+            bitmap.CopyPixels(std::ptr::null(), W * 4, &mut out).expect("pixels");
+            out
+        }
+    }
+
+    /// The sample wallpaper's extremes decide the polarity as the island
+    /// does, and the palette is made for that polarity's ink on the tinted
+    /// worst pixel.
+    #[test]
+    fn preview_glass_follows_the_sample_backdrop() {
+        use glass::{Extremes, Polarity};
+        let shot = glass::sample_backdrop(240, 160);
+        let b = glass::build_backdrop(&shot, 240, 160, (0, 0), glass::GLASS_BLUR_DEFAULT, 0);
+        let e = Extremes { darkest: b.darkest, lightest: b.lightest };
+        let island = theme::island(Accent::default(), Surface::Espresso);
+        let look = glass_look(e, island, Accent::default(), 0);
+        let want = glass::decide(e, island.surface, None);
+        assert_eq!(look.polarity, want);
+        assert_eq!(look.tint, glass::tint(want, e, island.surface, false, 0));
+        let behind = mix(glass::worst(want, e), want.tint_rgb(island.surface), look.tint);
+        let panel = if want == Polarity::Smoke { island } else { theme::glass_palette(Accent::default()) };
+        assert_eq!(look.palette, glass::small_palette(panel, behind, want.ink()));
+        assert!(
+            crate::ui::notch_colour::contrast(want.ink(), behind) >= glass::GLASS_TARGET - 0.05,
+            "the ink reads on the worst pixel"
+        );
+        // A dark wallpaper turns smoke, a light one frost.
+        let dark = Extremes { darkest: 0x101010, lightest: 0x303030 };
+        let light = Extremes { darkest: 0xD0D0D0, lightest: 0xFFFFFF };
+        assert_eq!(glass_look(dark, island, Accent::default(), 0).polarity, Polarity::Smoke);
+        assert_eq!(glass_look(light, island, Accent::default(), 0).polarity, Polarity::Frost);
+    }
+
+    /// Inside the left and right edges (past the 1 dip rim) the island is
+    /// as neutral as its middle: no pink or cyan cast.
+    #[test]
+    fn preview_has_no_fringes() {
+        for polarity in [glass::Polarity::Smoke, glass::Polarity::Frost] {
+            let px = render_glass_island(polarity);
+            let at = |x: usize, y: usize| {
+                let o = (y * 128 + x) * 4;
+                [px[o] as i32, px[o + 1] as i32, px[o + 2] as i32]
+            };
+            let y = 12;
+            let mid = at(64, y);
+            for x in [18, 19, 20, 108, 109, 110] {
+                let p = at(x, y);
+                for c in 0..3 {
+                    assert!((p[c] - mid[c]).abs() <= 3, "{polarity:?} x {x}: {p:?} against {mid:?}");
+                }
+            }
         }
     }
 

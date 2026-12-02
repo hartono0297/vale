@@ -71,12 +71,16 @@ pub struct Config {
     pub notch_opacity: u8,
     /// Which parts of the island Kaca covers (a typo reads as All). Island-owned.
     pub glass_part: GlassPart,
-    /// How much the glass is tinted, in percent (15..=80, default 20).
+    /// The least the glass is tinted, in percent (0..=80, default 0): Kaca adds
+    /// what the backdrop needs on top.
     #[serde(deserialize_with = "glass_tint")]
     pub glass_tint: u8,
-    /// How blurred the glass is (8..=48, default 36).
+    /// How blurred the glass is (8..=48, default 20).
     #[serde(deserialize_with = "glass_blur")]
     pub glass_blur: u8,
+    /// Which Kaca's defaults the saved tint and blur are for. A file below 2
+    /// holds the test values of the first glass, which `migrate_glass` resets once.
+    pub glass_rev: u8,
     /// Editors and settings window: follow Windows, or always dark / light.
     pub window_theme: WindowTheme,
     /// The idle island shows the local time instead of an empty shape.
@@ -880,6 +884,7 @@ impl Default for Config {
             glass_part: GlassPart::All,
             glass_tint: GLASS_TINT_DEFAULT,
             glass_blur: GLASS_BLUR_DEFAULT,
+            glass_rev: GLASS_REV,
             window_theme: WindowTheme::System,
             idle_clock: true,
             stay_behind: false,
@@ -974,6 +979,7 @@ pub fn try_parse(text: &str) -> Option<Config> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
     migrate_hotkeys(&mut value);
+    migrate_glass(&mut value);
     serde_json::from_value(value).ok()
 }
 
@@ -992,6 +998,33 @@ fn migrate_hotkeys(value: &mut serde_json::Value) {
     {
         map.insert("hotkeys".into(), json);
     }
+}
+
+/// The current Kaca revision: 2 is the clear glass.
+const GLASS_REV: u8 = 2;
+
+/// `part`, a few keys of a config rather than a whole file, read as a config;
+/// `None` when it is not one. A part is never an old file, so the one-time
+/// glass reset leaves its tint and blur alone.
+pub fn try_parse_part(mut part: serde_json::Map<String, serde_json::Value>) -> Option<Config> {
+    part.entry("glass_rev").or_insert(GLASS_REV.into());
+    try_parse(&serde_json::Value::Object(part).to_string())
+}
+
+/// A file below `glass_rev` 2 has the tint and blur that were only test values
+/// for the first, milky glass. They go back to the clear defaults once, and the
+/// file is marked so a later choice of the same numbers is kept. A revision
+/// that is not a whole number up to 255 counts as old too, so it cannot fail
+/// the whole file.
+fn migrate_glass(value: &mut serde_json::Value) {
+    let Some(map) = value.as_object_mut() else { return };
+    let rev = map.get("glass_rev").and_then(serde_json::Value::as_u64);
+    if rev.is_some_and(|r| (u64::from(GLASS_REV)..=u64::from(u8::MAX)).contains(&r)) {
+        return;
+    }
+    map.insert("glass_tint".into(), GLASS_TINT_DEFAULT.into());
+    map.insert("glass_blur".into(), GLASS_BLUR_DEFAULT.into());
+    map.insert("glass_rev".into(), GLASS_REV.into());
 }
 
 /// config.json as found on disk.
@@ -1047,6 +1080,7 @@ pub fn merge_owned(disk: Config, mem: &Config) -> Config {
         glass_part: mem.glass_part,
         glass_tint: mem.glass_tint,
         glass_blur: mem.glass_blur,
+        glass_rev: mem.glass_rev,
         window_theme: mem.window_theme,
         idle_clock: mem.idle_clock,
         stay_behind: mem.stay_behind,
@@ -1463,6 +1497,7 @@ mod tests {
             glass_part: GlassPart::PanelNotices,
             glass_tint: 40,
             glass_blur: 12,
+            glass_rev: 2,
             window_theme: WindowTheme::Light,
             idle_clock: false,
             stay_behind: true,
@@ -3196,7 +3231,7 @@ mod tests {
     #[test]
     fn glass_reads_and_round_trips() {
         let c = parse(
-            r#"{"notch_fill":"Glass","glass_part":"PanelNotices","glass_tint":35,"glass_blur":20}"#,
+            r#"{"notch_fill":"Glass","glass_part":"PanelNotices","glass_tint":35,"glass_blur":20,"glass_rev":2}"#,
         );
         assert_eq!(
             (c.glass_part, c.glass_tint, c.glass_blur),
@@ -3214,16 +3249,46 @@ mod tests {
         let old = parse("{}");
         assert_eq!(
             (old.glass_part, old.glass_tint, old.glass_blur),
-            (GlassPart::All, 20, 36)
+            (GlassPart::All, 0, 20)
         );
-        let c = parse(r#"{"glass_tint":3,"glass_blur":99}"#);
-        assert_eq!((c.glass_tint, c.glass_blur), (15, 48));
+        let c = parse(r#"{"glass_tint":3,"glass_blur":99,"glass_rev":2}"#);
+        assert_eq!((c.glass_tint, c.glass_blur), (3, 48));
         let c = parse(r#"{"glass_tint":"x","glass_blur":null,"glass_part":"Nope"}"#);
         assert_eq!(
             (c.glass_tint, c.glass_blur, c.glass_part),
-            (20, 36, GlassPart::All)
+            (0, 20, GlassPart::All)
         );
-        assert_eq!(parse(r#"{"glass_tint":22.6}"#).glass_tint, 23);
+        assert_eq!(parse(r#"{"glass_tint":22.6,"glass_rev":2}"#).glass_tint, 23);
+    }
+
+
+    #[test]
+    fn glass_rev_resets_the_test_values_once() {
+        let c = parse(r#"{"notch_fill":"Glass","glass_tint":80,"glass_blur":48}"#);
+        assert_eq!((c.glass_tint, c.glass_blur, c.glass_rev), (0, 20, 2));
+        let c = parse(r#"{"notch_fill":"Glass","glass_tint":80,"glass_blur":48,"glass_rev":2}"#);
+        assert_eq!((c.glass_tint, c.glass_blur, c.glass_rev), (80, 48, 2));
+    }
+
+    #[test]
+    fn a_glass_rev_out_of_range_is_stale() {
+        for rev in ["256", "99999", "-1", "1", "2.5", "\"2\"", "null", "[2]"] {
+            let text = format!(r#"{{"notch_fill":"Glass","glass_tint":80,"glass_blur":48,"glass_rev":{rev}}}"#);
+            let c = try_parse(&text).unwrap_or_else(|| panic!("glass_rev {rev} rejected the file"));
+            assert_eq!(
+                (c.notch_fill, c.glass_tint, c.glass_blur, c.glass_rev),
+                (NotchFill::Glass, 0, 20, 2),
+                "glass_rev {rev}"
+            );
+        }
+        let c = parse(r#"{"glass_tint":80,"glass_rev":255}"#);
+        assert_eq!((c.glass_tint, c.glass_rev), (80, 255));
+    }
+
+    #[test]
+    fn a_fresh_config_is_rev_2_with_clear_defaults() {
+        let c = Config::default();
+        assert_eq!((c.glass_rev, c.glass_tint, c.glass_blur), (2, 0, 20));
     }
 
     #[test]

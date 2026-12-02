@@ -13381,7 +13381,7 @@ mod tests {
             }
             assert_eq!(
                 sliders.iter().map(|s| s.2).collect::<Vec<_>>(),
-                [190, 34, 30, 15, 8]
+                [190, 34, 30, 0, 8]
             );
             // The opacity slider is off while the background is solid, and
             // takes no press.
@@ -13475,7 +13475,7 @@ mod tests {
 
     #[test]
     fn glass_sliders_use_their_ranges() {
-        assert_eq!(SliderId::GlassTint.range(), (15, 80));
+        assert_eq!(SliderId::GlassTint.range(), (0, 80));
         assert_eq!(SliderId::GlassBlur.range(), (8, 48));
     }
 

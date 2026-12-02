@@ -186,8 +186,8 @@ pub fn needs_halo(head: u32, fill: u32, has_rim: bool) -> bool {
 }
 
 /// Whether a head on light glass needs the thin dark edge: under 3:1
-/// against `behind` (the tinted backdrop of a small state, the worst plate on
-/// the panel). It replaces the dark halo there.
+/// against `behind` (the tinted backdrop of a small state or of the panel,
+/// over the worst pixel). It replaces the dark halo there.
 pub fn needs_glass_edge(head: u32, behind: u32) -> bool {
     contrast(head, behind) < 3.0
 }

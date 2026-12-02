@@ -3192,6 +3192,10 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
     let mut glass_failed = false;
     let mut glass_step: Option<usize> = None;
     let mut glass_gen = 0u64;
+    // Smoke or frost, held across frames as `App::glass_polarity` is.
+    let mut glass_polarity: Option<glass::Polarity> = None;
+    // The tints made for the last frame (as `App::glass_tints`).
+    let mut glass_tints: Option<glass::Tints> = None;
     // `DI_REC_MENU=mic` (or `system`): once the Rekam page is drawn, that
     // device's dropdown opens under its name, as a click does in the app.
     let mut rec_menu = match name("DI_REC_MENU").as_str() {
@@ -3334,6 +3338,26 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                         glass_failed = true;
                     }
                 }
+            }
+            // The backdrop extremes under the small end of the morph and, while
+            // a panel opens, shows or closes, under the panel; the polarity
+            // decided on them (as `App::sync_glass_extremes`).
+            let glass_extremes = glass_backdrop.as_deref().map(|b| {
+                let within = |shape| glass::extremes_within(b, glass::on_screen(win.screen_origin(), win.scale(), shape));
+                let small = within(if matches!(scene.view, View0::Panel(_)) { from } else { to });
+                let panel = match (&scene.view, &prev.view) {
+                    (View0::Panel(_), _) => Some(within(to)),
+                    (_, View0::Panel(_)) => Some(within(from)),
+                    _ => None,
+                };
+                (small, panel)
+            });
+            if let Some((small, panel)) = glass_extremes {
+                let on = match (glass_part, panel) {
+                    (GlassPart::PanelNotices, Some(panel)) => panel,
+                    _ => small,
+                };
+                glass_polarity = Some(glass::decide(on, palette.surface, glass_polarity));
             }
             // The share follows the morph as the fill does (`App::glass_share_at`).
             let face = notch_colour::effective_style(notch_style, scene.robot.is_some())
@@ -3871,18 +3895,16 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     let minute = scene.clock.and_then(|c| c.chars().last());
                     demo_play(scene.play, style, shape, cat, layout, minute)
                 }),
-                glass: glass::frame(
-                    glass_share,
-                    face,
-                    glass_tint,
-                    // The darkest pixel under the small end of the morph
-                    // (as `App::sync_glass_dark`).
-                    glass_backdrop.as_deref().map(|b| {
-                        let small = if matches!(scene.view, View0::Panel(_)) { from } else { to };
-                        glass::darkest_within(b, glass::on_screen(win.screen_origin(), win.scale(), small))
-                    }),
-                    accent,
-                ),
+                glass: {
+                    let key = glass::TintKey {
+                        polarity: glass_polarity.unwrap_or(glass::Polarity::Frost),
+                        small: glass_extremes.map(|(small, _)| small),
+                        panel: glass_extremes.and_then(|(_, panel)| panel),
+                        smoke: palette.surface,
+                        slider: glass_tint,
+                    };
+                    glass::frame_of(glass_share, face, &glass::Tints::cached(&mut glass_tints, key), accent)
+                },
             };
             if let Err(error) = renderer.draw(&win, style, shape, &frame, opacity) {
                 eprintln!("demo: draw failed: {error}");
