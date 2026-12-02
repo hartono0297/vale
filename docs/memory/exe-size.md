@@ -495,3 +495,7 @@ checksum checked against `vale.exe.sha256` at release time):
 | v5.5.7 (9271d1c) | 5,017,088 (+1,024: transcript CPU retry, Face notch and lyric fixes) |
 | v5.6.0 (684f272) | 6,072,320 (+1,055,232: document signing with lopdf and Windows.Data.Pdf, text formatting, screenshot rotate in the editor and in place) |
 | v5.6.1 (3fda6a7) | 6,072,320 (+0: falk Grey coat becomes Kuning, colour data only) |
+| v5.6.2 (2828e48) | 6,292,992 (+220,672: four bundled handwriting fonts for typed signatures, ink on placed marks, notch kept on top) |
+| v5.6.3 (024542d) | 6,313,984 (+20,992: shelf folders as a streamed zip on the phone link, sticky resize from every edge) |
+| v5.6.4 (028f21a) | 6,322,688 (+8,704: sleep reminder, sticky peek follows the mascot, sticky notes settings page) |
+| v5.7.0 (0e4d281) | 6,360,576 (+37,888: the corgi, a fourth mascot with three stories; Bandana for every mascot) |
