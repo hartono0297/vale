@@ -405,6 +405,7 @@ pub const CORGI_HEAD: &[Seg] = &[
 ];
 
 /// Foundation placeholder: samples of the corgi's head. Track A adds the ears.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn corgi_outline(_expr: Expr, _pose: &Pose) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     sample(CORGI_HEAD, 16, &mut out);
