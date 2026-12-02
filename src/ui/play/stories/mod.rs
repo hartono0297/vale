@@ -4,6 +4,7 @@
 
 pub mod bantal_angka;
 pub mod bungee;
+mod corgi_cast;
 pub mod kelelawar;
 pub mod maling_angka;
 pub mod peluk_pulau;
