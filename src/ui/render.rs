@@ -2670,42 +2670,48 @@ impl Renderer {
         }
     }
 
+    /// Kaca's backdrop, whole, through the island's own anti-aliased
+    /// geometry (`island`): it goes down before the solid fill, which fades
+    /// out over it, so the island stays one opaque pane all through the
+    /// morph and the desktop never shows through.
+    fn paint_backdrop(&self, island: &ID2D1Geometry) -> Result<()> {
+        let Some(b) = self.backdrop.as_deref() else {
+            return Ok(());
+        };
+        let Some(bitmap) = self.backdrop_bitmap(b)? else {
+            return Ok(());
+        };
+        let target = self.target.as_ref().expect("target ensured by paint");
+        let (k, dx, dy) = backdrop_brush_transform(b, self.win_origin, self.scale);
+        unsafe {
+            let brush = target.rt.CreateBitmapBrush(&bitmap, None, None)?;
+            brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: dx, M32: dy });
+            target.rt.FillGeometry(island, &brush, None);
+        }
+        Ok(())
+    }
+
     /// Kaca's layers over the (fading) solid fill, every one filled or
-    /// stroked through the island's own anti-aliased geometry, never a
-    /// rectangle, so nothing shows past a rounded corner: the backdrop at
-    /// `share`, the cream tint, the rim (fading out toward a Notch's top
-    /// edge, all round on a Pill), the bottom sheen and the pink and cyan
-    /// fringes. No shadow outside the shape.
+    /// stroked through `island`, the island's own anti-aliased geometry,
+    /// never a rectangle, so nothing shows past a rounded corner: the cream
+    /// tint, the rim (fading out toward a Notch's top edge, all round on a
+    /// Pill), the bottom sheen and the pink and cyan fringes, each by
+    /// `share`. No shadow outside the shape.
     fn paint_glass(
         &self,
         style: Style,
         shape: ShapeRect,
-        played: Option<&ID2D1Geometry>,
+        island: &ID2D1Geometry,
         g: GlassFrame,
     ) -> Result<()> {
-        let Some(b) = self.backdrop.as_deref() else {
-            return Ok(());
-        };
-        let island = match played {
-            Some(p) => p.clone(),
-            None => self.shape_geometry(style, shape)?,
-        };
-        let bitmap = self.backdrop_bitmap(b)?;
         let target = self.target.as_ref().expect("target ensured by paint");
         let r = shape_rect(shape);
         let share = g.share;
         let rim = GLASS_RIM_ALPHA * share;
         let at = |x: f32, y: f32| Vector2::new(x, y);
         unsafe {
-            if let Some(bitmap) = bitmap {
-                let (k, dx, dy) = backdrop_brush_transform(b, self.win_origin, self.scale);
-                let brush = target.rt.CreateBitmapBrush(&bitmap, None, None)?;
-                brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: dx, M32: dy });
-                brush.SetOpacity(share);
-                target.rt.FillGeometry(&island, &brush, None);
-            }
             target.brush.SetColor(&color(notch_colour::CREAM, g.tint * share));
-            target.rt.FillGeometry(&island, &target.brush, None);
+            target.rt.FillGeometry(island, &target.brush, None);
             // The rim: twice as wide under the island's mask, so 1 dip of it
             // is left inside.
             let fading;
@@ -2720,8 +2726,8 @@ impl Renderer {
                     &target.brush
                 }
             };
-            self.push_mask(&island, 1.0);
-            target.rt.DrawGeometry(&island, brush, 2.0 * GLASS_RIM_W, None);
+            self.push_mask(island, 1.0);
+            target.rt.DrawGeometry(island, brush, 2.0 * GLASS_RIM_W, None);
             target.rt.PopLayer();
             let sheen_top = r.bottom() - GLASS_SHEEN_H;
             let sheen = self.glass_gradient(
@@ -2730,7 +2736,7 @@ impl Renderer {
                 0xFFFFFF,
                 &[(0.0, 0.0), (1.0, rim)],
             )?;
-            target.rt.FillGeometry(&island, &sheen, None);
+            target.rt.FillGeometry(island, &sheen, None);
             let (pink, pink_alpha) = GLASS_FRINGE_LEFT;
             let left = self.glass_gradient(
                 at(r.x, 0.0),
@@ -2738,7 +2744,7 @@ impl Renderer {
                 pink,
                 &[(0.0, pink_alpha * share), (1.0, 0.0)],
             )?;
-            target.rt.FillGeometry(&island, &left, None);
+            target.rt.FillGeometry(island, &left, None);
             let (cyan, cyan_alpha) = GLASS_FRINGE_RIGHT;
             let right = self.glass_gradient(
                 at(r.right() - GLASS_FRINGE_W, 0.0),
@@ -2746,7 +2752,7 @@ impl Renderer {
                 cyan,
                 &[(0.0, 0.0), (1.0, cyan_alpha * share)],
             )?;
-            target.rt.FillGeometry(&island, &right, None);
+            target.rt.FillGeometry(island, &right, None);
         }
         Ok(())
     }
@@ -2986,6 +2992,18 @@ impl Renderer {
         };
         // Marks on light glass are not judged on the dark fill under it.
         self.notch_grad.set(grad.filter(|_| light.is_none()));
+        // Glass: the island's geometry for its layers, and the backdrop
+        // laid down whole before the fill that fades out over it.
+        let glass_island = match glass {
+            Some(_) => Some(match &played {
+                Some(p) => p.clone(),
+                None => self.shape_geometry(style, shape)?,
+            }),
+            None => None,
+        };
+        if let Some(island) = &glass_island {
+            self.paint_backdrop(island)?;
+        }
         let gradient;
         unsafe {
             // Plain: the one solid brush, as ever. Gradasi: a vertical
@@ -3020,8 +3038,8 @@ impl Renderer {
                 }
             }
         }
-        if let Some((g, darkest)) = glass {
-            self.paint_glass(style, shape, played.as_ref(), g)?;
+        if let (Some((g, darkest)), Some(island)) = (glass, &glass_island) {
+            self.paint_glass(style, shape, island, g)?;
             if let Some((g, _)) = light {
                 let panel = theme::glass_palette(g.accent);
                 self.palette = if g.panel {
@@ -8097,6 +8115,20 @@ mod tests {
         let surface = theme::island(Accent::default(), theme::Surface::Espresso).surface;
         let got = rgb_at(&solid, 1.0, s.x + s.w / 2.0, s.y + s.h / 2.0);
         assert!(near_rgb(got, surface, 1), "{got:06X}");
+    }
+
+    #[test]
+    fn the_island_stays_opaque_while_it_morphs_into_glass() {
+        // An opaque solid fill fading into glass over a red backdrop: the
+        // backdrop goes down whole first, so no desktop shows through.
+        for style in [Style::Notch, Style::Pill] {
+            let s = shape_for(style, ShapeKind::Panel);
+            for share in [0.25, 0.5, 0.75] {
+                let px = glass_painted(style, s, 1.0, Some(on_glass(share, 0.2, true)));
+                let a = px.alpha((s.x + s.w / 2.0) as usize, (s.y + s.h / 2.0) as usize);
+                assert!(a >= 254.0, "{style:?} at share {share}: alpha {a}");
+            }
+        }
     }
 
     #[test]
