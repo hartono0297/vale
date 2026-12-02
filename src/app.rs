@@ -32,7 +32,7 @@ use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSSessionInfoEx, WTSUnRegisterSessionNotification,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, ReleaseCapture, SetCapture, SetFocus,
@@ -97,7 +97,7 @@ use crate::sources::battery::{
 use crate::sources::fullscreen::{
     Rect4, is_fullscreen, island_covered as foreign_window_covers,
 };
-use crate::sources::{explorer, media, notif_open, notifications};
+use crate::sources::{explorer, glass_env, media, notif_open, notifications};
 use crate::state::{IslandState, ShownPanel, ToastForm, is_media_hit, is_real_toast};
 use crate::system::{
     CpuHistory, SampleKind, Sampler, SysEase, SystemSample, WarnMonitor, alert_notice,
@@ -127,13 +127,17 @@ use crate::ui::motion::{
 };
 use crate::ui::notch_colour;
 use crate::ui::notch_fill;
-use crate::ui::glass::{GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN};
+use crate::ui::glass::{
+    Backdrop, DOWNSCALE, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN,
+    blur_radius, build_backdrop, small_tint,
+};
+use crate::ui::glass_policy::{self, Trigger};
 use crate::ui::panel_layout::{CliHead, STRIP_H, cli_layout};
 use crate::ui::panel_tips::{self, TipCtx};
 use crate::ui::peek_face::PeekMix;
 use crate::ui::tooltip;
 use crate::ui::render::{
-    CleanerView, CliView, DevicesView, FolderMenuView, Frame, MoleView, NoticeCloseView,
+    CleanerView, CliView, DevicesView, FolderMenuView, Frame, GlassFrame, MoleView, NoticeCloseView,
     PlayFrame, Progress, RecFrame, RecordView, Renderer, RobotFrame, SearchView,
     ShelfPreviewView, SystemView,
 };
@@ -446,6 +450,8 @@ thread_local! {
     static DEFERRED_DRAIN: Cell<bool> = const { Cell::new(false) };
     /// The display on/off notification's handle (`HPOWERNOTIFY`), 0 without one.
     static DISPLAY_NOTIFY: Cell<isize> = const { Cell::new(0) };
+    /// The battery saver notification's handle (`HPOWERNOTIFY`), 0 without one.
+    static SAVER_NOTIFY: Cell<isize> = const { Cell::new(0) };
     static DEFERRED_REPOSITION: Cell<bool> = const { Cell::new(false) };
     /// The panel header's Settings button asked for the Settings window: it
     /// opens once the handler returns (creating a window while the app is
@@ -618,6 +624,18 @@ pub fn run(media_log_flag: bool, start: Start) {
             closed_panel: None,
             fade_floor_h: notch.h,
             fill: (rest_fill, rest_fill),
+            glass: (0.0, 0.0),
+            backdrop: None,
+            glass_gen: 0,
+            glass_rect: (0, 0, 0, 0),
+            under: glass_env::Under::default(),
+            last_capture: None,
+            glass_env: glass_policy::Env {
+                transparency_off: !glass_env::transparency_on(),
+                high_contrast: glass_env::high_contrast_on(),
+                saver: energy_saver_on(),
+                capture_failed: false,
+            },
             peek_mix: PeekMix::at_rest(0.0),
             animations: client_animations_on(),
             clock: None,
@@ -816,6 +834,15 @@ pub fn run(media_log_flag: bool, start: Start) {
                 DEVICE_NOTIFY_WINDOW_HANDLE,
             ) {
                 DISPLAY_NOTIFY.set(note.0);
+            }
+            // Battery saver turning on or off: Kaca falls back to Solid at
+            // once, without a poll.
+            if let Ok(note) = RegisterPowerSettingNotification(
+                windows::Win32::Foundation::HANDLE(hwnd.0),
+                &GUID_POWER_SAVING_STATUS,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            ) {
+                SAVER_NOTIFY.set(note.0);
             }
         }
     });
@@ -1110,6 +1137,23 @@ struct App {
     /// (`ui::notch_fill`): 1 for the panel and a solid island, the see-through
     /// alpha for the closed island. At rest both are the same.
     fill: (f32, f32),
+    /// Kaca: how far the island is glass (`GlassFrame::share`), from and to
+    /// the same way as `fill`; each end is 0 or 1 (`view_glass`).
+    glass: (f32, f32),
+    /// The blurred screen behind the island, held while glass may show and
+    /// dropped once the share settles at 0. Captured only on the triggers in
+    /// `glass_policy::Trigger`, never by an ordinary redraw.
+    backdrop: Option<Arc<Backdrop>>,
+    /// The generation of the last backdrop built (0 before the first).
+    glass_gen: u64,
+    /// The screen rect (left, top, right, bottom, physical px) the last
+    /// capture asked for, and what sat under it then.
+    glass_rect: (i32, i32, i32, i32),
+    under: glass_env::Under,
+    last_capture: Option<Instant>,
+    /// What makes Kaca draw as Solid (transparency off, high contrast,
+    /// battery saver, a failed capture).
+    glass_env: glass_policy::Env,
     /// How far the fill has turned into the mascot's face colour, the same
     /// way: 1 while shrunk to the eyes, 0 otherwise (`PeekMix`).
     peek_mix: PeekMix,
@@ -4570,6 +4614,25 @@ impl App {
                 .retarget(peek_mix_target(self.notch_style(), self.eyes, shown, reached), reached);
             // Hidden keeps the shape where it is and only fades it out.
             let (to, to_opacity) = target.map_or((shape, 0.0), |s| (s, 1.0));
+            // Kaca: a morph toward a glass view captures what lies behind
+            // it first (both ends, as the shape passes over them), unless
+            // the backdrop held still covers that and nothing under the
+            // island changed. The share then heads for the view's own, from
+            // what shows now like the fill. `drawn` is the target unless
+            // hiding, which keeps the look it fades out with.
+            if !hiding && self.glass_wanted(&self.drawn) {
+                let span = if from_visible { shape_union(shape, to) } else { to };
+                if self.morph_needs_capture(span) {
+                    self.capture_backdrop(span, Trigger::Morph);
+                }
+            }
+            let glass_to = if self.view_glass(&self.drawn) { 1.0 } else { 0.0 };
+            let glass_from = if from_visible {
+                self.glass_at(now)
+            } else {
+                glass_to
+            };
+            self.glass = (glass_from, glass_to);
             // The eyes alone (the view unchanged) morph slower and in and out;
             // a view change at the same time keeps the view's own rules.
             let eyes_only = eyes_swap && view_same && !hiding;
@@ -4629,6 +4692,7 @@ impl App {
                 let (to, opacity) = (self.anim.to, self.anim.to_opacity);
                 self.anim = Anim::settled(to, opacity);
                 self.fill.0 = self.fill.1;
+                self.glass.0 = self.glass.1;
                 self.peek_mix.settle();
                 self.eyes_morph = false;
                 self.draw(now);
@@ -4933,6 +4997,7 @@ impl App {
                 let (to, opacity) = (self.anim.to, self.anim.to_opacity);
                 self.anim = Anim::settled(to, opacity);
                 self.fill.0 = self.fill.1;
+                self.glass.0 = self.glass.1;
                 self.peek_mix.settle();
                 self.draw(now);
             }
@@ -4950,8 +5015,191 @@ impl App {
 
     fn on_fill_changed(&mut self) {
         self.sync_fill();
+        self.sync_glass();
         if !self.animating() {
             self.draw(Instant::now());
+        }
+    }
+
+    /// Kaca draws `view` as glass now: the island's slot for it (`self.eyes`
+    /// included), Jadi muka and the fallback counted.
+    fn view_glass(&self, view: &View) -> bool {
+        self.slot_glass(slot_of(view, self.eyes), self.glass_env.fallback())
+    }
+
+    fn slot_glass(&self, slot: glass_policy::Slot, fallback: bool) -> bool {
+        glass_policy::is_glass(
+            self.config.notch_fill,
+            self.config.glass_part,
+            self.notch_style() == NotchStyle::Face,
+            fallback,
+            slot,
+        )
+    }
+
+    /// `view` would be glass if a capture worked: as `view_glass`, but a
+    /// failed capture does not count, so the next trigger tries again.
+    fn glass_wanted(&self, view: &View) -> bool {
+        let env = glass_policy::Env {
+            capture_failed: false,
+            ..self.glass_env
+        };
+        self.slot_glass(slot_of(view, self.eyes), env.fallback())
+    }
+
+    /// The glass share at `now`, eased with the morph like `fill_at`.
+    fn glass_at(&self, now: Instant) -> f32 {
+        let eased = self
+            .anim
+            .running
+            .then(|| self.anim.curve.ease(self.anim.progress(now)));
+        glass_share_at(self.glass, eased)
+    }
+
+    /// Re-reads whether the view on screen is glass (a setting, the style,
+    /// the fallback changed): at rest the share is there at once, during a
+    /// morph it carries on toward it.
+    fn sync_glass(&mut self) {
+        let to = if self.view_glass(&self.drawn) { 1.0 } else { 0.0 };
+        self.glass.1 = to;
+        if !self.anim.running {
+            self.glass.0 = to;
+        }
+    }
+
+    /// The fallback conditions changed (a system setting, battery saver):
+    /// the island turns to or from Solid, and Settings says why.
+    fn set_glass_env(&mut self, env: glass_policy::Env) {
+        if env == self.glass_env {
+            return;
+        }
+        let flipped = env.fallback() != self.glass_env.fallback();
+        self.glass_env = env;
+        self.on_fill_changed();
+        if flipped {
+            self.sync_settings();
+        }
+    }
+
+    /// `WM_SETTINGCHANGE`: transparency effects and high contrast are read
+    /// again (a registry value and one `SystemParametersInfo`).
+    fn glass_system_changed(&mut self) {
+        let env = glass_policy::Env {
+            transparency_off: !glass_env::transparency_on(),
+            high_contrast: glass_env::high_contrast_on(),
+            ..self.glass_env
+        };
+        self.set_glass_env(env);
+    }
+
+    /// Lets go of the backdrop (nothing glass shows, or it must be captured
+    /// again).
+    fn drop_backdrop(&mut self) {
+        if self.backdrop.take().is_some() {
+            self.renderer.set_backdrop(None);
+        }
+    }
+
+    /// Captures the screen behind `shape` (logical px, padded by the blur's
+    /// reach) with the island left out, blurs it and hands it to the
+    /// renderer. A failure drops the backdrop and makes Kaca draw as Solid
+    /// until a later trigger captures again. True when a backdrop was built.
+    fn capture_backdrop(&mut self, shape: ShapeRect, trigger: Trigger) -> bool {
+        let Some(win) = self.win.as_ref() else {
+            return false;
+        };
+        let hwnd = win.hwnd();
+        let rect = glass_capture_rect(win.screen_origin(), win.scale(), shape, self.config.glass_blur);
+        let area = crate::capture::Rect::new(rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
+        let shot = crate::capture::win::grab_region(area, hwnd);
+        self.last_capture = Some(Instant::now());
+        self.glass_rect = rect;
+        self.under = glass_env::under_island(hwnd, rect);
+        let was_fallback = self.glass_env.fallback();
+        match shot {
+            Some(shot) => {
+                self.glass_gen += 1;
+                let backdrop = Arc::new(build_backdrop(
+                    shot.bgra(),
+                    shot.w(),
+                    shot.h(),
+                    shot.origin,
+                    self.config.glass_blur,
+                    self.glass_gen,
+                ));
+                self.renderer.set_backdrop(Some(Arc::clone(&backdrop)));
+                self.backdrop = Some(backdrop);
+                self.glass_env.capture_failed = false;
+            }
+            None => {
+                eprintln!("vale: glass capture failed ({trigger:?})");
+                self.drop_backdrop();
+                self.glass_env.capture_failed = true;
+            }
+        }
+        if self.glass_env.fallback() != was_fallback {
+            self.sync_settings();
+        }
+        self.backdrop.is_some()
+    }
+
+    /// A morph heads for a glass shape spanning `span`: a capture is needed
+    /// unless the backdrop held already covers it (half the blur's margin
+    /// may hang over) and nothing under the island changed since.
+    fn morph_needs_capture(&self, span: ShapeRect) -> bool {
+        let Some(win) = self.win.as_ref() else {
+            return false;
+        };
+        if self.backdrop.is_none() {
+            return true;
+        }
+        let blur = self.config.glass_blur;
+        let rect = glass_capture_rect(win.screen_origin(), win.scale(), span, blur);
+        !backdrop_covers(self.glass_rect, rect, glass_pad(blur) / 2)
+            || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under
+    }
+
+    /// A display change or the behind-mode raise: captures again while the
+    /// island shows a view that is (or wants to be) glass.
+    fn glass_trigger(&mut self, trigger: Trigger) {
+        if self.anim.to_opacity != 1.0 || !self.glass_wanted(&self.drawn) {
+            return;
+        }
+        let now = Instant::now();
+        if !glass_policy::should_capture(trigger, self.last_capture, now, true) {
+            return;
+        }
+        let (shape, _) = self.anim.frame(now);
+        self.capture_backdrop(shape_union(shape, self.anim.to), trigger);
+        self.on_fill_changed();
+    }
+
+    /// `TIMER_SYSTEM` while glass shows at rest (or a failed capture waits
+    /// for a retry): a cheap look at what sits under the island, and a
+    /// capture only when that changed or the shape outgrew the backdrop, at
+    /// most once per `glass_policy::MIN_GAP`.
+    fn glass_tick(&mut self) {
+        let live = self.backdrop.is_some() || self.glass_env.capture_failed;
+        if !live
+            || self.anim.running
+            || self.anim.to_opacity != 1.0
+            || self.screen_away()
+            || !self.glass_wanted(&self.drawn)
+        {
+            return;
+        }
+        let Some(win) = self.win.as_ref() else {
+            return;
+        };
+        let to = self.anim.to;
+        let blur = self.config.glass_blur;
+        let target = glass_capture_rect(win.screen_origin(), win.scale(), to, blur);
+        let outgrown = self.backdrop.is_some()
+            && !backdrop_covers(self.glass_rect, target, glass_pad(blur) / 2);
+        let changed = outgrown || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under;
+        if glass_policy::should_capture(Trigger::Tick, self.last_capture, Instant::now(), changed) {
+            self.capture_backdrop(to, Trigger::Tick);
+            self.on_fill_changed();
         }
     }
 
@@ -5177,7 +5425,13 @@ impl App {
                 self.pace(TIMER_BEHIND, 0);
                 self.behind.reset();
                 self.cover_cache.clear();
+                let was_front = self.win.as_ref().is_none_or(IslandWindow::front);
                 self.set_front(true);
+                if !was_front {
+                    // Raised from behind the windows: Kaca sees what is
+                    // behind it now.
+                    self.glass_trigger(Trigger::Raise);
+                }
                 // No half-faded island is left behind (the clock, if it
                 // runs, draws the settled frame; else draw it here).
                 if self.rise.take().is_some() && !self.animating() {
@@ -5415,6 +5669,9 @@ impl App {
         // before the island is raised so it does not pop for a frame.
         // `rise_wanted` is cheap; the covered read only runs for a raise.
         if was == behind::Z::Bottom && z == behind::Z::Top {
+            // Kaca: what the island showed through while it was under the
+            // windows is not what is behind it on top.
+            self.glass_trigger(Trigger::Raise);
             if behind::rise_wanted(was, z, self.island_covered()) {
                 self.rise = Some(behind::Rise::new(now, self.motion().moves()));
                 self.draw(now);
@@ -5840,7 +6097,14 @@ impl App {
         let style = self.config.style;
         let pill = shape_sized(style, self.notch_size(), ShapeKind::Eyes);
         let in_zone = pointer_watch::peek_zone(normal).contains(x, y);
-        let over_normal = island_contains(style, normal, x, y, AA_MARGIN, 0.0);
+        // The normal shape loses its shoulders when its view is glass; the
+        // eyes pill never is.
+        let normal_share = if self.slot_glass(slot_of(&view, false), self.glass_env.fallback()) {
+            1.0
+        } else {
+            0.0
+        };
+        let over_normal = island_contains(style, normal, x, y, AA_MARGIN, normal_share);
         let over_pill = island_contains(style, pill, x, y, AA_MARGIN, 0.0);
         let before = self.peek.state();
         let moved = self.peek_last_pt.is_some_and(|last| last != (pt.x, pt.y));
@@ -6076,6 +6340,9 @@ impl App {
             TIMER_SYSTEM => {
                 self.check_fullscreen();
                 self.keep_on_top();
+                // Kaca: what sits under the island, read cheaply; a capture
+                // only when it changed.
+                self.glass_tick();
                 self.check_lyrics_card_fullscreen();
                 // Pinned notes hide over a fullscreen app; free when none are.
                 self.widgets_fullscreen_tick();
@@ -6395,6 +6662,13 @@ impl App {
         // The idle robot looks low below the threshold; Energy Saver stills it.
         let low = battery_low_now(reading, self.config.battery_threshold);
         let saver = energy_saver_on();
+        if saver != self.glass_env.saver {
+            let env = glass_policy::Env {
+                saver,
+                ..self.glass_env
+            };
+            self.set_glass_env(env);
+        }
         if low != self.bata.brain.battery_low || saver != self.bata.energy_saver {
             self.bata.brain.battery_low = low;
             self.bata.energy_saver = saver;
@@ -7289,6 +7563,7 @@ impl App {
                 .iter()
                 .map(MonitorRow::from_display)
                 .collect(),
+            glass_fallback: self.glass_env.fallback(),
             ..settings::Model::from_config(&self.config)
         }
     }
@@ -7370,7 +7645,12 @@ impl App {
                 }
             }
             SettingsAction::GlassBlur { value, commit } => {
-                self.config.glass_blur = value.clamp(GLASS_BLUR_MIN, GLASS_BLUR_MAX);
+                let blur = value.clamp(GLASS_BLUR_MIN, GLASS_BLUR_MAX);
+                if blur != self.config.glass_blur {
+                    // Captured again with the new radius on the next frame.
+                    self.drop_backdrop();
+                }
+                self.config.glass_blur = blur;
                 self.on_fill_changed();
                 if commit {
                     self.save_config();
@@ -7834,10 +8114,32 @@ impl App {
         self.draw_frame(now, true);
     }
 
+    /// Before a frame: the glass share follows the view on screen, a glass
+    /// frame without a backdrop captures one ("Missing", once: a failure
+    /// falls back to Solid; not while the screen is away), and a share settled
+    /// at 0 lets the backdrop go.
+    fn glass_frame_sync(&mut self, now: Instant) {
+        self.sync_glass();
+        if self.glass_at(now) > 0.0
+            && self.backdrop.is_none()
+            && !self.glass_env.capture_failed
+            && !self.screen_away()
+        {
+            let (shape, _) = self.anim.frame(now);
+            if !self.capture_backdrop(shape_union(shape, self.anim.to), Trigger::Missing) {
+                self.sync_glass();
+            }
+        }
+        if !self.anim.running && self.glass == (0.0, 0.0) {
+            self.drop_backdrop();
+        }
+    }
+
     fn draw_frame(&mut self, now: Instant, eq_tick: bool) {
         self.dock_sync();
         // Clicks on the Devices page mean the cards of the frame drawn here.
         self.devices_sync_drawn();
+        self.glass_frame_sync(now);
         let Some(win) = &self.win else { return };
         let (shape, opacity) = self.anim.frame(now);
         let (shape, opacity) = rise_frame(shape, opacity, self.rise.as_ref(), now);
@@ -7862,6 +8164,17 @@ impl App {
         };
         let fill_alpha = self.fill_at(now);
         let palette = theme::island_palette(&self.config);
+        // Kaca: the glass layer goes over the fill, which keeps its alpha
+        // (1 for the panel, `view_fill` for the rest); no text shadow on it.
+        let glass = glass_frame(
+            self.glass_at(now),
+            self.notch_style() == NotchStyle::Face,
+            matches!(self.drawn, View::Panel(_)),
+            self.config.style,
+            self.config.accent,
+            self.config.glass_tint,
+            self.backdrop.as_ref().map(|b| b.darkest),
+        );
         let look = CatLook::of(&self.config);
         let state = &self.state;
         let cwd = self.cli_cwd.to_string_lossy();
@@ -8076,7 +8389,11 @@ impl App {
             notch_style: self.notch_style(),
             notch_tint: notch_colour::tint(look, self.config.robot, palette.accent),
             fill_alpha,
-            legibility: notch_fill::legibility(fill_alpha),
+            legibility: if glass.is_some() {
+                0.0
+            } else {
+                notch_fill::legibility(fill_alpha)
+            },
             clock,
             idle_lead,
             lyric: self.lyrics.shown(now),
@@ -8148,9 +8465,10 @@ impl App {
             transit,
             full_redraw,
             play: self.play_frame(now, shape, idle_layout, minute),
-            glass: None,
+            glass,
         };
-        let key = eq_key(self.draw_gen, &frame, shape, opacity);
+        let glass_gen = self.backdrop.as_ref().map_or(0, |b| b.generation);
+        let key = eq_key(self.draw_gen, glass_gen, &frame, shape, opacity);
         if eq_tick && !dirty::eq_draw_needed(self.eq_key.as_ref(), &key) {
             return;
         }
@@ -8200,7 +8518,8 @@ fn key_progress(compact: bool, progress: Option<Progress>) -> Option<Progress> {
 }
 
 /// What `frame` draws that can change between two equalizer ticks.
-fn eq_key(draw_gen: u64, frame: &Frame, shape: ShapeRect, opacity: f32) -> EqKey {
+/// `glass_gen` is the backdrop's generation (0 without one).
+fn eq_key(draw_gen: u64, glass_gen: u64, frame: &Frame, shape: ShapeRect, opacity: f32) -> EqKey {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let hash = |text: &str| {
         let mut h = DefaultHasher::new();
@@ -8241,6 +8560,8 @@ fn eq_key(draw_gen: u64, frame: &Frame, shape: ShapeRect, opacity: f32) -> EqKey
         notice_close: frame.notice_close,
         clock: frame.clock.clone(),
         view: frame.view.clone(),
+        glass_gen,
+        glass_share: frame.glass.map_or(0.0, |g| g.share).to_bits(),
     }
 }
 
@@ -9046,6 +9367,120 @@ unsafe fn display_off_from(lparam: LPARAM) -> Option<bool> {
     let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref() }?;
     (setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 1)
         .then(|| display_state_off(setting.Data[0]))
+}
+
+/// From a `PBT_POWERSETTINGCHANGE` message: `Some(true)` when battery saver
+/// turned on, `Some(false)` when it turned off; `None` for any other setting.
+/// `GUID_POWER_SAVING_STATUS` carries a DWORD, 0 or 1, so its low byte
+/// decides.
+///
+/// # Safety
+/// `lparam` is that message's, a `POWERBROADCAST_SETTING` (or null).
+unsafe fn saver_from(lparam: LPARAM) -> Option<bool> {
+    let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref() }?;
+    (setting.PowerSetting == GUID_POWER_SAVING_STATUS && setting.DataLength >= 1)
+        .then(|| setting.Data[0] != 0)
+}
+
+/// The glass share at a morph's eased progress `eased` (`None` at rest),
+/// going from `pair.0` to `pair.1` the way the fill does
+/// (`notch_fill::morph_fill`): opening follows the morph, closing waits for
+/// its last 30 %.
+fn glass_share_at(pair: (f32, f32), eased: Option<f32>) -> f32 {
+    match eased {
+        Some(t) => notch_fill::morph_fill(pair.0, pair.1, t),
+        None => pair.1,
+    }
+}
+
+/// Which of Kaca's slots `view` is drawn in; `eyes` is the notch shrunk to
+/// the mascot's eyes.
+fn slot_of(view: &View, eyes: bool) -> glass_policy::Slot {
+    use glass_policy::Slot;
+    if eyes {
+        return Slot::Eyes;
+    }
+    match view {
+        View::Panel(_) => Slot::Panel,
+        View::Notice(_) => Slot::Notice,
+        _ => Slot::Closed,
+    }
+}
+
+/// The margin round a backdrop capture, in physical px: the reach of the
+/// 3-pass box blur in full-size pixels, so the blur at the island's edge
+/// sees what lies past it.
+fn glass_pad(glass_blur: u8) -> i32 {
+    (3 * blur_radius(glass_blur) * DOWNSCALE) as i32
+}
+
+/// The screen rect (left, top, right, bottom, physical px) a backdrop for
+/// `shape` covers: the shape on screen, padded by `glass_pad`.
+fn glass_capture_rect(
+    origin: (i32, i32),
+    scale: f32,
+    shape: ShapeRect,
+    glass_blur: u8,
+) -> (i32, i32, i32, i32) {
+    let pad = glass_pad(glass_blur);
+    let px = |v: f32| v * scale;
+    (
+        origin.0 + px(shape.x).floor() as i32 - pad,
+        origin.1 + px(shape.y).floor() as i32 - pad,
+        origin.0 + px(shape.x + shape.w).ceil() as i32 + pad,
+        origin.1 + px(shape.y + shape.h).ceil() as i32 + pad,
+    )
+}
+
+/// A backdrop captured for `old` still serves a shape whose capture rect is
+/// `new`: `new`, shrunk by `slack` on each side, lies inside `old`.
+fn backdrop_covers(old: (i32, i32, i32, i32), new: (i32, i32, i32, i32), slack: i32) -> bool {
+    new.0 + slack >= old.0
+        && new.1 + slack >= old.1
+        && new.2 - slack <= old.2
+        && new.3 - slack <= old.3
+}
+
+/// The smallest shape holding both `a` and `b` (its radius is `a`'s).
+fn shape_union(a: ShapeRect, b: ShapeRect) -> ShapeRect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    ShapeRect {
+        x,
+        y,
+        w: (a.x + a.w).max(b.x + b.w) - x,
+        h: (a.y + a.h).max(b.y + b.h) - y,
+        radius: a.radius,
+    }
+}
+
+/// What a frame asks of the renderer for Kaca: nothing at share 0 or for
+/// Jadi muka; otherwise the panel tint is the slider's and the small states'
+/// is `small_tint` over the backdrop's darkest pixel (the slider's until a
+/// backdrop exists).
+fn glass_frame(
+    share: f32,
+    face: bool,
+    panel: bool,
+    style: Style,
+    accent: theme::Accent,
+    glass_tint: u8,
+    darkest: Option<u32>,
+) -> Option<GlassFrame> {
+    if share <= 0.0 || face {
+        return None;
+    }
+    let slider = f32::from(glass_tint) / 100.0;
+    let tint = match darkest {
+        Some(d) if !panel => small_tint(d, glass_tint),
+        _ => slider,
+    };
+    Some(GlassFrame {
+        share,
+        tint,
+        panel,
+        pill: style == Style::Pill,
+        accent,
+    })
 }
 
 fn is_clock_jump(msg: u32, wparam: WPARAM) -> bool {
@@ -10364,6 +10799,9 @@ fn reposition() {
         app.displays = displays;
         // Another screen, DPI or position: all of it is drawn again.
         app.renderer.invalidate();
+        // Kaca: what lies behind the island is somewhere else now (before
+        // `refresh`, whose morph then finds it covered).
+        app.glass_trigger(Trigger::Display);
         // The screen's width caps the lyric notch; refresh draws.
         app.refresh(Instant::now());
         app.sync_settings();
@@ -10794,6 +11232,16 @@ unsafe extern "system" fn wnd_proc(
                                 app.sync_pointer_polls();
                             });
                         }
+                        // Battery saver on or off: Kaca follows at once.
+                        if let Some(on) = unsafe { saver_from(lparam) } {
+                            with_app(|app| {
+                                let env = glass_policy::Env {
+                                    saver: on,
+                                    ..app.glass_env
+                                };
+                                app.set_glass_env(env);
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -11113,6 +11561,9 @@ unsafe extern "system" fn wnd_proc(
             // matters to the next transition, the shrunk eyes and the dancing
             // cat (`TIMER_EQ`), so a change re-syncs them and redraws.
             with_app(|app| app.animations_changed());
+            // Transparency effects or high contrast may have turned: Kaca
+            // falls back to Solid, or comes back.
+            with_app(App::glass_system_changed);
             // The desktop notes draw once with Windows' colours as they are now.
             with_app(App::widgets_restyle);
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -11132,9 +11583,11 @@ unsafe extern "system" fn wnd_proc(
             with_app(App::captions_shutdown);
             unsafe {
                 let _ = WTSUnRegisterSessionNotification(hwnd);
-                let note = DISPLAY_NOTIFY.replace(0);
-                if note != 0 {
-                    let _ = UnregisterPowerSettingNotification(HPOWERNOTIFY(note));
+                for slot in [&DISPLAY_NOTIFY, &SAVER_NOTIFY] {
+                    let note = slot.replace(0);
+                    if note != 0 {
+                        let _ = UnregisterPowerSettingNotification(HPOWERNOTIFY(note));
+                    }
                 }
             }
             tray::remove_tray(hwnd);
@@ -13986,5 +14439,132 @@ mod tests {
         let anim = morph(t0);
         let (_, opacity) = anim.frame(t0 + Duration::from_millis(ANIM_MS / 2));
         assert!((opacity - 0.5).abs() < 0.01, "opacity {opacity}");
+    }
+
+    #[test]
+    fn saver_status_parses_on_and_off() {
+        let setting = |guid, on: u8| POWERBROADCAST_SETTING {
+            PowerSetting: guid,
+            DataLength: 4,
+            Data: [on],
+        };
+        for (on, want) in [(1u8, Some(true)), (0, Some(false))] {
+            let s = setting(GUID_POWER_SAVING_STATUS, on);
+            let got = unsafe { saver_from(LPARAM(&s as *const _ as isize)) };
+            assert_eq!(got, want, "{on}");
+        }
+        let other = setting(GUID_CONSOLE_DISPLAY_STATE, 1);
+        assert_eq!(unsafe { saver_from(LPARAM(&other as *const _ as isize)) }, None);
+        let empty = POWERBROADCAST_SETTING {
+            DataLength: 0,
+            ..setting(GUID_POWER_SAVING_STATUS, 1)
+        };
+        assert_eq!(unsafe { saver_from(LPARAM(&empty as *const _ as isize)) }, None);
+        assert_eq!(unsafe { saver_from(LPARAM(0)) }, None);
+    }
+
+    #[test]
+    fn glass_share_opens_with_the_morph_and_closes_late() {
+        // Opening (solid into glass) is halfway at t = 0.5.
+        assert!((glass_share_at((0.0, 1.0), Some(0.5)) - 0.5).abs() < 1e-6);
+        // Closing waits for the last 30 %, like the fill.
+        assert_eq!(glass_share_at((1.0, 0.0), Some(0.5)), 1.0);
+        assert_eq!(glass_share_at((1.0, 0.0), Some(1.0)), 0.0);
+        // At rest the share is the target.
+        assert_eq!(glass_share_at((1.0, 0.0), None), 0.0);
+        assert_eq!(glass_share_at((0.0, 1.0), None), 1.0);
+    }
+
+    #[test]
+    fn slot_of_maps_views() {
+        use glass_policy::Slot;
+        assert_eq!(slot_of(&View::Panel(Page::Media), false), Slot::Panel);
+        let notice = View::Notice(island_notice("t", "title", "body"));
+        assert_eq!(slot_of(&notice, false), Slot::Notice);
+        for v in [
+            View::Idle,
+            View::MediaCompact,
+            View::MediaLyric,
+            View::PomodoroCompact,
+            View::RecordCompact,
+            View::CaptionCompact,
+        ] {
+            assert_eq!(slot_of(&v, false), Slot::Closed, "{v:?}");
+        }
+        assert_eq!(slot_of(&View::Idle, true), Slot::Eyes);
+        assert_eq!(slot_of(&View::MediaCompact, true), Slot::Eyes);
+    }
+
+    #[test]
+    fn glass_capture_rect_pads_the_shape_by_the_blur() {
+        // (10, 0, 200 x 40) at 1.5 from (1000, 0) is (1015, 0)-(1315, 60);
+        // blur 36 is radius 9, so the pad is 3 * 9 * 4 = 108 physical px.
+        let s = ShapeRect {
+            x: 10.0,
+            y: 0.0,
+            w: 200.0,
+            h: 40.0,
+            radius: 12.0,
+        };
+        assert_eq!(glass_capture_rect((1000, 0), 1.5, s, 36), (907, -108, 1423, 168));
+        assert_eq!(glass_pad(36), 108);
+        assert_eq!(glass_pad(8), 24);
+    }
+
+    #[test]
+    fn a_backdrop_is_reused_only_when_it_covers_the_target() {
+        let old = (0, 0, 400, 200);
+        assert!(backdrop_covers(old, (10, 10, 390, 190), 0));
+        assert!(backdrop_covers(old, old, 0));
+        assert!(!backdrop_covers(old, (-10, 0, 400, 200), 0));
+        assert!(!backdrop_covers(old, (0, 0, 401, 200), 0));
+        // Half the pad may hang over: the blur there only lacks a little context.
+        assert!(backdrop_covers(old, (-10, -10, 410, 210), 10));
+        assert!(!backdrop_covers(old, (-11, 0, 400, 200), 10));
+    }
+
+    #[test]
+    fn a_morph_capture_covers_both_ends() {
+        let a = ShapeRect {
+            x: 100.0,
+            y: 0.0,
+            w: 500.0,
+            h: 300.0,
+            radius: 20.0,
+        };
+        let b = ShapeRect {
+            x: 250.0,
+            y: 0.0,
+            w: 200.0,
+            h: 40.0,
+            radius: 12.0,
+        };
+        let u = shape_union(a, b);
+        assert_eq!((u.x, u.y, u.w, u.h), (100.0, 0.0, 500.0, 300.0));
+        let c = ShapeRect { x: 50.0, w: 100.0, ..b };
+        let u = shape_union(c, b);
+        assert_eq!((u.x, u.y, u.w, u.h), (50.0, 0.0, 400.0, 40.0));
+    }
+
+    #[test]
+    fn glass_frame_follows_the_share() {
+        use crate::ui::glass::small_tint;
+        let acc = theme::Accent::Sage;
+        let frame = |share, face, panel, darkest| {
+            glass_frame(share, face, panel, Style::Notch, acc, 20, darkest)
+        };
+        assert_eq!(frame(0.0, false, true, Some(0)), None);
+        // Jadi muka never gets glass.
+        assert_eq!(frame(1.0, true, true, Some(0)), None);
+        let g = frame(0.4, false, true, Some(0)).unwrap();
+        assert_eq!((g.share, g.tint, g.panel, g.pill, g.accent), (0.4, 0.20, true, false, acc));
+        // Small states take the adaptive tint over the darkest backdrop pixel.
+        let g = frame(1.0, false, false, Some(0x000000)).unwrap();
+        assert_eq!(g.tint, small_tint(0x000000, 20));
+        assert!(g.tint > 0.20);
+        // Without a backdrop yet: the slider's tint.
+        assert_eq!(frame(1.0, false, false, None).unwrap().tint, 0.20);
+        let pill = glass_frame(1.0, false, false, Style::Pill, acc, 20, None).unwrap();
+        assert!(pill.pill);
     }
 }

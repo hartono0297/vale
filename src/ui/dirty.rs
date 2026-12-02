@@ -272,6 +272,10 @@ pub struct EqKey {
     pub notice_close: Option<NoticeCloseView>,
     pub clock: Option<String>,
     pub view: View,
+    /// Kaca: the backdrop's generation (0 without one) and the glass share
+    /// (bits), so a new backdrop or a share change is never skipped.
+    pub glass_gen: u64,
+    pub glass_share: u32,
 }
 
 /// Whether an equalizer tick has to draw: nothing drawn yet, a time-based
@@ -588,6 +592,8 @@ mod tests {
             notice_close: None,
             clock: None,
             view: View::MediaCompact,
+            glass_gen: 0,
+            glass_share: 0,
         }
     }
 
@@ -647,6 +653,8 @@ mod tests {
             Box::new(|k| k.clock = Some("12:00".into())),
             Box::new(|k| k.view = View::Idle),
             Box::new(|k| k.view = View::Panel(Page::Media)),
+            Box::new(|k| k.glass_gen = 1),
+            Box::new(|k| k.glass_share = 0.5f32.to_bits()),
         ];
         for (i, change) in changed.iter().enumerate() {
             let mut cur = base.clone();
