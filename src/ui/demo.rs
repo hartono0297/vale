@@ -64,7 +64,8 @@
 //!   (`--demo-robot`, or `DI_DEMO_STEP=bata-colors` in `--demo`).
 //! - `DI_MASCOT=falk` (`cat`, `falk`, `octopus`) picks the mascot, with its
 //!   coat from `DI_FALK_COLOR=grey` (`lutino`, `grey` = Kuning, `whiteface`) or
-//!   `DI_OCTOPUS_COLOR=blue` (`coral`, `red`, `purple`, `blue`); `DI_CAT_COLOR`
+//!   `DI_OCTOPUS_COLOR=blue` (`coral`, `red`, `purple`, `blue`) or
+//!   `DI_CORGI_COLOR=merle` (`jeruk`, `karamel`, `merle`, `krem`); `DI_CAT_COLOR`
 //!   and `DI_CAT_ACCESSORY` go on as above. Names are case-insensitive, an
 //!   unknown one is the default. `bata-sheet` draws the chosen mascot's eleven
 //!   faces and `bata-colors` its own coats, each on the surface `auto` gives
@@ -347,7 +348,8 @@ use crate::reminders::{Reminder, Repeat};
 use crate::state::{IslandState, MolePhase};
 use crate::system::{Alert, Drive, GIB, ProcUsage, SampleKind, SystemSample, alert_notice};
 use crate::theme::{
-    self, Accent, CatAccessory, CatColor, FalkColor, Mascot, OctopusColor, Palette, Surface,
+    self, Accent, CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, OctopusColor, Palette,
+    Surface,
 };
 use crate::tiles::{CustomKind, CustomTile, ShortcutTiles};
 
@@ -2705,7 +2707,7 @@ pub fn run() {
 }
 
 /// The mascot look the demo's env vars name (`get` reads one, "" if unset):
-/// `DI_MASCOT`, `DI_CAT_COLOR`, `DI_FALK_COLOR`, `DI_OCTOPUS_COLOR`,
+/// `DI_MASCOT`, `DI_CAT_COLOR`, `DI_FALK_COLOR`, `DI_OCTOPUS_COLOR`, `DI_CORGI_COLOR`,
 /// `DI_CAT_ACCESSORY`; a missing or unknown value is the default.
 fn demo_look(get: impl Fn(&str) -> String) -> CatLook {
     CatLook {
@@ -2713,6 +2715,7 @@ fn demo_look(get: impl Fn(&str) -> String) -> CatLook {
         color: CatColor::from_name(&get("DI_CAT_COLOR")).unwrap_or_default(),
         falk: FalkColor::from_name(&get("DI_FALK_COLOR")).unwrap_or_default(),
         octopus: OctopusColor::from_name(&get("DI_OCTOPUS_COLOR")).unwrap_or_default(),
+        corgi: CorgiColor::from_name(&get("DI_CORGI_COLOR")).unwrap_or_default(),
         accessory: CatAccessory::from_name(&get("DI_CAT_ACCESSORY")).unwrap_or_default(),
     }
 }
@@ -5945,7 +5948,7 @@ fn demo_shelf_motion(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{FalkColor, Mascot, OctopusColor};
+    use crate::theme::{CorgiColor, FalkColor, Mascot, OctopusColor};
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> String + 'a {
         move |key| {
@@ -5971,12 +5974,14 @@ mod tests {
         let look = demo_look(env(&[
             ("DI_MASCOT", "octopus"),
             ("DI_OCTOPUS_COLOR", "blue"),
+            ("DI_CORGI_COLOR", "merle"),
             ("DI_FALK_COLOR", "whiteface"),
             ("DI_CAT_COLOR", "calico"),
             ("DI_CAT_ACCESSORY", "crown"),
         ]));
         assert_eq!(look.mascot, Mascot::Octopus);
         assert_eq!(look.octopus, OctopusColor::Blue);
+        assert_eq!(look.corgi, CorgiColor::Merle);
         assert_eq!(look.falk, FalkColor::WhiteFace);
         assert_eq!(look.color, CatColor::Calico);
         assert_eq!(look.accessory, CatAccessory::Crown);
@@ -5985,6 +5990,7 @@ mod tests {
             ("DI_MASCOT", "dragon"),
             ("DI_FALK_COLOR", "plaid"),
             ("DI_OCTOPUS_COLOR", ""),
+            ("DI_CORGI_COLOR", "pudel"),
         ]));
         assert_eq!(look, CatLook::default());
         assert_eq!(demo_look(env(&[])), CatLook::default());

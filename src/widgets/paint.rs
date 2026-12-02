@@ -2843,6 +2843,7 @@ mod tests {
             color: CatColor::Calico,
             falk: FalkColor::WhiteFace,
             octopus: OctopusColor::Blue,
+            corgi: Default::default(),
             accessory: CatAccessory::Bow,
         };
         assert_eq!(peek_look(chosen), CatLook { accessory: CatAccessory::None, ..chosen });

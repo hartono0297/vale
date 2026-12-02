@@ -500,6 +500,7 @@ mod tests {
             Box::new(|d| d.ui_font = UiFont::Mono),
             Box::new(|d| d.cat.color = crate::theme::CatColor::Black),
             Box::new(|d| d.cat.mascot = crate::theme::Mascot::Falk),
+            Box::new(|d| d.cat.corgi = crate::theme::CorgiColor::Merle),
             Box::new(|d| d.style = Style::Pill),
             Box::new(|d| d.halo = true),
             Box::new(|d| d.notch_style = NotchStyle::Gradient),

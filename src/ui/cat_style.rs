@@ -37,7 +37,7 @@ use super::geometry::{Rect, ShapeKind};
 use super::mascot;
 use super::robot::{CREAM, EAR_STROKE, Ears, Ink, RobotPainter, Seg, Shape, Side, path};
 use crate::config::Config;
-use crate::theme::{CatAccessory, CatColor, FalkColor, Mascot, OctopusColor};
+use crate::theme::{CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, OctopusColor};
 
 /// The cat's colour and accessory, as the config holds them. Every caller of
 /// `RobotPainter::paint` passes the config's values.
@@ -47,6 +47,7 @@ pub struct CatLook {
     pub color: CatColor,
     pub falk: FalkColor,
     pub octopus: OctopusColor,
+    pub corgi: CorgiColor,
     pub accessory: CatAccessory,
 }
 
@@ -84,6 +85,7 @@ impl CatLook {
             color: cfg.cat_color,
             falk: cfg.falk_color,
             octopus: cfg.octopus_color,
+            corgi: cfg.corgi_color,
             accessory: cfg.cat_accessory,
         }
     }
@@ -1863,6 +1865,13 @@ pub(super) fn solid(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
 mod tests {
     use super::*;
     use crate::ui::robot::{Expr, Part, face, mark_bounds};
+
+    #[test]
+    fn the_look_carries_the_corgi_coat() {
+        let cfg = Config { corgi_color: CorgiColor::Merle, ..Config::default() };
+        assert_eq!(CatLook::of(&cfg).corgi, CorgiColor::Merle);
+        assert_eq!(CatLook::default().corgi, CorgiColor::Jeruk);
+    }
     use windows::Win32::Graphics::Direct2D::{
         D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory, ID2D1Factory,
     };

@@ -7491,6 +7491,11 @@ impl App {
                 self.save_config();
                 self.draw(now);
             }
+            SettingsAction::CorgiColor(color) => {
+                self.config.corgi_color = color;
+                self.save_config();
+                self.draw(now);
+            }
             SettingsAction::CatAccessory(accessory) => {
                 self.config.cat_accessory = accessory;
                 self.save_config();

@@ -29,8 +29,8 @@ use crate::notif::store::{CAP_STEP, MAX_CAP as NOTIF_MAX, MIN_CAP as NOTIF_MIN};
 use crate::pages::PanelPages;
 use crate::pomodoro::{self, PomoSettings};
 use crate::theme::{
-    Accent, CatAccessory, CatColor, Coat, FalkColor, Mascot, MascotPlay, OctopusColor, Surface,
-    WindowTheme,
+    Accent, CatAccessory, CatColor, Coat, CorgiColor, FalkColor, Mascot, MascotPlay, OctopusColor,
+    Surface, WindowTheme,
 };
 use crate::tiles::{CustomKind, MAX_CUSTOM, MAX_SHOWN, ShortcutTiles, Tile, TileGroup, group};
 use crate::ui::geometry::{
@@ -457,6 +457,7 @@ pub enum Hit {
     CatColor(CatColor),
     FalkColor(FalkColor),
     OctopusColor(OctopusColor),
+    CorgiColor(CorgiColor),
     CatAccessory(CatAccessory),
     /// "Ikuti kursor" and "Mengecil jadi mata".
     CatFollow,
@@ -1552,6 +1553,7 @@ pub struct State<'a> {
     pub mascot: Mascot,
     pub falk_color: FalkColor,
     pub octopus_color: OctopusColor,
+    pub corgi_color: CorgiColor,
     pub cat_accessory: CatAccessory,
     pub cat_follow: bool,
     pub notch_peek: bool,
@@ -6714,6 +6716,11 @@ mod tests {
                             OctopusColor::Purple
                         } else {
                             OctopusColor::Coral
+                        },
+                        corgi_color: if locked {
+                            CorgiColor::Krem
+                        } else {
+                            CorgiColor::Jeruk
                         },
                         cat_color: if locked {
                             CatColor::Black
