@@ -1,14 +1,24 @@
 ---
 tags: [decision, notch, rendering, settings, capture, gotcha]
-date: 2026-12-02
+date: 2026-12-03
 ---
 
-# Isi notch: Kaca (light glass)
+# Isi notch: Kaca (clear glass, smoke or frost)
 
 The owner asked for a glassmorphism island. After seven mockup rounds
 (`docs/design/notch-kaca.html`) they picked direction **C v3, light glass**.
 Spec: `docs/superpowers/specs/2026-12-02-notch-kaca-design.md`; plan:
-`docs/superpowers/plans/2026-12-02-notch-kaca.md`. This is a third value of
+`docs/superpowers/plans/2026-12-02-notch-kaca.md`.
+
+**Kaca bening (2026-12-03).** On their own PC the owner found it read as a
+cream plate. The left and right edges showed red and blue, and each panel
+text got a sticker-like plate. They picked mockup A, "Ikut latar"
+(`docs/design/notch-kaca-bening.html`). Spec:
+`docs/superpowers/specs/2026-12-03-kaca-bening-design.md`; plan:
+`docs/superpowers/plans/2026-12-03-kaca-bening.md`. The sections below
+describe the result.
+
+This is a third value of
 "Isi notch" beside Solid and Tembus. See [[notch-size-and-fill]] and
 [[notch-colour-style]].
 
@@ -21,7 +31,7 @@ The glass is not live. It is a snapshot blur.
 target shape. The capture is clipped to the island's monitor.
 
 **Blur.** The capture is downscaled 4× and box-blurred 3 times on the CPU.
-Then it is graded: saturation ×2, brightness ×1.12. The pure maths are in
+Then it is graded: saturation ×1.5, brightness ×1.0. The old ×2 and ×1.12 washed the wallpaper out. The pure maths are in
 `ui/glass.rs`.
 
 **Paint.** The renderer paints the result in this order, every layer through
@@ -29,8 +39,13 @@ the island's own anti-aliased geometry:
 
 1. the backdrop (opaque);
 2. the solid fill at `1 - share`;
-3. a cream #F4EDE4 tint;
-4. a 1 dip white rim, a bottom sheen, and pink and cyan side fringes.
+3. the tint in the polarity's colour: the island surface (smoke) or
+   #FFFBF5 (frost);
+4. a 1 dip white rim (0.28 smoke, 0.6 frost) and a bottom sheen (up to 0.06
+   smoke, 0.12 frost).
+
+The red and blue the owner saw were deliberate pink and cyan "refraction"
+fringes. They are gone, in the island and in the Settings preview.
 
 There is no drop shadow. Every pixel above alpha 0 on the layered window
 takes clicks.
@@ -64,24 +79,54 @@ EQ or clock redraw (`ui/glass_policy.rs`):
 - a display or DPI change;
 - the behind-mode raise, fired after `set_front`.
 
-**Panel text.** It sits on frosted plates: #FFFBF5 at 0.72 with a white top
-highlight. Raised fills become the plate, and loose text gets a text-sized
-plate automatically in `text_colored` and `icon_colored`. `glass_ink`
-darkens any colour until it reaches 4.5:1 for text and 3:1 for icons on the
-worst plate.
+**Polarity** (`ui/glass.rs`, pure and tested):
 
-**Small states** (notch, lyric, notices) have no plate:
+- **Smoke:** a dark tint in the island surface colour, with the island's own
+  dark palette (cream text).
+- **Frost:** a white tint with `glass_palette` (INK text).
+- **Least tint:** `need` is the least alpha at which the polarity's ink
+  reaches 4.8:1 on the worst pixel under the shape: the lightest pixel for
+  smoke, the darkest for frost. On the panel, text on a raised fill also
+  needs 4.5:1. Floors are 0.12 smoke and 0.15 frost, the cap is 0.75, and
+  the slider is a minimum.
+- **Which one:** `decide` takes the lower raw need over the small state's
+  area (the panel's under PanelNotices). A tie is frost. The held polarity
+  flips only when the other needs at least 0.10 less (`FLIP_GAP`).
+- **When it re-decides:** only for a new capture while the island is at
+  rest, or when nothing is held (`glass_decides` in `app.rs`). It never
+  re-decides because a small state changed shape, and the panel keeps the
+  polarity of the open.
+- **Reset:** a fill, part, surface, display or DPI change.
+- **Cost per frame:** the tints are cached per (extremes, polarity, slider,
+  surface), so `draw_frame` runs no loop when nothing changed.
+  `extremes_within` is one pass over an sRGB lookup table.
 
-- The tint is `max(slider, adaptive)`. Adaptive runs from 0.25 to a 0.55 cap,
-  so that ink reaches 4.8:1 over the darkest pixel inside the shape.
-- `small_palette` turns any colour that fails into INK. Over black only INK
-  passes.
+**Panel text: no plates.** `loose_plate` is gone. Text and icons sit
+straight on the glass, and `glass_ink` judges each glyph against two
+colours: the tinted worst pixel and the opposite extreme (`glass_far`).
+`plate_fill` records what each fill really comes out as over what is under
+it.
+
+Raised fills are thin glass, with a hairline edge so buttons, tiles and the
+lit Hari/Minggu/Bulan segment stay visible on a white or black backdrop:
+
+| | fill | hairline |
+|---|---|---|
+| smoke | white 0.08 (`raised_hi` 0.12) | white 0.16 |
+| frost | #FFFBF5 0.30 | INK 0.12 |
+
+The audit test `every_panel_text_reads_on_the_glass` covers every page and
+populated case × both polarities × black, white and half-and-half
+backdrops. The ignored `dump_glass_pages` writes PNGs to `DI_GLASS_SHOTS`.
+
+**Small states** (notch, lyric, notices): `small_palette(.., behind, ink)`
+turns any colour that fails into the polarity's ink.
 
 **Morph.** The tint blends between the small and panel values by the panel
 share. Plates and the panel palette stay on while panel content is drawn.
 
-**Mascots.** Pale coats get a 1 dip INK edge at 0.55 on glass instead of the
-dark halo.
+**Mascots.** A coat under 3:1 on the glass gets a 1 dip edge at 0.55 in the
+polarity's ink (INK on frost, cream on smoke) instead of the dark halo.
 
 **Jadi muka and the eyes pill** are always Solid. Under Face, Kaca acts as
 Solid everywhere, with no captures.
@@ -104,8 +149,11 @@ Config fields, island-owned and exported:
 
 - `notch_fill` gains `Glass`;
 - `glass_part`: `All` (default) or `PanelNotices`;
-- `glass_tint`: 15..=80, default 20;
-- `glass_blur`: 8..=48, default 36.
+- `glass_tint`: 0..=80, default 0, extra tint over the least that reads;
+- `glass_blur`: 8..=48, default 20;
+- `glass_rev`: not exported. A file below 2, or with an odd value, gets
+  tint 0 and blur 20 once. That cleared the owner's test values of 80 and
+  48. Settings import reads parts with rev 2, so imported values hold.
 
 The Notch card has 8 rows: Bagian kaca, Kepekatan kaca and Buram are enabled
 only on Kaca and not under Face. The preview paints glass over a fixed
@@ -129,8 +177,15 @@ Demo: `$env:DI_NOTCH_FILL="glass"` with `--demo`, which exists only in
 ## Owner hand checks still open
 
 - Mixed-height monitors: no black band at the top of the glass.
-- The tint blend on panel open and close over a dark wallpaper.
-- The Settings preview's sheen and fringes.
+- Kaca bening:
+  - smoke on the closed notch and the panel over their own wallpaper;
+  - frost over a white window;
+  - the hairline edges;
+  - the dimmed text (other-month days, disabled rows), which is drawn
+    near full strength on the thinnest tint;
+  - a polarity swap on the last frame of a panel open after the backdrop
+    changed.
+- The Settings preview, now smoke or frost by its sample backdrop.
 - Battery saver on a laptop: Windows 11 Energy Saver may not raise
   `GUID_POWER_SAVING_STATUS`; the 30 s battery tick is the backup.
 - Album-art text and the lyric on glass.
