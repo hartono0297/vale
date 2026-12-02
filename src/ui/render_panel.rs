@@ -715,14 +715,28 @@ impl Renderer {
     }
 
     /// A page dot's colour and alpha: the accent when lit. Else `dot_off`,
-    /// which on the glass panel is the caption colour, nudged by `glass_ink`
-    /// until it reaches 3:1 against the glass under the dot.
+    /// which on the glass panel is the caption colour at `GLASS_DOT_OFF`
+    /// strength, raised by `glass_ink` only if it would fall under 2:1
+    /// against the glass. Solid mode's inactive dots sit near 1.6:1, so they
+    /// stay quieter than the lit one; where the accent itself reads weaker
+    /// than that on the glass, the inactive dot gives way and is held under
+    /// the lit dot's contrast.
     fn dot_ink(&self, lit: bool, dot: Rect, alpha: f32) -> (u32, f32) {
-        if lit {
-            (self.palette.accent, alpha)
-        } else {
-            self.glass_ink(self.palette.dot_off, alpha, dot, 3.0)
+        if lit || !self.plates_on.get() {
+            let rgb = if lit { self.palette.accent } else { self.palette.dot_off };
+            return (rgb, alpha);
         }
+        let (rgb, mut a) = self.glass_ink(self.palette.dot_off, alpha * super::GLASS_DOT_OFF, dot, 2.0);
+        let bgs = self.plate_bg(dot);
+        let worst = |c: u32, a: f32| {
+            bgs.iter().map(|&bg| super::notch_colour::contrast(super::mix(bg, c, a), bg)).fold(f32::MAX, f32::min)
+        };
+        let lit_c = worst(self.palette.accent, 1.0);
+        let cap = lit_c * super::GLASS_DOT_HIERARCHY;
+        while a > 0.0 && worst(rgb, a) > cap {
+            a = (a - 0.02).max(0.0);
+        }
+        (rgb, a)
     }
 
     /// The page dots, or, as the pointer comes to them, the dock: one icon
