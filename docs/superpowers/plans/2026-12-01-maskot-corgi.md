@@ -75,3 +75,7 @@
 3. Merge into `corgi` in this order, full `cargo test --locked` after each: A, B, D, C. Resolve conflicts in the integration worktree, never by editing a track's branch.
 4. Whole-branch review of `corgi` (most capable model), fix findings.
 5. Merge `corgi` into `main` locally, `cargo test --locked` on `main`, `python scripts/check-site.py`, then docs (memory note, index, README) as "docs: update memory and README", push `main`, clean up worktrees and branches.
+
+## Amendment (2026-12-02, after merging main v5.6.4)
+
+`main` added three faces for the sleep reminder: `Expr::Drowsy`, `Expr::Yawn`, `Expr::Doze` (`Expr::ALL` has 14), and `Pose.yawn: Option<f32>`. Every "eleven faces" in the spec and the tracks now means fourteen. Track A adds them to the corgi: ears turned out Drowsy 12°, Yawn 12°, Doze 19° (Sleep 24°); on Yawn the corgi's "w" mouth is hidden and the shared `YAWN_MOUTH` face mark shows (offset below the corgi's nose if they overlap; record the offset); no tongue on Yawn. The foundation's exhaustive matches on `Expr` (if any) cover the three too. Plan line numbers predate this merge; find code by name.
