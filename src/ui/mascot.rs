@@ -510,6 +510,12 @@ pub const CORGI_SOCK: (f32, f32, f32, f32) = (55.0, 41.8, 4.2, 3.2);
 pub const CORGI_PAW_PIVOT: (f32, f32) = (55.0, 51.0);
 pub const CORGI_PAW_TURN: (f32, f32) = (-18.0, 22.0);
 pub const CORGI_TWITCH_DEG: f32 = 10.0;
+/// An ear turned out also tucks this far toward the head per degree (grid
+/// units; turned in, it does not): the folded flap of the Sad ears (32 deg)
+/// would otherwise reach the clock beside the head when the corgi looks
+/// right at 160 x 28 (`the_looking_cat_stays_in_the_idle_island`). 0 at
+/// rest, so the still drawing is the sheet's.
+pub const CORGI_TUCK: f32 = 0.04;
 pub const CORGI_DANCE_DEG: f32 = 6.0;
 /// The shared yawning mouth (`robot::YAWN_MOUTH`, y 44.9..52.1) would cover
 /// the corgi's nose (down to y 49): on the corgi it sits this much lower,
@@ -565,15 +571,21 @@ pub fn corgi_ears(expr: Expr, pose: &Pose) -> CorgiEars {
 
 /// The ear's transform, grid to grid: the sheet's `rotate(r piv)
 /// translate(0 py) scale(1 s) translate(0 -py)`, positive degrees clockwise
-/// as in SVG and Direct2D (the left ear turns by `-left_deg`). The painter
-/// and the outline share it.
+/// as in SVG and Direct2D (the left ear turns by `-left_deg`), then the
+/// ear tucked toward the head by `CORGI_TUCK` per degree turned out. The
+/// painter and the outline share it.
 pub fn corgi_ear_xf(left: bool, ears: CorgiEars) -> Matrix3x2 {
     let (px, py) = CORGI_PIVOTS[usize::from(!left)];
-    let turn = if left { -ears.left_deg } else { ears.right_deg };
+    let (turn, tuck) = if left {
+        (-ears.left_deg, CORGI_TUCK * ears.left_deg.max(0.0))
+    } else {
+        (ears.right_deg, -CORGI_TUCK * ears.right_deg.max(0.0))
+    };
     Matrix3x2::translation(0.0, -py)
         * Matrix3x2::scale(1.0, 1.0 + ears.up / 26.0)
         * Matrix3x2::translation(0.0, py)
         * Matrix3x2::rotation_around(turn, Vector2::new(px, py))
+        * Matrix3x2::translation(tuck, 0.0)
 }
 
 /// The tongue shows on Happy, or as a story says (`pose.tongue`); never on
@@ -677,7 +689,9 @@ pub fn octopus_outline(expr: Expr, pose: &Pose) -> Vec<(f32, f32)> {
 /// its head (`head_rect`). The falk: the egg's width, from the top of its
 /// crest for `expr` and `pose` down to the egg's base. The octopus: the
 /// mantle and the arms with their curls, x -3..67, y 9..61; the mantle alone
-/// when `pose.bare_octopus`, x 9..55, y 9..46.
+/// when `pose.bare_octopus`, x 9..55, y 9..46. The corgi: its head, both
+/// ears at their pose (the flap and the twitch included) and the wave paw
+/// (`corgi_outline`).
 pub fn mascot_box(m: Mascot, area: Rect, expr: Expr, pose: &Pose) -> (Rect, f32) {
     let k = area.w / GRID;
     let (x0, y0, x1, y1) = match m {
@@ -689,8 +703,10 @@ pub fn mascot_box(m: Mascot, area: Rect, expr: Expr, pose: &Pose) -> (Rect, f32)
         // The mantle alone (a story draws the long arms): x 9..55, y 9..46.
         Mascot::Octopus if pose.bare_octopus => (9.0, 9.0, 55.0, 46.0),
         Mascot::Octopus => (-3.0, 9.0, 67.0, 61.0),
-        // Head only until track A adds the ears at their highest.
-        Mascot::Corgi => (7.0, 26.5, 57.0, 58.5),
+        Mascot::Corgi => corgi_outline(expr, pose).iter().fold(
+            (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+            |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+        ),
     };
     (
         Rect {
@@ -1598,6 +1614,15 @@ mod tests {
         assert!(f.y < 4.0, "the crest is inside: {}", f.y);
         let (alert, _) = mascot_box(Mascot::Falk, area, Expr::Alert, &p);
         assert!(alert.y < f.y, "the Alert crest stands taller");
+        let o = corgi_outline(Expr::Idle, &p);
+        let (l, t, r, b) = o.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, q| (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1)));
+        let (c, cr) = mascot_box(Mascot::Corgi, area, Expr::Idle, &p);
+        for (got, want) in [(c.x, 10.0 + l / 2.0), (c.y, t / 2.0), (c.x + c.w, 10.0 + r / 2.0), (c.y + c.h, b / 2.0), (cr, 8.5)] {
+            assert!((got - want).abs() < 1e-4, "{got} {want}");
+        }
+        assert!(c.y < 4.0, "the ears are inside: {}", c.y);
+        let (alert, _) = mascot_box(Mascot::Corgi, area, Expr::Alert, &p);
+        assert!(alert.y < c.y, "the Alert ears stand taller");
     }
 
     #[test]
@@ -1671,11 +1696,15 @@ mod tests {
         // Up 4 stretches by 1 + 4/26 from the pivot's y.
         let up = at(corgi_ear_xf(true, CorgiEars { up: 4.0, ..rest }), (19.0, 5.0));
         assert!(near(up, (19.0, 31.0 - 26.0 * (1.0 + 4.0 / 26.0))));
-        // Outward: the left tip goes left, the right flap's tip goes right and down.
+        // Outward: the left tip goes left, the right flap's tip goes right and
+        // down; each then tucks `CORGI_TUCK` per degree toward the head.
         let l = at(corgi_ear_xf(true, CorgiEars { left_deg: 10.0, ..rest }), (14.5, 6.5));
-        assert!(near(l, (10.314, 7.654)), "{l:?}");
+        assert!(near(l, (10.314 + 0.4, 7.654)), "{l:?}");
         let r = at(corgi_ear_xf(false, CorgiEars { right_deg: 32.0, ..rest }), (63.4, 22.6));
-        assert!(near(r, (65.055, 33.627)), "{r:?}");
+        assert!(near(r, (65.055 - 1.28, 33.627)), "{r:?}");
+        // Turned in, no tuck.
+        let i = at(corgi_ear_xf(true, CorgiEars { left_deg: -5.0, ..rest }), (19.0, 31.0));
+        assert!(near(i, (19.0, 31.0)), "{i:?}");
     }
 
     #[test]
@@ -1706,8 +1735,9 @@ mod tests {
         assert!(idle.2 > 63.0 && idle.2 < 64.5, "the folded flap: {idle:?}");
         assert!((idle.3 - 58.5).abs() < 1e-3, "the chin: {idle:?}");
         assert!(b(Expr::Alert, &p).1 < 4.0, "the Alert ears stand taller");
+        // Sad's ears turn 32 deg out and tuck 1.28 in (`CORGI_TUCK`).
         let sad = b(Expr::Sad, &p);
-        assert!(sad.0 < 1.5 && sad.2 > 65.5 && sad.2 < 67.0, "{sad:?}");
+        assert!(sad.0 < 2.0 && sad.2 > 64.5 && sad.2 < 66.0, "{sad:?}");
         assert_eq!(b(Expr::Happy, &Pose { ear_flap: FLAP_DEG, ..p }), sad, "a flapping happy corgi reaches as far as a sad one");
         // The wave paw stays left of x 61 at every swing.
         for wave in [-1.0, 0.0, 1.0] {
@@ -1775,6 +1805,34 @@ mod tests {
             }
         }
         (l, t, r, b)
+    }
+
+    #[test]
+    fn the_corgi_ink_stays_inside_its_outline() {
+        // What the clamp tests read is what is painted: the outline's box
+        // holds every pixel of ink, and is no more than 1.5 units looser.
+        let p = painter();
+        let (canvas, at) = (192, 64.0);
+        let poses = [
+            Pose::default(),
+            Pose { blink: true, ..Pose::default() },
+            Pose { ear_flap: crate::ui::robot::FLAP_DEG, ..Pose::default() },
+        ];
+        // Faces with nothing floating beside the head (no z's, notes, dots, heart, laptop).
+        for c in [CorgiColor::Jeruk, CorgiColor::Merle] {
+            for e in [Expr::Idle, Expr::Happy, Expr::Focus, Expr::Alert, Expr::Sad] {
+                for pose in poses {
+                    let o = corgi_outline(e, &pose);
+                    let ob = o.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, q| (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1)));
+                    let face_bob = crate::ui::robot::face(e, false).bob;
+                    let i = ink(&render_in(&p, corgi(c), e, pose, canvas, at), canvas, at);
+                    let ob = (ob.0, ob.1 + face_bob, ob.2, ob.3 + face_bob);
+                    assert!(i.0 >= ob.0 - 1.0 && i.1 >= ob.1 - 1.0 && i.2 <= ob.2 + 1.0 && i.3 <= ob.3 + 1.0, "{c:?} {e:?} {pose:?}: ink {i:?} leaves {ob:?}");
+                    let slack = (i.0 - ob.0).max(i.1 - ob.1).max(ob.2 - i.2).max(ob.3 - i.3);
+                    assert!(slack <= 1.5, "{c:?} {e:?}: ink {i:?} against {ob:?}");
+                }
+            }
+        }
     }
 
     #[test]
