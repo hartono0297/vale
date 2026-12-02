@@ -5945,6 +5945,11 @@ const GLASS_WASH_MIN: f32 = 0.02;
 /// bare glass, so the 4.9 bar this makes for text pulls the ink a little
 /// further only on the thinnest tints.
 const GLASS_INK_HEADROOM: f32 = 0.4;
+/// How strong an inactive page dot is drawn on the glass panel, before
+/// `glass_ink` raises it to 2:1 where it would fall short.
+const GLASS_DOT_OFF: f32 = 0.55;
+/// The share of the lit page dot's contrast an inactive one may reach.
+const GLASS_DOT_HIERARCHY: f32 = 0.85;
 
 /// How dark the shadow under a see-through island's text is at full strength:
 /// the 1 px outline and the drop copy a pixel lower.
@@ -8523,6 +8528,8 @@ mod tests {
         Black,
         White,
         Halves,
+        /// A mid olive, the owner's wallpaper.
+        Olive,
     }
 
     impl Behind {
@@ -8533,6 +8540,7 @@ mod tests {
                 Behind::Black => flat_backdrop(0x000000, 8, 1),
                 Behind::White => flat_backdrop(0xFFFFFF, 8, 1),
                 Behind::Halves => halves_backdrop(0xFFFFFF, 0x000000, s.x + s.w / 2.0),
+                Behind::Olive => flat_backdrop(0x756D58, 8, 1),
             }
         }
     }
@@ -8994,30 +9002,45 @@ mod tests {
     #[test]
     fn glass_panel_dots_read_on_the_glass() {
         // The inactive page dots take the caption colour on both polarities,
-        // over the backdrop that is worst for each: smoke over white, frost
-        // over black. The solid islands' dot_off is a quiet mark that
-        // vanishes on glass.
-        for (polarity, behind) in [
-            (glass::Polarity::Smoke, Behind::White),
-            (glass::Polarity::Frost, Behind::Black),
-        ] {
+        // over the backdrop that is worst for each (smoke over white, frost
+        // over black) and over the owner's case, Sage smoke over a mid olive.
+        // They reach 2:1 against the glass, no more than that, and the lit dot
+        // stands out more than any of them: a pager's hierarchy.
+        let cases = [
+            (glass::Polarity::Smoke, Behind::White, Accent::default()),
+            (glass::Polarity::Frost, Behind::Black, Accent::default()),
+            (glass::Polarity::Smoke, Behind::Olive, Accent::Sage),
+        ];
+        for (polarity, behind, accent) in cases {
             let page = Page::Calendar;
             let shown = Page::ALL.to_vec();
-            let (r, px) = glass_panel_paint(page, polarity, behind, &|f| f.pages = Page::ALL.to_vec());
+            let (r, px) = glass_panel_paint(page, polarity, behind, &|f| {
+                f.pages = Page::ALL.to_vec();
+                f.palette = theme::island(accent, theme::Surface::Espresso);
+            });
             let s = shape_for(Style::Notch, panel_kind(page, false, false));
             // The paint puts the palette back when it is done, so ask for the
             // panel palette the same frame makes.
             let b = behind.backdrop(s);
             let e = glass::Extremes { darkest: b.darkest, lightest: b.lightest };
-            let g = glass::frame(1.0, false, 0, polarity, Some(e), Some(e), TEST_SMOKE, Accent::default()).unwrap();
+            let g = glass::frame(1.0, false, 0, polarity, Some(e), Some(e), TEST_SMOKE, accent).unwrap();
             let in_force = r.light_glass(g, true);
             assert_eq!(in_force.dot_off, in_force.secondary, "{polarity:?}: dot_off is the caption colour");
             let (dots, active) = crate::ui::panel_layout::page_dots(s, &shown, page);
-            let off = dots.iter().enumerate().find(|(i, _)| Some(*i) != active).expect("an inactive dot").1;
-            let (cy, dot_x) = (off.y + off.h / 2.0, off.x + off.w / 2.0);
-            let (dot, glass_beside) = (rgb_at(&px, 1.0, dot_x, cy), rgb_at(&px, 1.0, off.x - 3.0, cy));
-            let c = notch_colour::contrast(dot, glass_beside);
-            assert!(c >= 3.0, "{polarity:?} over {behind:?}: dot {dot:06X} on glass {glass_beside:06X} = {c:.2}");
+            let contrast_of = |dot: &Rect| {
+                let (cy, cx) = (dot.y + dot.h / 2.0, dot.x + dot.w / 2.0);
+                let (ink, glass_beside) = (rgb_at(&px, 1.0, cx, cy), rgb_at(&px, 1.0, dot.x - 3.0, cy));
+                (notch_colour::contrast(ink, glass_beside), ink, glass_beside)
+            };
+            let (lit, lit_ink, _) = contrast_of(&dots[active.expect("a lit dot")]);
+            for (i, dot) in dots.iter().enumerate().filter(|(i, _)| Some(*i) != active) {
+                let (c, ink, beside) = contrast_of(dot);
+                let tag = format!("{polarity:?} {accent:?} over {behind:?}: dot {i} {ink:06X} on {beside:06X} = {c:.2}");
+                // Where the accent itself reads under 2:1 the inactive dot
+                // gives way to it, so the floor follows.
+                assert!(c >= 2.0f32.min(lit * 0.85) - 0.05, "{tag}");
+                assert!(c < lit, "{tag}, lit {lit_ink:06X} = {lit:.2}");
+            }
         }
     }
 
