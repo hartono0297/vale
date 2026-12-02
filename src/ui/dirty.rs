@@ -177,6 +177,10 @@ pub struct Drawn {
     /// "Warna notch" as drawn and the colour a gradient leans toward.
     pub notch_style: NotchStyle,
     pub notch_tint: u32,
+    /// Kaca: the backdrop's generation (0 off glass) and how far the fill
+    /// is glass. A new backdrop is drawn in full.
+    pub glass_gen: u64,
+    pub glass_share: f32,
     pub style: Style,
     pub halo: bool,
     /// The frame moves content outside its bounds (a morph, a slide, a fade)
@@ -226,6 +230,8 @@ pub fn plan(prev: Option<&Drawn>, cur: &Drawn) -> Plan {
         && prev.cat == cur.cat
         && prev.notch_style == cur.notch_style
         && prev.notch_tint == cur.notch_tint
+        && prev.glass_gen == cur.glass_gen
+        && prev.glass_share == cur.glass_share
         && prev.style == cur.style
         && prev.halo == cur.halo;
     if !same {
@@ -321,6 +327,8 @@ mod tests {
             cat: CatLook::default(),
             notch_style: NotchStyle::Plain,
             notch_tint: 0xD9A441,
+            glass_gen: 0,
+            glass_share: 0.0,
             style: Style::Notch,
             halo: false,
             force_full: false,
@@ -505,6 +513,8 @@ mod tests {
             Box::new(|d| d.halo = true),
             Box::new(|d| d.notch_style = NotchStyle::Gradient),
             Box::new(|d| d.notch_tint = 0xE2683C),
+            Box::new(|d| d.glass_gen = 7),
+            Box::new(|d| d.glass_share = 0.5),
         ];
         for (i, change) in changed.iter().enumerate() {
             let mut cur = base.clone();

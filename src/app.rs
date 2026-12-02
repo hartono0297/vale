@@ -5839,8 +5839,8 @@ impl App {
         let style = self.config.style;
         let pill = shape_sized(style, self.notch_size(), ShapeKind::Eyes);
         let in_zone = pointer_watch::peek_zone(normal).contains(x, y);
-        let over_normal = island_contains(style, normal, x, y, AA_MARGIN);
-        let over_pill = island_contains(style, pill, x, y, AA_MARGIN);
+        let over_normal = island_contains(style, normal, x, y, AA_MARGIN, 0.0);
+        let over_pill = island_contains(style, pill, x, y, AA_MARGIN, 0.0);
         let before = self.peek.state();
         let moved = self.peek_last_pt.is_some_and(|last| last != (pt.x, pt.y));
         if !in_zone {
@@ -8128,6 +8128,7 @@ impl App {
             transit,
             full_redraw,
             play: self.play_frame(now, shape, idle_layout, minute),
+            glass: None,
         };
         let key = eq_key(self.draw_gen, &frame, shape, opacity);
         if eq_tick && !dirty::eq_draw_needed(self.eq_key.as_ref(), &key) {

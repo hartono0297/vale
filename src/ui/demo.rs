@@ -3804,6 +3804,7 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     let minute = scene.clock.and_then(|c| c.chars().last());
                     demo_play(scene.play, style, shape, cat, layout, minute)
                 }),
+                glass: None,
             };
             if let Err(error) = renderer.draw(&win, style, shape, &frame, opacity) {
                 eprintln!("demo: draw failed: {error}");

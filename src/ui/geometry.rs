@@ -575,6 +575,12 @@ pub fn shoulder_depth(s: ShapeRect) -> f32 {
     SHOULDER.min(s.h / 2.0).max(0.0)
 }
 
+/// The shoulders' depth on an island `share` of the way to glass (Kaca has
+/// none): `shoulder_depth` at 0, shrinking with the fill to 0 at 1.
+pub fn glass_shoulder(s: ShapeRect, share: f32) -> f32 {
+    shoulder_depth(s) * (1.0 - share)
+}
+
 /// Corner radius actually drawn: the stored radius clamped so mid-morph
 /// (and overshooting) shapes never produce a self-crossing outline.
 pub fn corner_radius(style: Style, s: ShapeRect) -> f32 {
@@ -618,7 +624,9 @@ pub const AA_MARGIN: f32 = 1.0;
 
 /// Whether a logical point lies on the drawn island: the main shape, the
 /// Notch's top shoulders, and `margin` around both (the anti-aliased edge).
-pub fn island_contains(style: Style, s: ShapeRect, x: f32, y: f32, margin: f32) -> bool {
+/// An island `share` of the way to glass has smaller shoulders
+/// (`glass_shoulder`), and none on glass.
+pub fn island_contains(style: Style, s: ShapeRect, x: f32, y: f32, margin: f32, share: f32) -> bool {
     let grown = ShapeRect {
         x: s.x - margin,
         y: s.y - margin,
@@ -626,13 +634,17 @@ pub fn island_contains(style: Style, s: ShapeRect, x: f32, y: f32, margin: f32) 
         h: s.h + 2.0 * margin,
         radius: corner_radius(style, s) + margin,
     };
-    shape_contains(style, grown, x, y) || (style == Style::Notch && in_shoulder(s, x, y, margin))
+    let shoulder = glass_shoulder(s, share);
+    shape_contains(style, grown, x, y)
+        || (style == Style::Notch
+            && (share <= 0.0 || shoulder > 0.0)
+            && in_shoulder(s, x, y, margin, shoulder))
 }
 
-/// A Notch shoulder: the square beside the shape's top corner, outside the
-/// circle its inward curve follows (centred `shoulder_depth` out and down).
-fn in_shoulder(s: ShapeRect, x: f32, y: f32, margin: f32) -> bool {
-    let d = shoulder_depth(s);
+/// A Notch shoulder `d` deep (`glass_shoulder`): the square beside the
+/// shape's top corner, outside the circle its inward curve follows (centred
+/// `d` out and down).
+fn in_shoulder(s: ShapeRect, x: f32, y: f32, margin: f32, d: f32) -> bool {
     if y < s.y - margin || y > s.y + d {
         return false;
     }
@@ -1461,6 +1473,9 @@ pub struct HitRegions {
     pub halo: Option<Rect>,
     /// The page dots' hover zone, on a page that shows the dots.
     pub dock: Option<DockZone>,
+    /// How far the drawn island was glass: its shoulders are that much
+    /// smaller (`glass_shoulder`), and so is what takes the pointer.
+    pub glass_share: f32,
 }
 
 impl HitRegions {
@@ -1488,7 +1503,7 @@ impl HitRegions {
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let (style, shape) = self.shape?;
         if !shape_contains(style, shape, x, y) {
-            return island_contains(style, shape, x, y, AA_MARGIN).then_some(Hit::Body);
+            return island_contains(style, shape, x, y, AA_MARGIN, self.glass_share).then_some(Hit::Body);
         }
         if let Some(region) = self.regions.iter().find(|r| r.rect.contains(x, y)) {
             return Some(region.hit.clone());
@@ -3490,6 +3505,7 @@ mod tests {
                     eyes,
                     eyes.x - 1.0,
                     eyes.y + 0.5,
+                    0.0,
                     0.0
                 ));
                 assert!(!island_contains(
@@ -3497,6 +3513,7 @@ mod tests {
                     eyes,
                     eyes.x - 1.0,
                     eyes.y + r - 0.5,
+                    0.0,
                     0.0
                 ));
                 // The notch it shrinks from keeps its 12 dip shoulders.
@@ -3578,7 +3595,7 @@ mod tests {
         let inside = |style, s: ShapeRect, boxes: &[(f32, f32, f32, f32)], marks: &[crate::ui::peek_face::PeekMark]| {
             let first_mark = boxes.len() - marks.len();
             boxes.iter().enumerate().all(|(i, &(l, t, r, b))| {
-                let at = |x: f32, y: f32| island_contains(style, s, x, y, 0.0);
+                let at = |x: f32, y: f32| island_contains(style, s, x, y, 0.0, 0.0);
                 match marks.get(i.wrapping_sub(first_mark)) {
                     Some(crate::ui::peek_face::PeekMark::Dot { .. }) => {
                         let (cx, cy, rad) = ((l + r) / 2.0, (t + b) / 2.0, (r - l) / 2.0);
@@ -3678,7 +3695,7 @@ mod tests {
                 for k in 0..32 {
                     let a = k as f32 / 32.0 * std::f32::consts::TAU;
                     let (px, py) = (cx + rad * a.cos(), cy + rad * a.sin());
-                    assert!(island_contains(style, pill, px, py, 0.0), "{style:?} cheek {k}");
+                    assert!(island_contains(style, pill, px, py, 0.0, 0.0), "{style:?} cheek {k}");
                 }
             }
         }
@@ -3851,6 +3868,27 @@ mod tests {
         assert_eq!(regions.hit(strip.x + 1.0, strip.y + 1.0), Some(Hit::Strip));
         assert_eq!(regions.hit(p.x + p.w / 2.0, 200.0), Some(Hit::Body));
         assert_eq!(regions.hit(p.x - 5.0, 200.0), None);
+    }
+
+    #[test]
+    fn glass_hit_follows_shoulderless_shape() {
+        let s = shape_for(Style::Notch, ShapeKind::Panel);
+        // In the shoulder's filled corner, just under the screen edge.
+        let (shoulder_x, y) = (s.x - SHOULDER / 2.0, s.y + 0.5);
+        assert!(island_contains(Style::Notch, s, shoulder_x, y, 0.0, 0.0));
+        assert!(!island_contains(Style::Notch, s, shoulder_x, y, 0.0, 1.0));
+        // Halfway to glass, half a shoulder: its outer half is gone.
+        assert_eq!(glass_shoulder(s, 0.5), SHOULDER / 2.0);
+        assert!(!island_contains(Style::Notch, s, s.x - SHOULDER * 0.75, y, 0.0, 0.5));
+        assert!(island_contains(Style::Notch, s, s.x - 1.0, y, 0.0, 0.5));
+        // The body itself is the same either way.
+        assert!(island_contains(Style::Notch, s, s.x + 1.0, s.y + 5.0, 0.0, 1.0));
+        // What the renderer drew is what takes the pointer.
+        let mut regions = HitRegions { shape: Some((Style::Notch, s)), ..Default::default() };
+        assert_eq!(regions.hit(s.x - 2.0, s.y + 1.0), Some(Hit::Body));
+        regions.glass_share = 1.0;
+        assert_eq!(regions.hit(s.x - 2.0, s.y + 1.0), None);
+        assert_eq!(regions.hit(s.x - 0.5, s.y + 15.0), Some(Hit::Body), "the anti-aliased edge");
     }
 
     #[test]
