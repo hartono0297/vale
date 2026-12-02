@@ -2102,7 +2102,10 @@ impl Settings {
                 Group::NotifToastStyle => {
                     usize::from(m.notif.toast_style == ToastStyle::Full) as f32
                 }
-                Group::NotchFill => usize::from(m.notch_fill == NotchFill::Transparent) as f32,
+                Group::NotchFill => NotchFill::ALL
+                    .iter()
+                    .position(|v| *v == m.notch_fill)
+                    .unwrap_or(0) as f32,
                 Group::NotchStyle => NotchStyle::ALL
                     .iter()
                     .position(|v| *v == m.notch_style)

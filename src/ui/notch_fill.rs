@@ -19,7 +19,7 @@ const LEGIBLE_FROM: f32 = 0.85;
 /// `opacity_pct` % (clamped to 0..=100) but never below `FILL_FLOOR`.
 pub fn fill_alpha(fill: NotchFill, opacity_pct: u8) -> f32 {
     match fill {
-        NotchFill::Solid => 1.0,
+        NotchFill::Solid | NotchFill::Glass => 1.0,
         NotchFill::Transparent => (f32::from(opacity_pct.min(100)) / 100.0).max(FILL_FLOOR),
     }
 }

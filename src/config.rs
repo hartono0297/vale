@@ -19,6 +19,10 @@ use crate::ui::geometry::{
     NOTCH_H_DEFAULT, NOTCH_H_MAX, NOTCH_H_MIN, NOTCH_OPACITY_DEFAULT, NOTCH_W_DEFAULT, NOTCH_W_MAX,
     NOTCH_W_MIN,
 };
+use crate::ui::glass::{
+    GLASS_BLUR_DEFAULT, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_DEFAULT, GLASS_TINT_MAX,
+    GLASS_TINT_MIN,
+};
 use crate::ui::robot::{Motion, clamp_sleep};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +59,9 @@ pub struct Config {
     /// The closed island's height, kept in `NOTCH_H_MIN..=NOTCH_H_MAX`.
     #[serde(deserialize_with = "notch_height")]
     pub notch_height: u32,
-    /// "Isi notch": a solid black closed island or a see-through one (a typo
-    /// reads as Solid). The open panel is always solid.
+    /// "Isi notch": a solid black closed island, a see-through one or glass (a
+    /// typo reads as Solid). Kaca: the panel is glass too; Solid and Tembus:
+    /// the open panel is always solid.
     pub notch_fill: NotchFill,
     /// "Warna notch": plain, gradient or the mascot's face (a typo reads as
     /// Plain). Island-owned.
@@ -64,6 +69,14 @@ pub struct Config {
     /// How opaque the see-through fill is, in percent (0..=100, default 30).
     #[serde(deserialize_with = "notch_opacity")]
     pub notch_opacity: u8,
+    /// Which parts of the island Kaca covers (a typo reads as All). Island-owned.
+    pub glass_part: GlassPart,
+    /// How much the glass is tinted, in percent (15..=80, default 20).
+    #[serde(deserialize_with = "glass_tint")]
+    pub glass_tint: u8,
+    /// How blurred the glass is (8..=48, default 36).
+    #[serde(deserialize_with = "glass_blur")]
+    pub glass_blur: u8,
     /// Editors and settings window: follow Windows, or always dark / light.
     pub window_theme: WindowTheme,
     /// The idle island shows the local time instead of an empty shape.
@@ -582,7 +595,13 @@ crate::theme::named_enum! {
     /// "Isi notch": what the closed island's background is. Solid is the
     /// island as always; Transparent lets the desktop show through at
     /// `notch_opacity`. Any other name reads as `Solid`.
-    NotchFill { Solid, Transparent }
+    NotchFill { Solid, Transparent, Glass }
+}
+
+crate::theme::named_enum! {
+    /// Which parts of the island Kaca covers: All, or only the open panel and
+    /// the notices. Any other name reads as `All`.
+    GlassPart { All, PanelNotices }
 }
 
 crate::theme::named_enum! {
@@ -786,6 +805,22 @@ fn notch_opacity<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
         .map_or(NOTCH_OPACITY_DEFAULT, |n| n.clamp(0.0, 100.0).round() as u8))
 }
 
+/// Any number, kept in `GLASS_TINT_MIN..=GLASS_TINT_MAX`; a non-number is the default.
+fn glass_tint<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_f64().map_or(GLASS_TINT_DEFAULT, |n| {
+        n.clamp(f64::from(GLASS_TINT_MIN), f64::from(GLASS_TINT_MAX)).round() as u8
+    }))
+}
+
+/// Any number, kept in `GLASS_BLUR_MIN..=GLASS_BLUR_MAX`; a non-number is the default.
+fn glass_blur<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_f64().map_or(GLASS_BLUR_DEFAULT, |n| {
+        n.clamp(f64::from(GLASS_BLUR_MIN), f64::from(GLASS_BLUR_MAX)).round() as u8
+    }))
+}
+
 /// The disk limit's (min, max, step) in GB.
 pub const DISK_WARN_RANGE: (u32, u32, u32) = (5, 100, 5);
 /// The RAM limit's (min, max, step) in percent.
@@ -842,6 +877,9 @@ impl Default for Config {
             notch_fill: NotchFill::Solid,
             notch_style: NotchStyle::Plain,
             notch_opacity: NOTCH_OPACITY_DEFAULT,
+            glass_part: GlassPart::All,
+            glass_tint: GLASS_TINT_DEFAULT,
+            glass_blur: GLASS_BLUR_DEFAULT,
             window_theme: WindowTheme::System,
             idle_clock: true,
             stay_behind: false,
@@ -1006,6 +1044,9 @@ pub fn merge_owned(disk: Config, mem: &Config) -> Config {
         notch_fill: mem.notch_fill,
         notch_style: mem.notch_style,
         notch_opacity: mem.notch_opacity,
+        glass_part: mem.glass_part,
+        glass_tint: mem.glass_tint,
+        glass_blur: mem.glass_blur,
         window_theme: mem.window_theme,
         idle_clock: mem.idle_clock,
         stay_behind: mem.stay_behind,
@@ -1419,6 +1460,9 @@ mod tests {
             notch_fill: NotchFill::Transparent,
             notch_style: NotchStyle::Face,
             notch_opacity: 65,
+            glass_part: GlassPart::PanelNotices,
+            glass_tint: 40,
+            glass_blur: 12,
             window_theme: WindowTheme::Light,
             idle_clock: false,
             stay_behind: true,
@@ -3145,10 +3189,41 @@ mod tests {
             parse(r#"{"notch_fill":"Transparent"}"#).notch_fill,
             NotchFill::Transparent
         );
-        assert_eq!(
-            parse(r#"{"notch_fill":"Glass"}"#).notch_fill,
-            NotchFill::Solid
+        assert_eq!(parse(r#"{"notch_fill":"Glass"}"#).notch_fill, NotchFill::Glass);
+        assert_eq!(parse(r#"{"notch_fill":"Kabut"}"#).notch_fill, NotchFill::Solid);
+    }
+
+    #[test]
+    fn glass_reads_and_round_trips() {
+        let c = parse(
+            r#"{"notch_fill":"Glass","glass_part":"PanelNotices","glass_tint":35,"glass_blur":20}"#,
         );
+        assert_eq!(
+            (c.glass_part, c.glass_tint, c.glass_blur),
+            (GlassPart::PanelNotices, 35, 20)
+        );
+        let back = parse(&serde_json::to_string(&c).unwrap());
+        assert_eq!(
+            (back.notch_fill, back.glass_part, back.glass_tint, back.glass_blur),
+            (NotchFill::Glass, GlassPart::PanelNotices, 35, 20)
+        );
+    }
+
+    #[test]
+    fn glass_values_default_clamp_and_tolerate_junk() {
+        let old = parse("{}");
+        assert_eq!(
+            (old.glass_part, old.glass_tint, old.glass_blur),
+            (GlassPart::All, 20, 36)
+        );
+        let c = parse(r#"{"glass_tint":3,"glass_blur":99}"#);
+        assert_eq!((c.glass_tint, c.glass_blur), (15, 48));
+        let c = parse(r#"{"glass_tint":"x","glass_blur":null,"glass_part":"Nope"}"#);
+        assert_eq!(
+            (c.glass_tint, c.glass_blur, c.glass_part),
+            (20, 36, GlassPart::All)
+        );
+        assert_eq!(parse(r#"{"glass_tint":22.6}"#).glass_tint, 23);
     }
 
     #[test]
@@ -3264,6 +3339,9 @@ mod tests {
             notch_height: 40,
             notch_fill: NotchFill::Transparent,
             notch_opacity: 70,
+            glass_part: GlassPart::PanelNotices,
+            glass_tint: 40,
+            glass_blur: 12,
             ..Config::default()
         };
         let merged = merge_owned(Config::default(), &mem);
@@ -3275,6 +3353,10 @@ mod tests {
                 merged.notch_opacity
             ),
             (250, 40, NotchFill::Transparent, 70)
+        );
+        assert_eq!(
+            (merged.glass_part, merged.glass_tint, merged.glass_blur),
+            (GlassPart::PanelNotices, 40, 12)
         );
         let back = parse(&serde_json::to_string_pretty(&mem).unwrap());
         assert_eq!(back, mem);
