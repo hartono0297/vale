@@ -47,6 +47,9 @@ pub fn ready(story: Story) -> bool {
             | Story::Bungee
             | Story::Kelelawar
             | Story::TerbangKeliling
+            | Story::Zoomies
+            | Story::AmbilAngka
+            | Story::PantatLubang
     )
 }
 
@@ -1242,16 +1245,6 @@ mod tests {
         assert_eq!(kept(1.0, 0.2, 0.8), 1.0, "while it plays");
     }
 
-    /// Foundation placeholder: track D gives each its timeline and removes this.
-    #[test]
-    fn the_corgi_stories_wait_until_they_join_the_pool() {
-        // Until D.16 the three stay out of the pool; each lane fills in its
-        // own timeline meanwhile, so only readiness is pinned here.
-        for story in [Story::Zoomies, Story::AmbilAngka, Story::PantatLubang] {
-            assert!(!ready(story), "{story:?}");
-        }
-    }
-
     #[test]
     fn a_shot_adds_its_ear_flap_to_the_pose() {
         let base = Pose { ear_flap: 4.0, ..Pose::default() };
@@ -1305,10 +1298,9 @@ mod tests {
 
     #[test]
     fn every_story_is_ready() {
-        // All but the corgi's three have a timeline: each is in the pool and
-        // moves something halfway through, its own mascot with the clock on.
-        // Track D removes the filter.
-        for story in crate::ui::play::trigger::ALL.into_iter().filter(|s| s.mascot() != Mascot::Corgi) {
+        // All thirteen have a timeline: each is in the pool and moves
+        // something halfway through, its own mascot with the clock on.
+        for story in crate::ui::play::trigger::ALL {
             assert!(ready(story), "{story:?}");
             let look = CatLook { mascot: story.mascot(), ..Default::default() };
             let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
