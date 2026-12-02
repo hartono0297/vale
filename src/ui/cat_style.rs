@@ -935,7 +935,8 @@ pub const FACE_EDGE_DIP: f32 = 1.0;
 /// the thought dots 7.7 up.
 pub const FACE_HALF_W: f32 = 23.5;
 pub const FACE_HALF_H: f32 = 8.0;
-/// The same down with the bow tie under the eyes (it reaches 9.8).
+/// The same down with the bow tie (it reaches 9.8) or the bandana (10.3)
+/// under the eyes.
 pub const FACE_HALF_H_TIE: f32 = 10.5;
 /// The eyes alone, every expression open and shut, in grid units from the
 /// eyes' centre (32, 40): 13 across each way and 7 up (the thinking eyes look
@@ -946,6 +947,12 @@ pub const FACE_EYES_UP: f32 = 7.0;
 /// below the eye line its knot sits, in grid units.
 const FACE_TIE_K: f32 = 0.55;
 const FACE_TIE_DY: f32 = 7.5;
+/// The bandana under the eyes: its size against the head's, how far below the
+/// eye line its knot sits (grid units), its dots' radius (cloth units, so
+/// they read).
+const FACE_BANDANA_K: f32 = 0.36;
+const FACE_BANDANA_DY: f32 = 6.4;
+const FACE_BANDANA_DOT_R: f32 = 1.6;
 /// The earcups: their size against the head's, how far in from the notch's
 /// ends (dip).
 const FACE_CUP_K: f32 = 0.7;
@@ -1183,7 +1190,7 @@ pub fn face_wears(accessory: CatAccessory, kind: ShapeKind) -> bool {
 ///
 /// - Glasses: on the eyes.
 /// - Headphone: two earcups at the notch's left and right ends (no band).
-/// - Bow tie: small, under the eyes.
+/// - Bow tie, bandana: small, under the eyes.
 /// - Scarf: a band along the notch's bottom edge, past both ends (clipped),
 ///   its tail hanging from it.
 /// - Bow, flower: in the notch's left corner, left of the face.
@@ -1223,12 +1230,23 @@ pub fn face_pieces(
         CatAccessory::Glasses => head(accessory)
             .map(|p| make(p, (32.0, 40.0), unit, 0.0, eyes, FaceAnchor::Eyes, false))
             .collect(),
-        CatAccessory::Bowtie | CatAccessory::Bandana => {
+        CatAccessory::Bowtie => {
             let at = (eyes.0, eyes.1 + FACE_TIE_DY * unit);
             head(accessory)
                 .map(|p| {
                     let knot = matches!(p, Piece::Dot { .. });
                     make(p, anchors(Mascot::Cat).tie, FACE_TIE_K * unit, 0.0, at, FaceAnchor::Face, knot)
+                })
+                .collect()
+        }
+        CatAccessory::Bandana => {
+            let at = (eyes.0, eyes.1 + FACE_BANDANA_DY * unit);
+            let knot = anchors(Mascot::Cat).tie;
+            bandana_pieces(knot, BANDANA_DROP, FACE_BANDANA_DOT_R)
+                .into_iter()
+                .map(|p| {
+                    let dot = matches!(p, Piece::Dot { .. });
+                    make(p, knot, FACE_BANDANA_K * unit, 0.0, at, FaceAnchor::Face, dot)
                 })
                 .collect()
         }
@@ -2221,6 +2239,45 @@ mod tests {
         assert!(highest <= FACE_EYES_UP, "{highest}");
         // Tight: the box is the eyes', not a guess.
         assert!(FACE_EYES_HALF_W - widest < 0.5 && FACE_EYES_UP - highest < 0.5);
+    }
+
+    #[test]
+    fn the_face_bandana_hangs_under_the_eyes_like_the_bow_tie() {
+        use crate::config::Style;
+        use crate::ui::geometry::NotchSize;
+        for kind in [ShapeKind::Idle, ShapeKind::MediaCompact, ShapeKind::MediaLyric, ShapeKind::PomodoroCompact, ShapeKind::RecordCompact] {
+            assert!(face_wears(CatAccessory::Bandana, kind), "{kind:?}");
+            assert_eq!(face_wears(CatAccessory::Bandana, kind), face_wears(CatAccessory::Bowtie, kind));
+        }
+        assert_eq!(face_half(CatAccessory::Bandana), (FACE_HALF_W, FACE_HALF_H_TIE));
+        assert_eq!(face_half(CatAccessory::Bandana), face_half(CatAccessory::Bowtie));
+        let (shape, eyes, unit) = idle_face(Style::Notch, NotchSize::DEFAULT, CatAccessory::Bandana);
+        let v = face_pieces(CatAccessory::Bandana, ShapeKind::Idle, shape, eyes, unit);
+        assert_eq!(v.len(), 4);
+        for p in &v {
+            assert_eq!(p.anchor, FaceAnchor::Face);
+            assert_eq!(p.origin, (32.0, 51.5));
+            assert!((p.k - 0.36 * unit).abs() < 1e-5);
+            assert!((p.at.0 - eyes.0).abs() < 1e-4 && (p.at.1 - (eyes.1 + 6.4 * unit)).abs() < 1e-4);
+        }
+        let look = CatLook { accessory: CatAccessory::Bandana, ..CatLook::default() };
+        assert!(!v[0].inner && v[0].main_rgb(look) == 0xD23F6A);
+        for p in &v[1..] {
+            assert!(p.inner && p.main_rgb(look) == 0xF07A9A);
+            assert!(matches!(p.piece, Piece::Dot { r, .. } if r == 1.6));
+        }
+        // In face grid units below the eyes' centre: no higher than the bow tie,
+        // inside the bow tie's box.
+        let down = |p: &FacePiece, k: f32, dy: f32| {
+            let (l, t, r, b) = piece_bounds(&p.piece);
+            ((t - p.origin.1) * k + dy, (b - p.origin.1) * k + dy, (r - l) / 2.0 * k)
+        };
+        let (top, bottom, half) = down(&v[0], 0.36, 6.4);
+        let tie = face_pieces(CatAccessory::Bowtie, ShapeKind::Idle, shape, eyes, unit);
+        let tie_top = tie.iter().map(|p| down(p, 0.55, 7.5).0).fold(f32::MAX, f32::min);
+        assert!(top >= tie_top - 1e-4, "{top} above the bow tie's {tie_top}");
+        assert!(bottom <= FACE_HALF_H_TIE && bottom > 10.0, "{bottom}");
+        assert!((half - 5.652).abs() < 1e-3, "{half}");
     }
 
     #[test]

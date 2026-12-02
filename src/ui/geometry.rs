@@ -2734,8 +2734,8 @@ mod tests {
                         let worn = accessory != CatAccessory::None && face_wears(accessory, kind);
                         assert_eq!(!pieces.is_empty(), worn, "{name} {accessory:?}");
                         // The narrow views wear the glasses, the bow tie, the
-                        // earcups and the hats' brims, never the corner pieces
-                        // or the scarf.
+                        // bandana, the earcups and the hats' brims, never the
+                        // corner pieces or the scarf.
                         if kind != ShapeKind::Idle {
                             assert!(!matches!(
                                 accessory,
