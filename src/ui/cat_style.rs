@@ -192,8 +192,6 @@ const EAR_LIFT: f32 = 0.6;
 
 const RASPBERRY: u32 = 0xD23F6A;
 const BOW_KNOT: u32 = 0xF07A9A;
-/// The bandana's dots; its cloth is `RASPBERRY`.
-const BANDANA_DOT: u32 = 0xF07A9A;
 const NAVY: u32 = 0x2F4A7A;
 const MUSTARD: u32 = 0xE0A526;
 const MUSTARD_DARK: u32 = 0xC48A18;
@@ -351,7 +349,7 @@ pub fn pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
     }
 }
 
-/// Headphone, sailor cap and bow tie, from `anchors(m)`.
+/// Headphone, sailor cap, bow tie and bandana, from `anchors(m)`.
 fn new_pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
     use Seg::{Close, Cubic, Line as To, Move, Quad};
     let a = anchors(m);
@@ -417,14 +415,7 @@ fn new_pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
                 edge: None,
             }),
         ],
-        // The bandana is a placeholder (the bow tie's pieces in raspberry)
-        // until track B draws the real neckerchief.
-        CatAccessory::Bowtie | CatAccessory::Bandana => {
-            let (cloth, knot) = if accessory == CatAccessory::Bandana {
-                (RASPBERRY, BANDANA_DOT)
-            } else {
-                (NAVY, TIE_KNOT)
-            };
+        CatAccessory::Bowtie => {
             let (x, y) = a.tie;
             let wing = |s: f32| {
                 head(Piece::Shape {
@@ -434,7 +425,7 @@ fn new_pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
                         To(x + s * 6.0, y + 3.6),
                         Close,
                     ],
-                    fill: fixed(cloth),
+                    fill: fixed(NAVY),
                     edge: Some(1.2),
                 })
             };
@@ -445,15 +436,74 @@ fn new_pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
                     cx: x,
                     cy: y,
                     r: 1.6,
-                    tone: fixed(knot),
+                    tone: fixed(TIE_KNOT),
                 }),
             ]
+        }
+        CatAccessory::Bandana => {
+            let (knot, drop) = bandana_fit(m);
+            bandana_pieces(knot, drop, BANDANA_DOT_R)
+                .into_iter()
+                .map(head)
+                .collect()
         }
         _ => vec![],
     }
 }
 
 const NIGHTCAP_TIP_OCTOPUS: f32 = 6.5;
+
+/// How far the bandana's point hangs below its knot on the sheet.
+const BANDANA_DROP: f32 = 10.0;
+/// The radius of a dot on the bandana.
+const BANDANA_DOT_R: f32 = 0.9;
+/// The bandana's round edge, in the cloth's colour.
+const BANDANA_EDGE: f32 = 1.4;
+
+/// The bandana's knot (grid units) and drop (how far its point hangs below the
+/// knot) on mascot `m`. The box stays at or above 62.2, the depth of the cat
+/// scarf's tail that every clamp family passes; the octopus's point is held
+/// by `BARE_OCTOPUS_INK`; the corgi's knot is lifted 2.5 off its tie so the
+/// point hangs 6 over the chin instead of a flat 3.5 strip.
+pub(crate) fn bandana_fit(m: Mascot) -> ((f32, f32), f32) {
+    let (x, y) = anchors(m).tie;
+    let (lift, drop) = match m {
+        Mascot::Cat => (0.0, 10.0),
+        Mascot::Falk => (0.0, 9.0),
+        Mascot::Octopus => (0.0, 8.5),
+        Mascot::Corgi => (2.5, 6.0),
+    };
+    ((x, y - lift), drop)
+}
+
+/// The sheet's neckerchief knotted at `knot`, its point shortened to `drop`
+/// (the whole shape scaled vertically about the knot), then its three dots.
+fn bandana_pieces((x, y): (f32, f32), drop: f32, dot_r: f32) -> Vec<Piece> {
+    use Seg::{Close, Line, Move, Quad};
+    let s = drop / BANDANA_DROP;
+    let dot = |cx: f32, cy: f32| Piece::Dot {
+        cx,
+        cy,
+        r: dot_r,
+        tone: fixed(BOW_KNOT),
+    };
+    vec![
+        Piece::Shape {
+            segs: vec![
+                Move(x - 15.0, y - 2.5 * s),
+                Quad(x, y + 1.5 * s, x + 15.0, y - 2.5 * s),
+                Line(x + 2.0, y + 8.5 * s),
+                Quad(x, y + 10.0 * s, x - 2.0, y + 8.5 * s),
+                Close,
+            ],
+            fill: fixed(RASPBERRY),
+            edge: Some(BANDANA_EDGE),
+        },
+        dot(x - 5.0, y + 1.5 * s),
+        dot(x + 4.0, y + 2.5 * s),
+        dot(x, y + 5.5 * s),
+    ]
+}
 
 /// The cat's seven accessories, re-placed on the falk or the octopus. Every
 /// piece rides the head (`Anchor::Head`), the glasses the eyes.
@@ -2265,24 +2315,6 @@ mod tests {
         }
     }
 
-    /// Foundation placeholder: track B draws the real neckerchief and
-    /// replaces this test.
-    #[test]
-    fn the_bandana_placeholder_is_the_bow_tie_in_raspberry() {
-        for &m in Mascot::ALL {
-            let b = pieces(m, CatAccessory::Bandana);
-            assert_eq!(bounds_of(&b), bounds_of(&pieces(m, CatAccessory::Bowtie)), "{m:?}");
-            assert!(b.iter().all(|(a, _)| *a == Anchor::Head), "{m:?}");
-            assert!(
-                b.iter().any(|(_, p)| matches!(p, Piece::Shape { fill: Tone::Fixed(RASPBERRY), .. })),
-                "{m:?}"
-            );
-        }
-        assert_eq!(face_half(CatAccessory::Bandana), face_half(CatAccessory::Bowtie));
-        assert!(face_wears(CatAccessory::Bandana, ShapeKind::MediaLyric));
-        assert_eq!(CatAccessory::from_name("bandana"), Some(CatAccessory::Bandana));
-    }
-
     #[test]
     fn every_accessory_has_pieces_on_the_right_anchor() {
         assert!(pieces(Mascot::Cat, CatAccessory::None).is_empty());
@@ -2319,6 +2351,7 @@ mod tests {
             CatAccessory::Nightcap,
             CatAccessory::Scarf,
             CatAccessory::Crown,
+            CatAccessory::Bandana,
         ] {
             assert!(anchors(a).iter().all(|x| *x == Anchor::Head), "{a:?}");
         }
@@ -2755,6 +2788,71 @@ mod tests {
                         p.iter().all(|(a, _)| !matches!(a, Anchor::Ear(_))),
                         "{m:?} {acc:?} rides no ear"
                     );
+                }
+            }
+        }
+    }
+
+    /// The deepest a bandana's box may reach: a hair above the cat scarf
+    /// tail's 62.3, which every clamp family passes.
+    const BANDANA_FLOOR: f32 = 62.2;
+
+    #[test]
+    fn the_cats_bandana_is_the_sheets_neckerchief() {
+        use Seg::{Close, Line, Move, Quad};
+        let dot = |cx, cy| (Anchor::Head, Piece::Dot { cx, cy, r: 0.9, tone: Tone::Fixed(0xF07A9A) });
+        assert_eq!(
+            pieces(Mascot::Cat, CatAccessory::Bandana),
+            vec![
+                (
+                    Anchor::Head,
+                    Piece::Shape {
+                        segs: vec![
+                            Move(17.0, 49.0),
+                            Quad(32.0, 53.0, 47.0, 49.0),
+                            Line(34.0, 60.0),
+                            Quad(32.0, 61.5, 30.0, 60.0),
+                            Close,
+                        ],
+                        fill: Tone::Fixed(0xD23F6A),
+                        edge: Some(1.4),
+                    },
+                ),
+                dot(27.0, 53.0),
+                dot(36.0, 54.0),
+                dot(32.0, 57.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_bandana_hangs_under_the_chin_above_the_floor() {
+        let fits: Vec<_> = Mascot::ALL.iter().map(|m| bandana_fit(*m)).collect();
+        assert_eq!(fits, [((32.0, 51.5), 10.0), ((32.0, 52.5), 9.0), ((32.0, 45.5), 8.5), ((32.0, 55.5), 6.0)]);
+        let want_top = [48.3, 49.55, 42.675, 53.3];
+        let want_bottom = [62.2, 62.2, 54.7, 62.2];
+        let p = painter();
+        for (i, &m) in Mascot::ALL.iter().enumerate() {
+            let ((kx, ky), drop) = bandana_fit(m);
+            let tie = anchors(m).tie;
+            assert_eq!(kx, tie.0, "{m:?}");
+            assert!(ky <= tie.1 && drop >= 6.0 && drop <= 10.0, "{m:?}");
+            let v = pieces(m, CatAccessory::Bandana);
+            assert_eq!(v.len(), 4, "{m:?}");
+            assert!(v.iter().all(|(a, _)| *a == Anchor::Head), "{m:?}");
+            assert!(matches!(v[0].1, Piece::Shape { fill: Tone::Fixed(0xD23F6A), edge: Some(e), .. } if e == 1.4));
+            let (l, t, r, b) = bounds_of(&v);
+            assert!((l - 16.3).abs() < 1e-3 && (r - 47.7).abs() < 1e-3, "{m:?}: {l}..{r}");
+            assert!((t - want_top[i]).abs() < 1e-3, "{m:?}: top {t}");
+            assert!((b - want_bottom[i]).abs() < 1e-3 && b <= BANDANA_FLOOR + 1e-3, "{m:?}: bottom {b}");
+            // The three dots lie wholly on the cloth, however short the point.
+            let built = p.extras(m, CatAccessory::Bandana);
+            let cloth = built[0].geom.as_ref().expect("the shape's path");
+            for (_, piece) in &v[1..] {
+                let Piece::Dot { cx, cy, r, tone } = *piece else { panic!("{m:?}: {piece:?}") };
+                assert_eq!((r, tone), (0.9, Tone::Fixed(0xF07A9A)), "{m:?}");
+                for (x, y) in [(cx - r, cy), (cx + r, cy), (cx, cy - r), (cx, cy + r)] {
+                    assert!(contains(cloth, x, y), "{m:?}: dot edge ({x}, {y}) off the cloth");
                 }
             }
         }
