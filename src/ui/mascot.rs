@@ -1657,6 +1657,19 @@ mod tests {
     }
 
     #[test]
+    fn the_bandana_is_painted_under_every_chin() {
+        use crate::ui::cat_style::bandana_fit;
+        for &m in Mascot::ALL {
+            let ((_, ky), _) = bandana_fit(m);
+            let row = (ky + 2.0) as u32;
+            let with = render(CatLook { mascot: m, accessory: CatAccessory::Bandana, ..CatLook::default() }, Expr::Idle, Pose::default());
+            let without = render(CatLook { mascot: m, ..CatLook::default() }, Expr::Idle, Pose::default());
+            assert_near(px(&with, 32, row), 0xD23F6A);
+            assert_ne!(px(&without, 32, row), px(&with, 32, row), "{m:?}");
+        }
+    }
+
+    #[test]
     fn still_paths_are_built_once_and_moving_arms_are_not_kept() {
         let p = painter();
         let count = || p.mascot_paths.borrow().len();
