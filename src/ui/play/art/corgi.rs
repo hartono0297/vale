@@ -9,6 +9,12 @@
 //! eases the legs in and out instead of snapping them; at 0 or 1 every
 //! value is the sheet's. Its times are ms, `BodyPose::t` is seconds.
 
+use std::f32::consts::PI;
+
+use crate::ui::mascot::{CorgiInk, mix};
+use crate::ui::play::stories::{Draw, circle_segs};
+use crate::ui::robot::Seg;
+
 /// The island floor on the grid: the feet rest on it.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const FLOOR_Y: f32 = 74.0;
@@ -108,12 +114,315 @@ pub fn head_follow(p: &BodyPose) -> Follow {
     Follow { dy, flap }
 }
 
+/// The torso: a soft bean, the chest tucked under the chin (x <= 45) so
+/// nothing sticks out past the head.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn torso() -> Vec<Seg> {
+    vec![
+        Seg::Move(38.0, 41.0),
+        Seg::Cubic(22.0, 37.0, -6.0, 37.0, -20.0, 40.0),
+        Seg::Cubic(-30.0, 42.0, -34.0, 50.0, -32.0, 58.0),
+        Seg::Cubic(-30.0, 65.0, -22.0, 67.0, -14.0, 67.0),
+        Seg::Cubic(0.0, 68.0, 18.0, 68.0, 30.0, 67.0),
+        Seg::Cubic(39.0, 66.0, 45.0, 61.0, 45.0, 53.0),
+        Seg::Cubic(45.0, 47.0, 42.0, 43.0, 38.0, 41.0),
+        Seg::Close,
+    ]
+}
+
+/// `circle_segs` turning the other way round (its y mirrored about the
+/// centre), the way the torso turns.
+fn ccw_circle(c: (f32, f32), r: f32) -> Vec<Seg> {
+    let m = |y: f32| 2.0 * c.1 - y;
+    circle_segs(c, r)
+        .into_iter()
+        .map(|s| match s {
+            Seg::Move(x, y) => Seg::Move(x, m(y)),
+            Seg::Line(x, y) => Seg::Line(x, m(y)),
+            Seg::Quad(a, b, x, y) => Seg::Quad(a, m(b), x, m(y)),
+            Seg::Cubic(a, b, c2, d, x, y) => Seg::Cubic(a, m(b), c2, m(d), x, m(y)),
+            Seg::Close => Seg::Close,
+        })
+        .collect()
+}
+
+/// What the whites and the Merle patches are cut to: the torso and the
+/// round rump, both turning the same way so the nonzero fill covers their
+/// overlap.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn body_clip() -> Vec<Seg> {
+    let mut clip = torso();
+    clip.extend(ccw_circle((-24.0, 52.0), 14.0));
+    clip
+}
+
+/// One leg from its hip `(x0, y0)`: thigh angle `a` (degrees from straight
+/// down, positive toward the rear), knee bend `b` (the shin folds back);
+/// 7.5 + 7.5 units, round ends, the sock on the last half of the shin.
+fn leg(x0: f32, y0: f32, a: f32, b: f32, col: u32, sock: u32) -> [Draw; 2] {
+    let (ra, rb) = (a.to_radians(), (a + b).to_radians());
+    let knee = (x0 - 7.5 * ra.sin(), y0 + 7.5 * ra.cos());
+    let foot = (knee.0 - 7.5 * rb.sin(), knee.1 + 7.5 * rb.cos());
+    let mid = (knee.0 + (foot.0 - knee.0) * 0.5, knee.1 + (foot.1 - knee.1) * 0.5);
+    [
+        Draw::Stroke {
+            path: vec![Seg::Move(x0, y0), Seg::Line(knee.0, knee.1), Seg::Line(mid.0, mid.1)],
+            rgb: col,
+            width: 8.0,
+        },
+        Draw::Stroke { path: vec![Seg::Move(mid.0, mid.1), Seg::Line(foot.0, foot.1)], rgb: sock, width: 8.0 },
+    ]
+}
+
+/// The trot (diagonal pairs): a leg's thigh swing and knee bend at `off`
+/// into the stride; a leg swinging forward bends its knee.
+fn gait_of(p: &BodyPose, off: f32) -> (f32, f32) {
+    let (a, b) = (16.0 + 18.0 * p.speed, 30.0 + 30.0 * p.speed);
+    let q = p.phase + off;
+    (p.gait * a * q.sin(), p.gait * b * (-q.cos()).max(0.0))
+}
+
+/// The sheet's `body`: nine items, bottom first: the far rear leg (upper,
+/// sock), the far front leg (upper, sock), shaded; the torso `Group` (the
+/// rump with its wagging tail stub, the bean, the Merle patches and the
+/// whites cut to the body, tilted by the poses and breathing); the near
+/// rear leg and the near front leg (upper, sock).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn body(p: &BodyPose, ink: CorgiInk) -> Vec<Draw> {
+    let r = rig(p);
+    let far = mix(ink.head, 0x000000, 0.2);
+    let far_sock = mix(ink.white, 0x000000, 0.12);
+    let (nf, ff, nr, fr) = (gait_of(p, 0.0), gait_of(p, PI), gait_of(p, PI), gait_of(p, 0.0));
+    let front_a = |a: f32| a - 80.0 * r.f_p - 42.0 * p.bow;
+    let rear_a = |a: f32| a + 88.0 * r.r_p - 58.0 * p.sit;
+    let rear_b = |b: f32| b * (1.0 - r.r_p) + 118.0 * p.sit;
+    // Hips 55 down: with 7.5 + 7.5 legs and round ends the feet rest on
+    // `FLOOR_Y`, about 10 units of leg under the belly.
+    let y_f = 55.0 + r.bob + r.front_drop;
+    let y_r = 55.0 + r.bob + r.rear_drop;
+    let ty = r.bob + (r.front_drop + r.rear_drop) / 2.0 - 3.0;
+    let breath = (1.0 - p.gait) * 0.012 * (p.t / 0.65).sin();
+    let fast = 22.0 * (p.t / 0.085).sin();
+    let wag_deg = if p.wag { fast } else { 6.0 * (p.t / 0.4).sin() * (1.0 - p.gait) + fast * p.gait };
+
+    let rump = Draw::Group {
+        at: (-14.0, 60.0),
+        rot_deg: 7.0 * p.wiggle,
+        scale: (1.0, 1.0),
+        pivot: (-14.0, 60.0),
+        items: vec![
+            Draw::Group {
+                at: (-35.0, 46.0),
+                rot_deg: wag_deg,
+                scale: (1.0, 1.0),
+                pivot: (-35.0, 46.0),
+                items: vec![Draw::Ellipse { c: (-39.0, 43.5), r: (5.6, 4.6), rgb: ink.head }],
+            },
+            Draw::Ellipse { c: (-24.0, 52.0), r: (14.0, 14.0), rgb: ink.head },
+        ],
+    };
+    let mut inner = vec![rump, Draw::Fill { path: torso(), rgb: ink.head }];
+    if let Some(patch) = ink.patch {
+        inner.push(Draw::Clipped {
+            clip: body_clip(),
+            items: vec![
+                Draw::Ellipse { c: (-10.0, 44.0), r: (9.0, 5.0), rgb: patch },
+                Draw::Ellipse { c: (-28.0, 53.0), r: (5.0, 4.0), rgb: patch },
+                Draw::Ellipse { c: (13.0, 43.0), r: (5.0, 3.0), rgb: patch },
+            ],
+        });
+    }
+    // White trousers, belly and chest.
+    inner.push(Draw::Clipped {
+        clip: body_clip(),
+        items: vec![
+            Draw::Ellipse { c: (-29.0, 61.0), r: (8.5, 6.5), rgb: ink.white },
+            Draw::Ellipse { c: (8.0, 67.0), r: (24.0, 4.0), rgb: ink.white },
+            Draw::Ellipse { c: (38.0, 58.0), r: (10.0, 9.0), rgb: ink.white },
+        ],
+    });
+    let torso_group = Draw::Group {
+        at: (8.0, 56.0 + ty),
+        rot_deg: r.tilt_deg,
+        scale: (1.0, 1.0),
+        pivot: (8.0, 56.0),
+        items: vec![Draw::Group {
+            at: (8.0, 62.0),
+            rot_deg: 0.0,
+            scale: (1.0, 1.0 + breath),
+            pivot: (8.0, 62.0),
+            items: inner,
+        }],
+    };
+
+    let [far_rear, far_rear_sock] = leg(-15.0, y_r, rear_a(fr.0), rear_b(fr.1), far, far_sock);
+    let [far_front, far_front_sock] = leg(33.0, y_f, front_a(ff.0), ff.1 * (1.0 - r.f_p), far, far_sock);
+    let [near_rear, near_rear_sock] = leg(-23.0, y_r, rear_a(nr.0), rear_b(nr.1), ink.head, ink.white);
+    let [near_front, near_front_sock] = leg(25.0, y_f, front_a(nf.0), nf.1 * (1.0 - r.f_p), ink.head, ink.white);
+    vec![
+        far_rear,
+        far_rear_sock,
+        far_front,
+        far_front_sock,
+        torso_group,
+        near_rear,
+        near_rear_sock,
+        near_front,
+        near_front_sock,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::CorgiColor;
+    use crate::ui::mascot::{corgi_ink, mix};
 
     fn close(a: f32, b: f32) {
         assert!((a - b).abs() < 1e-4, "{a} != {b}")
+    }
+
+    /// The last point of a stroke: a sock's foot.
+    fn end(d: &Draw) -> (f32, f32) {
+        let Draw::Stroke { path, .. } = d else { panic!("{d:?}") };
+        match path.last() {
+            Some(Seg::Line(x, y)) => (*x, *y),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn near(p: (f32, f32), q: (f32, f32)) {
+        assert!((p.0 - q.0).abs() < 1e-3 && (p.1 - q.1).abs() < 1e-3, "{p:?} != {q:?}")
+    }
+
+    /// Every fill colour, groups and clips opened.
+    fn fills(d: &Draw, out: &mut Vec<u32>) {
+        match d {
+            Draw::Fill { rgb, .. } | Draw::Ellipse { rgb, .. } => out.push(*rgb),
+            Draw::Group { items, .. } | Draw::Clipped { items, .. } => items.iter().for_each(|i| fills(i, out)),
+            _ => {}
+        }
+    }
+
+    /// Twice the signed area of each figure of `path` by its end points.
+    fn areas(path: &[Seg]) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut pts: Vec<(f32, f32)> = Vec::new();
+        let close_figure = |pts: &mut Vec<(f32, f32)>, out: &mut Vec<f32>| {
+            if pts.len() > 2 {
+                let n = pts.len();
+                out.push((0..n).map(|i| {
+                    let (a, b) = (pts[i], pts[(i + 1) % n]);
+                    a.0 * b.1 - b.0 * a.1
+                }).sum());
+            }
+            pts.clear();
+        };
+        for seg in path {
+            match *seg {
+                Seg::Move(x, y) => {
+                    close_figure(&mut pts, &mut out);
+                    pts.push((x, y));
+                }
+                Seg::Line(x, y) | Seg::Quad(_, _, x, y) | Seg::Cubic(_, _, _, _, x, y) => pts.push((x, y)),
+                Seg::Close => {}
+            }
+        }
+        close_figure(&mut pts, &mut out);
+        out
+    }
+
+    #[test]
+    fn standing_the_feet_rest_on_the_floor() {
+        let b = body(&BodyPose::STAND, corgi_ink(CorgiColor::Jeruk));
+        assert_eq!(b.len(), 9);
+        assert!(matches!(b[4], Draw::Group { .. }));
+        for i in [1, 3, 6, 8] {
+            let r = b[i].bounds();
+            assert!((r.y + r.h - FLOOR_Y).abs() < 1e-3, "leg {i}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn the_trot_moves_the_legs_in_diagonal_pairs() {
+        let p = BodyPose { phase: std::f32::consts::FRAC_PI_2, gait: 1.0, speed: 0.6, ..BodyPose::STAND };
+        let b = body(&p, corgi_ink(CorgiColor::Jeruk));
+        // Near front with far rear (back), near rear with far front (forward).
+        near(end(&b[8]), (18.236_84, 67.128_79));
+        near(end(&b[1]), (-21.763_16, 67.128_79));
+        near(end(&b[6]), (-16.236_84, 67.128_79));
+        near(end(&b[3]), (39.763_16, 67.128_79));
+    }
+
+    #[test]
+    fn a_leg_swinging_forward_bends_its_knee() {
+        let p = BodyPose { phase: std::f32::consts::PI, gait: 1.0, speed: 0.6, ..BodyPose::STAND };
+        let b = body(&p, corgi_ink(CorgiColor::Jeruk));
+        let Draw::Stroke { path, .. } = &b[7] else { panic!() };
+        assert!(matches!(path[1], Seg::Line(x, y) if (x - 25.0).abs() < 1e-3 && (y - 62.5).abs() < 1e-3), "{path:?}");
+        near(end(&b[8]), (19.426_41, 67.518_48));
+        near(end(&b[3]), (33.0, 70.0));
+    }
+
+    #[test]
+    fn the_far_legs_are_shaded_and_every_leg_has_a_white_sock() {
+        let ink = corgi_ink(CorgiColor::Karamel);
+        let b = body(&BodyPose::STAND, ink);
+        let rgb = |d: &Draw| match d {
+            Draw::Stroke { rgb, width, .. } => {
+                assert_eq!(*width, 8.0);
+                *rgb
+            }
+            _ => panic!("{d:?}"),
+        };
+        assert_eq!([rgb(&b[0]), rgb(&b[2])], [mix(ink.head, 0, 0.2); 2]);
+        assert_eq!([rgb(&b[1]), rgb(&b[3])], [mix(ink.white, 0, 0.12); 2]);
+        assert_eq!([rgb(&b[5]), rgb(&b[7])], [ink.head; 2]);
+        assert_eq!([rgb(&b[6]), rgb(&b[8])], [ink.white; 2]);
+    }
+
+    #[test]
+    fn the_body_wears_every_coat() {
+        for c in CorgiColor::ALL.iter().copied() {
+            let ink = corgi_ink(c);
+            let mut rgb = Vec::new();
+            body(&BodyPose::STAND, ink).iter().for_each(|d| fills(d, &mut rgb));
+            assert!(rgb.contains(&ink.head) && rgb.contains(&ink.white), "{c:?}: {rgb:x?}");
+            assert_eq!(ink.patch.is_some_and(|p| rgb.contains(&p)), ink.patch.is_some(), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn the_whites_and_the_patches_are_cut_to_the_body() {
+        // Both figures of the clip turn the same way, so nonzero fills their overlap.
+        let a = areas(&body_clip());
+        assert_eq!(a.len(), 2);
+        assert!(a[0] * a[1] > 0.0, "{a:?}");
+        // Every clipped group in the torso is cut by exactly that clip.
+        let b = body(&BodyPose::STAND, corgi_ink(CorgiColor::Merle));
+        let mut clips = 0;
+        fn walk(d: &Draw, n: &mut usize) {
+            match d {
+                Draw::Clipped { clip, .. } => {
+                    assert_eq!(*clip, body_clip());
+                    *n += 1
+                }
+                Draw::Group { items, .. } => items.iter().for_each(|i| walk(i, n)),
+                _ => {}
+            }
+        }
+        walk(&b[4], &mut clips);
+        assert_eq!(clips, 2, "the Merle patches and the whites");
+    }
+
+    #[test]
+    fn nothing_pokes_out_under_the_chin() {
+        let p = crate::ui::play::stories::path_box(&torso(), 0.0);
+        assert!(p.x + p.w <= 45.0 + 1e-4, "{p:?}");
+        for pose in [BodyPose::STAND, BodyPose { sploot: 1.0, ..BodyPose::STAND }] {
+            let r = body(&pose, corgi_ink(CorgiColor::Jeruk))[4].bounds();
+            assert!(r.x + r.w <= 46.0, "{pose:?}: {r:?}");
+        }
     }
 
     #[test]
