@@ -2705,7 +2705,8 @@ impl Renderer {
     }
 
     /// Glass content: frost draws on the light glass palette and smoke on
-    /// the island's own (the palette on entry). While panel content is drawn
+    /// the island's own, the dark one `paint_island` noted (the palette on
+    /// entry when none was noted). While panel content is drawn
     /// that palette goes on the panel as it is; otherwise the small states
     /// get it checked against the tint as drawn over the worst pixel under
     /// their shape. Returns the palette for the caller to put in place.
@@ -2714,7 +2715,9 @@ impl Renderer {
         let rgb = p.tint_rgb(g.smoke);
         let own = match p {
             glass::Polarity::Frost => theme::glass_palette(g.accent),
-            glass::Polarity::Smoke => self.palette,
+            // Not `self.palette`: a second call in the same paint would find
+            // the light palette the first one put in place.
+            glass::Polarity::Smoke => self.dark_palette.get().unwrap_or(self.palette),
         };
         let behind = mix(g.small_worst, rgb, g.tint);
         let under = if panel { mix(g.panel_worst, rgb, g.panel_tint) } else { behind };
@@ -5932,7 +5935,9 @@ const RAISED_SMOKE_HOLD: f32 = 4.6;
 /// judged against it rather than against the bare glass.
 const GLASS_WASH_MIN: f32 = 0.02;
 /// Contrast kept over the bar when pulling a glyph colour toward one that
-/// reads on the glass.
+/// reads on the glass. The tint is solved for `glass::GLASS_TARGET` (4.8) on
+/// bare glass, so the 4.9 bar this makes for text pulls the ink a little
+/// further only on the thinnest tints.
 const GLASS_INK_HEADROOM: f32 = 0.4;
 
 /// How dark the shadow under a see-through island's text is at full strength:
@@ -8492,11 +8497,12 @@ mod tests {
         let cut = (split / step).round() as u32;
         let px = |rgb: u32| [rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8, 255];
         let bgra: Vec<u8> = (0..512u32).flat_map(|x| px(if x < cut { left } else { right })).collect();
+        let e = glass::extremes(&bgra);
         Backdrop {
             w: 512,
             h: 1,
-            darkest: glass::darkest(&bgra),
-            lightest: glass::lightest(&bgra),
+            darkest: e.darkest,
+            lightest: e.lightest,
             bgra,
             origin: (0, 0),
             step,

@@ -2,6 +2,8 @@
 //! backdrop blur pipeline, the small-state tint, what a frame asks of the
 //! renderer and the screen rect a capture covers.
 
+use std::sync::LazyLock;
+
 use super::geometry::ShapeRect;
 use super::mascot::mix;
 use crate::theme::{Accent, Palette};
@@ -194,11 +196,65 @@ pub struct GlassFrame {
     pub accent: Accent,
 }
 
+/// What the tints of a frame are made from: the polarity, the small shape's
+/// and the panel's backdrop extremes, the smoke colour and the tint slider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TintKey {
+    pub polarity: Polarity,
+    pub small: Option<Extremes>,
+    pub panel: Option<Extremes>,
+    pub smoke: u32,
+    pub slider: u8,
+}
+
+/// The tints and worst pixels of a glass frame, made once per `TintKey`, so a
+/// frame that changes none of it runs no `need` loop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tints {
+    pub key: TintKey,
+    pub tint: f32,
+    pub panel_tint: f32,
+    pub small_worst: u32,
+    pub panel_worst: u32,
+}
+
+impl Tints {
+    /// The panel falls back to the small extremes, and with no backdrop yet
+    /// both tints are the polarity's floor or the slider, made for the worst
+    /// pixel the polarity could meet (black under frost, white under smoke).
+    pub fn new(key: TintKey) -> Tints {
+        let TintKey { polarity, small, panel, smoke, slider } = key;
+        let bare = polarity.floor().max(f32::from(slider) / 100.0);
+        let unknown = match polarity {
+            Polarity::Smoke => 0xFFFFFF,
+            Polarity::Frost => 0x000000,
+        };
+        let small_worst = small.map_or(unknown, |e| worst(polarity, e));
+        let panel = panel.or(small);
+        Tints {
+            key,
+            tint: small.map_or(bare, |e| tint(polarity, e, smoke, false, slider)),
+            panel_tint: panel.map_or(bare, |e| tint(polarity, e, smoke, true, slider)),
+            small_worst,
+            panel_worst: panel.map_or(small_worst, |e| worst(polarity, e)),
+        }
+    }
+
+    /// The tints for `key`: the ones in `cache` when they were made for it,
+    /// else made now and left in `cache`.
+    pub fn cached(cache: &mut Option<Tints>, key: TintKey) -> Tints {
+        match *cache {
+            Some(t) if t.key == key => t,
+            _ => *cache.insert(Tints::new(key)),
+        }
+    }
+}
+
 /// What a frame asks of the renderer for Kaca: nothing at share 0 or for
 /// Jadi muka. The tints come from the small shape's and the panel's backdrop
-/// extremes; the panel falls back to the small ones, and with no backdrop
-/// yet both are the polarity's floor or the slider, made for the worst pixel
-/// the polarity could meet (black under frost, white under smoke).
+/// extremes (`Tints::new`). The island and the demo draw through
+/// `frame_of` with cached tints; this is the plain form the tests read.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn frame(
     share: f32,
@@ -213,21 +269,23 @@ pub fn frame(
     if share <= 0.0 || face {
         return None;
     }
-    let bare = polarity.floor().max(f32::from(glass_tint) / 100.0);
-    let unknown = match polarity {
-        Polarity::Smoke => 0xFFFFFF,
-        Polarity::Frost => 0x000000,
-    };
-    let small_worst = small.map_or(unknown, |e| worst(polarity, e));
-    let panel = panel.or(small);
+    let key = TintKey { polarity, small, panel, smoke, slider: glass_tint };
+    frame_of(share, face, &Tints::new(key), accent)
+}
+
+/// `frame` from tints made before (`Tints::cached`).
+pub fn frame_of(share: f32, face: bool, t: &Tints, accent: Accent) -> Option<GlassFrame> {
+    if share <= 0.0 || face {
+        return None;
+    }
     Some(GlassFrame {
         share,
-        polarity,
-        tint: small.map_or(bare, |e| tint(polarity, e, smoke, false, glass_tint)),
-        panel_tint: panel.map_or(bare, |e| tint(polarity, e, smoke, true, glass_tint)),
-        small_worst,
-        panel_worst: panel.map_or(small_worst, |e| worst(polarity, e)),
-        smoke,
+        polarity: t.key.polarity,
+        tint: t.tint,
+        panel_tint: t.panel_tint,
+        small_worst: t.small_worst,
+        panel_worst: t.panel_worst,
+        smoke: t.key.smoke,
         accent,
     })
 }
@@ -309,7 +367,7 @@ pub fn extremes_within(b: &Backdrop, rect: ScreenRect) -> Extremes {
             b.bgra[row].chunks_exact(4)
         })
     };
-    Extremes { darkest: darkest_of(rows()), lightest: lightest_of(rows()) }
+    extremes_of(rows())
 }
 
 /// Per-pass box radius in downscaled pixels for the blur slider.
@@ -387,41 +445,38 @@ pub fn grade(bgra: &mut [u8], saturate: f32, brighten: f32) {
     }
 }
 
-/// 0xRRGGBB of the pixel with the lowest relative luminance.
-pub fn darkest(bgra: &[u8]) -> u32 {
-    darkest_of(bgra.chunks_exact(4))
+/// The darkest and the lightest pixel of BGRA bytes; both 0 when empty.
+pub fn extremes(bgra: &[u8]) -> Extremes {
+    extremes_of(bgra.chunks_exact(4))
 }
 
-/// 0xRRGGBB of the pixel with the highest relative luminance.
-pub fn lightest(bgra: &[u8]) -> u32 {
-    lightest_of(bgra.chunks_exact(4))
-}
-
-/// `lightest` over BGRA pixels.
-fn lightest_of<'a>(pixels: impl Iterator<Item = &'a [u8]>) -> u32 {
-    extreme_of(pixels, true)
-}
-
-/// `darkest` over BGRA pixels.
-fn darkest_of<'a>(pixels: impl Iterator<Item = &'a [u8]>) -> u32 {
-    extreme_of(pixels, false)
-}
-
-/// The pixel with the lowest luminance, or with `max` the highest.
-fn extreme_of<'a>(pixels: impl Iterator<Item = &'a [u8]>, max: bool) -> u32 {
-    let lin = |c: u8| {
-        let s = c as f32 / 255.0;
+/// sRGB bytes as linear light, made once: the extremes scan reads three per
+/// pixel, and a table costs far less than three `powf` calls.
+static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let s = i as f32 / 255.0;
         if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
-    };
-    let sign = if max { -1.0 } else { 1.0 };
-    let mut best = (f32::MAX, 0u32);
+    })
+});
+
+/// The pixels with the lowest and the highest relative luminance, in one
+/// pass; the first one wins a tie.
+fn extremes_of<'a>(pixels: impl Iterator<Item = &'a [u8]>) -> Extremes {
+    let lin = &*LINEAR;
+    let (mut lo, mut hi) = ((f32::MAX, 0u32), (f32::MIN, 0u32));
     for p in pixels {
-        let l = sign * (0.2126 * lin(p[2]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[0]));
-        if l < best.0 {
-            best = (l, (p[2] as u32) << 16 | (p[1] as u32) << 8 | p[0] as u32);
+        let l = 0.2126 * lin[p[2] as usize] + 0.7152 * lin[p[1] as usize] + 0.0722 * lin[p[0] as usize];
+        if l < lo.0 || l > hi.0 {
+            let rgb = (p[2] as u32) << 16 | (p[1] as u32) << 8 | p[0] as u32;
+            if l < lo.0 {
+                lo = (l, rgb);
+            }
+            if l > hi.0 {
+                hi = (l, rgb);
+            }
         }
     }
-    best.1
+    Extremes { darkest: lo.1, lightest: hi.1 }
 }
 
 /// The panel palette for a small glass state over `behind` (the tinted
@@ -492,7 +547,7 @@ pub fn build_backdrop(shot: &[u8], w: u32, h: u32, origin: (i32, i32), glass_blu
     let (bw, bh, mut bgra) = downscale(shot, w, h, DOWNSCALE);
     box_blur3(&mut bgra, bw, bh, blur_radius(glass_blur));
     grade(&mut bgra, SATURATE, BRIGHTEN);
-    let (darkest, lightest) = (darkest(&bgra), lightest(&bgra));
+    let Extremes { darkest, lightest } = extremes(&bgra);
     Backdrop { w: bw, h: bh, bgra, origin, step: DOWNSCALE as f32, darkest, lightest, generation }
 }
 
@@ -750,12 +805,77 @@ mod tests {
     }
 
     #[test]
+    fn the_linear_table_matches_the_srgb_curve() {
+        for (i, &got) in LINEAR.iter().enumerate() {
+            let s = i as f32 / 255.0;
+            let want = if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
+            assert!((got - want).abs() < 1e-6, "{i}: {got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn one_pass_finds_both_extremes() {
+        // The slow reference: the luminance of every pixel, scanned twice.
+        let lum = |p: &[u8]| {
+            let lin = |c: u8| {
+                let s = c as f32 / 255.0;
+                if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(p[2]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[0])
+        };
+        let rgb = |p: &[u8]| (p[2] as u32) << 16 | (p[1] as u32) << 8 | p[0] as u32;
+        let px = sample_backdrop(97, 41);
+        let pick = |better: fn(f32, f32) -> bool| {
+            let mut best: Option<(f32, u32)> = None;
+            for p in px.chunks_exact(4) {
+                if best.is_none_or(|(l, _)| better(lum(p), l)) {
+                    best = Some((lum(p), rgb(p)));
+                }
+            }
+            best.unwrap().1
+        };
+        let want = Extremes { darkest: pick(|a, b| a < b), lightest: pick(|a, b| a > b) };
+        assert_eq!(extremes(&px), want);
+        assert_eq!(extremes(&[]), Extremes { darkest: 0, lightest: 0 });
+    }
+
+    #[test]
+    fn tints_are_made_once_per_key() {
+        let small = Extremes { darkest: 0x000000, lightest: 0x404040 };
+        let key = TintKey { polarity: Polarity::Frost, small: Some(small), panel: None, smoke: SMOKE_RGB, slider: 20 };
+        let mut cache = None;
+        let made = Tints::cached(&mut cache, key);
+        assert_eq!(made, Tints::new(key));
+        assert_eq!(cache, Some(made));
+        // The same key hands back what is cached, untouched.
+        let marked = Tints { tint: 0.5, ..made };
+        cache = Some(marked);
+        assert_eq!(Tints::cached(&mut cache, key), marked);
+        // Any change of key makes them again.
+        for other in [
+            TintKey { polarity: Polarity::Smoke, ..key },
+            TintKey { small: None, ..key },
+            TintKey { panel: Some(small), ..key },
+            TintKey { smoke: 0x101010, ..key },
+            TintKey { slider: 21, ..key },
+        ] {
+            cache = Some(marked);
+            assert_eq!(Tints::cached(&mut cache, other), Tints::new(other));
+        }
+        // A frame from cached tints is the frame `frame` makes.
+        let acc = crate::theme::Accent::Sage;
+        assert_eq!(frame_of(0.4, false, &made, acc), frame(0.4, false, 20, Polarity::Frost, Some(small), None, SMOKE_RGB, acc));
+        assert_eq!(frame_of(0.0, false, &made, acc), None);
+        assert_eq!(frame_of(1.0, true, &made, acc), None);
+    }
+
+    #[test]
     fn build_backdrop_records_the_lightest() {
         let mut px = [60u8, 60, 60, 255].repeat(16 * 16);
         for y in 0..8 { for x in 0..8 { let o = (y * 16 + x) * 4; px[o..o + 3].copy_from_slice(&[240, 240, 240]); } }
         let b = build_backdrop(&px, 16, 16, (0, 0), 8, 1);
         assert!(contrast(b.lightest, 0x000000) > contrast(b.darkest, 0x000000));
-        assert_eq!(b.lightest, lightest(&b.bgra));
+        assert_eq!(b.lightest, extremes(&b.bgra).lightest);
     }
 
     #[test]

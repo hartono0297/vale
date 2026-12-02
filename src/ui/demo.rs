@@ -3194,6 +3194,8 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
     let mut glass_gen = 0u64;
     // Smoke or frost, held across frames as `App::glass_polarity` is.
     let mut glass_polarity: Option<glass::Polarity> = None;
+    // The tints made for the last frame (as `App::glass_tints`).
+    let mut glass_tints: Option<glass::Tints> = None;
     // `DI_REC_MENU=mic` (or `system`): once the Rekam page is drawn, that
     // device's dropdown opens under its name, as a click does in the app.
     let mut rec_menu = match name("DI_REC_MENU").as_str() {
@@ -3893,16 +3895,16 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     let minute = scene.clock.and_then(|c| c.chars().last());
                     demo_play(scene.play, style, shape, cat, layout, minute)
                 }),
-                glass: glass::frame(
-                    glass_share,
-                    face,
-                    glass_tint,
-                    glass_polarity.unwrap_or(glass::Polarity::Frost),
-                    glass_extremes.map(|(small, _)| small),
-                    glass_extremes.and_then(|(_, panel)| panel),
-                    palette.surface,
-                    accent,
-                ),
+                glass: {
+                    let key = glass::TintKey {
+                        polarity: glass_polarity.unwrap_or(glass::Polarity::Frost),
+                        small: glass_extremes.map(|(small, _)| small),
+                        panel: glass_extremes.and_then(|(_, panel)| panel),
+                        smoke: palette.surface,
+                        slider: glass_tint,
+                    };
+                    glass::frame_of(glass_share, face, &glass::Tints::cached(&mut glass_tints, key), accent)
+                },
             };
             if let Err(error) = renderer.draw(&win, style, shape, &frame, opacity) {
                 eprintln!("demo: draw failed: {error}");

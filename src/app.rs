@@ -632,6 +632,8 @@ pub fn run(media_log_flag: bool, start: Start) {
             glass_panel: None,
             glass_polarity: None,
             glass_decided: None,
+            glass_smoke: None,
+            glass_tints: None,
             under: glass_env::Under::default(),
             last_capture: None,
             glass_env: glass_policy::Env {
@@ -1167,6 +1169,13 @@ struct App {
     /// The backdrop generation the polarity was last decided on
     /// (`glass_decides`).
     glass_decided: Option<u64>,
+    /// The island surface colour that decision was made under: smoke tints
+    /// with it, so a new one (Settings, or a coat behind an Auto surface)
+    /// decides afresh (`glass_smoke_moved`).
+    glass_smoke: Option<u32>,
+    /// The last glass tints made, with what they were made from, so a frame
+    /// that changes none of it does not solve them again.
+    glass_tints: Option<glass::Tints>,
     under: glass_env::Under,
     last_capture: Option<Instant>,
     /// What makes Kaca draw as Solid (transparency off, high contrast,
@@ -8184,10 +8193,15 @@ impl App {
     /// decide, under the rects `glass_rects` picks. The blur's margin round
     /// either does not count. Each is read only when the backdrop or its rect
     /// changed, and the polarity is decided again only for a new backdrop on
-    /// a settled island (`glass_decides`). Without a backdrop the held rects
-    /// stay, so a panel that gets its first backdrop while open still knows
-    /// the small state's.
+    /// a settled island (`glass_decides`), or afresh under a new island
+    /// surface (`glass_smoke_moved`). Without a backdrop the held rects stay,
+    /// so a panel that gets its first backdrop while open still knows the
+    /// small state's.
     fn sync_glass_extremes(&mut self, settled: bool) {
+        let smoke = theme::island_palette(&self.config).surface;
+        if glass_smoke_moved(self.glass_smoke, smoke) {
+            self.forget_glass_polarity();
+        }
         let (Some(b), Some(win)) = (self.backdrop.as_deref(), self.win.as_ref()) else {
             return;
         };
@@ -8212,9 +8226,9 @@ impl App {
         let on = if rects.decide_on == small.1 { small } else { panel.unwrap_or(small) };
         let (generation, _, extremes) = on;
         if glass_decides(self.glass_polarity, self.glass_decided, generation, settled) {
-            let smoke = theme::island_palette(&self.config).surface;
             self.glass_polarity = Some(glass::decide(extremes, smoke, self.glass_polarity));
             self.glass_decided = Some(generation);
+            self.glass_smoke = Some(smoke);
         }
         self.glass_small = Some(small);
         self.glass_panel = panel;
@@ -8225,6 +8239,7 @@ impl App {
     fn forget_glass_polarity(&mut self) {
         self.glass_polarity = None;
         self.glass_decided = None;
+        self.glass_smoke = None;
         self.glass_small = None;
         self.glass_panel = None;
     }
@@ -8260,17 +8275,22 @@ impl App {
         let palette = theme::island_palette(&self.config);
         // Kaca: the glass layer goes over the fill, which keeps its alpha
         // (1 for the panel, `view_fill` for the rest); no text shadow on it.
-        let glass = glass::frame(
-            self.glass_at(now),
-            self.notch_style() == NotchStyle::Face,
-            self.config.glass_tint,
-            // Before the first decision: frost, the shipped look.
-            self.glass_polarity.unwrap_or(Polarity::Frost),
-            self.glass_small.map(|(_, _, e)| e),
-            self.glass_panel.map(|(_, _, e)| e),
-            palette.surface,
-            self.config.accent,
-        );
+        let share = self.glass_at(now);
+        let face = self.notch_style() == NotchStyle::Face;
+        let glass = if share > 0.0 && !face {
+            let key = glass::TintKey {
+                // Before the first decision: frost, the shipped look.
+                polarity: self.glass_polarity.unwrap_or(Polarity::Frost),
+                small: self.glass_small.map(|(_, _, e)| e),
+                panel: self.glass_panel.map(|(_, _, e)| e),
+                smoke: palette.surface,
+                slider: self.config.glass_tint,
+            };
+            let tints = glass::Tints::cached(&mut self.glass_tints, key);
+            glass::frame_of(share, face, &tints, self.config.accent)
+        } else {
+            None
+        };
         let look = CatLook::of(&self.config);
         let state = &self.state;
         let cwd = self.cli_cwd.to_string_lossy();
@@ -9585,6 +9605,13 @@ fn glass_rects(scene: GlassScene, held: (Option<ScreenRect>, Option<ScreenRect>)
 /// than a thicker tint.
 fn glass_decides(held: Option<Polarity>, decided: Option<u64>, generation: u64, settled: bool) -> bool {
     held.is_none() || (settled && decided != Some(generation))
+}
+
+/// Whether the held polarity was decided under another island surface than
+/// `smoke`. It is then forgotten, not kept by the hysteresis: the needs it
+/// was weighed by no longer hold.
+fn glass_smoke_moved(decided_under: Option<u32>, smoke: u32) -> bool {
+    decided_under.is_some_and(|s| s != smoke)
 }
 
 /// The screen rect a backdrop for `shape` (logical px in `win`) covers:
@@ -14601,6 +14628,17 @@ mod tests {
         // Nothing held yet: decided at once, even mid-morph.
         assert!(glass_decides(None, None, 3, false));
         assert!(glass_decides(None, Some(3), 3, false));
+    }
+
+    #[test]
+    fn a_new_island_surface_forgets_the_glass_polarity() {
+        let espresso = theme::island(theme::Accent::default(), theme::Surface::Espresso).surface;
+        let sea = theme::island(theme::Accent::default(), theme::Surface::Sea).surface;
+        assert_ne!(espresso, sea);
+        assert!(glass_smoke_moved(Some(espresso), sea));
+        assert!(!glass_smoke_moved(Some(espresso), espresso));
+        // Nothing decided yet: nothing to forget.
+        assert!(!glass_smoke_moved(None, sea));
     }
 
     #[test]
