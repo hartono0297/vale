@@ -423,11 +423,16 @@ html[data-mascot="falk"] .u-falk, html[data-mascot="octo"] .u-octo, html[data-ma
 .face-marks { flex: none; overflow: visible; fill: var(--n-ink, #17120F); }
 .face-marks g { display: none; }
 .face-marks .fm-cat { display: inline; fill: var(--eye); }
-html[data-mascot="falk"] .face-marks .fm-cat, html[data-mascot="octo"] .face-marks .fm-cat { display: none; }
-html[data-mascot="falk"] .face-marks .fm-falk, html[data-mascot="octo"] .face-marks .fm-octo { display: inline; }
+html[data-mascot="falk"] .face-marks .fm-cat, html[data-mascot="octo"] .face-marks .fm-cat, html[data-mascot="corgi"] .face-marks .fm-cat { display: none; }
+html[data-mascot="falk"] .face-marks .fm-falk, html[data-mascot="octo"] .face-marks .fm-octo, html[data-mascot="corgi"] .face-marks .fm-corgi { display: inline; }
 .face-marks .fm-cheek { fill: var(--fk-cheek); }
 .face-marks .fm-beak { fill: #D9978F; }
 .face-marks .fm-spot { fill: var(--oc-spot); }
+/* The corgi's marks: the blaze and chin in its white, cheek blush, and the Merle
+   patches (opacity 0 on the other coats); the eyes take the ink like the others. */
+.face-marks .fm-white { fill: var(--cg-white); }
+.face-marks .fm-blush { fill: var(--cg-blush); }
+.face-marks .fm-patch { fill: var(--cg-patch); opacity: var(--cg-pa); }
 html:is([data-notch-style="gradient"], [data-notch-style="face"]) #notch:not(.is-open) {
   background: linear-gradient(to bottom, var(--notch-bg) 0 28%, var(--n-bottom, var(--notch-bg)) 100%);
 }
@@ -439,7 +444,7 @@ html[data-notch-style="face"] #notch[data-state="idle"]:not(.is-open) .clock { c
 /* The cream focus ring would vanish on a light face (1.00 on Calico); the face ink holds 4.5:1 on every fill. */
 html[data-notch-style="face"] #notch[data-state="idle"]:not(.is-open) .notch-face:focus-visible { outline-color: var(--n-ink); }
 /* Calico patches, clipped by the notch like the app's face. */
-html[data-notch-style="face"]:not([data-mascot="falk"], [data-mascot="octo"]) #notch[data-state="idle"]:not(.is-open) .face-patch { display: block; opacity: var(--pa, 0); }
+html[data-notch-style="face"]:not([data-mascot="falk"], [data-mascot="octo"], [data-mascot="corgi"]) #notch[data-state="idle"]:not(.is-open) .face-patch { display: block; opacity: var(--pa, 0); }
 .face-patch { position: absolute; border-radius: 50%; pointer-events: none; }
 .fp-a { left: -8px; top: -10px; width: 26px; height: 26px; background: #E2683C; }
 .fp-b { right: -8px; bottom: -10px; width: 22px; height: 22px; background: #2B2420; }
