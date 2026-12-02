@@ -13,6 +13,9 @@ pilihan 1") and the **gurita duduk** (sitting octopus). Spec:
 `docs/superpowers/specs/2026-11-12-maskot-falk-gurita-design.md`, plan:
 `docs/superpowers/plans/2026-11-12-maskot-falk-gurita.md`.
 
+A fourth mascot, the corgi, followed on 2026-12-02 and uses everything
+described here: [[maskot-corgi]].
+
 ## What the owner rejected on the way
 
 - Bird round 1: a round yellow bird with a tuft and stubby wings read as a
@@ -26,14 +29,16 @@ pilihan 1") and the **gurita duduk** (sitting octopus). Spec:
 
 ## How it is built
 
-- Config: `mascot` (Cat, Falk, Octopus; default Cat), `falk_color` (Lutino,
-  Grey (shown as Kuning since 2026-11-21), WhiteFace), `octopus_color` (Coral, Red, Purple, Blue), lenient, at
+- Config: `mascot` (Cat, Falk, Octopus, Corgi; default Cat), `falk_color` (Lutino,
+  Grey (shown as Kuning since 2026-11-21), WhiteFace), `octopus_color` (Coral, Red, Purple, Blue),
+  `corgi_color` (Jeruk, Karamel, Merle, Krem; 2026-12-02), lenient, at
   the end of `Config`, island-owned. `cat_color` and `cat_accessory` keep their
   keys; each mascot keeps its own coat, the accessory is shared.
 - `theme::Coat` (`from_parts`, `of`, `all_of`) is the one mapping;
   `Surface::resolve(coat, robot_on)`: Falk Lutino → Espresso, Grey → Night,
   WhiteFace → Plum; Octopus Coral → Espresso, Red → Graphite, Purple → Night,
-  Blue → Sea. Auto never gives Terminal.
+  Blue → Sea; Corgi Jeruk → Night, Karamel → Sea, Merle → Night, Krem → Plum.
+  Auto never gives Terminal.
 - Geometry and painters: `src/ui/mascot.rs` (pure data, the `impl
   RobotPainter` block for the two bodies, `mascot_box` for the see-through
   halo). `RobotPainter::paint` keeps one path: rim, calico and paws are the
@@ -55,7 +60,8 @@ pilihan 1") and the **gurita duduk** (sitting octopus). Spec:
 - Accessories: `cat_style::pieces(mascot, accessory)` with per-mascot
   `anchors`; the cat's seven pieces are byte-for-byte as before (a literal
   copy in the test). New for every mascot: Headphone, Sailor (Topi pelaut),
-  Bowtie (Dasi kupu-kupu), appended to `CatAccessory`. See [[cat-accessories]].
+  Bowtie (Dasi kupu-kupu), appended to `CatAccessory`; Bandana followed for
+  all four mascots on 2026-12-02. See [[cat-accessories]].
 
 ## Geometry tweaks the clamp tests forced (recorded per the spec)
 
@@ -87,10 +93,13 @@ a second wave. Accepted (rare).
 ## Settings ([[settings-structure]])
 
 The Kucing section is **Maskot** / Mascot (`--settings mascot` too): a
-first row of three still mascot tiles, the coat swatches of the chosen
+first row of four still mascot tiles (three until the corgi, 2026-12-02),
+the coat swatches of the chosen
 mascot (falk swatches show the face colour; Kuning's is that face as a
-centre on a Night ring), the shared accessory tiles,
-all ten, in rows of at most five when they do not fit one row. "Maskot di
+centre on a Night ring; the corgi's show the head colour, Merle's a patch),
+the shared accessory tiles,
+all eleven, in rows of at most six (6 + 5) when they do not fit one row
+(all ten in rows of five until the Bandana). "Maskot di
 notch", "Ikuti maskot" for the Auto surface. In the light theme every coat
 swatch (the cat's too) has a full `secondary` 1 px edge: the pale coats were
 under 3:1 on the light card. Still mouse-only like the other swatches.
@@ -122,16 +131,20 @@ chose a bird yellow all over, named **Kuning** / **Yellow**. Spec:
 
 ## Stays the cat
 
-Logo, exe icon, tray, landing page and the sticky-note peek
-(`widgets/paint.rs::peek_look`). The notch-peek eyes follow the mascot since
+Logo, exe icon, tray, the landing page's cat-only interactions and the
+sticky-note peek (`widgets/paint.rs::peek_look`). The corgi stays out of
+the same places; the landing page's hero picker has all four mascots
+since 2026-12-02 ([[site-landing]]). The notch-peek eyes follow the mascot since
 2026-11-15 ([[peek-mascot-face]]).
 
 ## Demo
 
-`DI_MASCOT` (`cat`, `falk`, `octopus`), `DI_FALK_COLOR`, `DI_OCTOPUS_COLOR`
+`DI_MASCOT` (`cat`, `falk`, `octopus`, `corgi`), `DI_FALK_COLOR`,
+`DI_OCTOPUS_COLOR`, `DI_CORGI_COLOR`
 follow every scene; `--demo-robot` scenes `maskot-falk`, `maskot-gurita`
-(eleven faces), `maskot-warna` (every coat of the three), `maskot-ekstra`
-(hop, flush, coiled sleep, both waves). `bata-colors` shows the chosen
+(eleven faces), `maskot-corgi`, `maskot-warna` (every coat of the four),
+`maskot-ekstra` (hop, flush, coiled sleep, both waves, the corgi's ear flap
+and wave). `bata-colors` shows the chosen
 mascot's own coats.
 
 ## Not verified live
@@ -144,7 +157,7 @@ not follow the typing eye shift), a greeting, a reminder alert, sleep, the
 short octopus nightcap, the octopus curl tips on a light wallpaper, and
 Settings switching back and forth in both themes.
 
-Related: [[bata-robot-expressions]], [[cat-accessories]],
+Related: [[maskot-corgi]], [[bata-robot-expressions]], [[cat-accessories]],
 [[cat-colours-and-surfaces]], [[cat-dances-to-music]],
 [[cat-types-while-working]], [[exe-size]]
 

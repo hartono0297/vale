@@ -35,7 +35,8 @@ Pure functions, no drawing.
 
 - `tint(look, robot_on, accent)`: one colour per coat (Terracotta and Calico
   #E2683C, White #F6F1EA, Black #8E7CB8 from its rim, falk Lutino #F6D04A, falk
-  Kuning #F2D35A (was Abu-abu #9A959C until 2026-11-21), Muka putih #9A959C, octopus its body colour). With the mascot off it
+  Kuning #F2D35A (was Abu-abu #9A959C until 2026-11-21), Muka putih #9A959C, octopus its body colour,
+  corgi its head colour: Jeruk #F5873A, Karamel #DB9450, Merle #A9B4C6, Krem #EEC68C). With the mascot off it
   is the accent.
 - `bottom(surface, tint, max_t, accent)`: the surface blended toward the tint by
   the largest `t <= max_t` where cream `CREAM` #F4EDE4 holds 5:1 and the caption
@@ -132,6 +133,19 @@ Pure functions, no drawing.
 - Face <-> Gradasi morph (notice arrives, panel opens): the fill cross-fades, the
   marks fade out, ink switches where cream reaches 4.5:1 on the blended fill.
 
+## Jadi muka for the corgi (2026-12-02)
+
+The corgi ([[maskot-corgi]]) fills the notch with its head colour; the white
+blaze runs up to the notch top (`FaceBoxKind::Fur`, skipped by the
+containment test after the clock check), with the muzzle mound, blush, nose
+and "w" mouth, and Merle's patches fixed (`face_coat`, cut by the notch edge).
+All four coats take espresso `INK` as the clock ink (the lowest, Karamel, is
+7.40:1 on the site's fill). The Face mouth stays the "w" on Yawn, because
+the face notch never shows the yawning mouth for any mascot. Gradasi tints:
+the four head colours above. The Bandana and the bow tie sit under the eyes
+over the corgi's compact nose and mouth (`face_pieces` is the same for every
+mascot), so they hide the mouth: left for the owner's hand check.
+
 ## Accessories move with the face (2026-11-18)
 
 Owner, after the first hand test: "accesorisnya dibikin ngikut gerak juga dong".
@@ -183,6 +197,6 @@ over to the pill's dots), the Face <-> Gradasi cross-fade, hat brims at 160 x 28
 the clock outline during plays, the peek edge and the dock pill (still the flat
 surface under Gradasi), the Settings previews.
 
-Related: [[notch-size-and-fill]], [[peek-mascot-face]], [[cat-colours-and-surfaces]],
+Related: [[maskot-corgi]], [[notch-size-and-fill]], [[peek-mascot-face]], [[cat-colours-and-surfaces]],
 [[cat-accessories]], [[notch-peek-eyes]], [[bata-idle-power-budget]],
 [[settings-structure]].

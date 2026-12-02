@@ -95,3 +95,34 @@ the head there. Three accessories were appended for every mascot: Headphone,
 Sailor (Topi pelaut), Bowtie (Dasi kupu-kupu); `CatAccessory::ALL` is ten.
 The cat's headphone band top is 16.4 (clear of the Music note). Details and
 the octopus's shorter nightcap: [[maskot-falk-gurita]].
+(`CatAccessory::ALL` is eleven since 2026-12-02, see below.)
+
+## Bandana and the corgi (2026-12-02)
+
+`CatAccessory::Bandana` was appended last, after Bowtie (stored name
+`Bandana`, label "Bandana" in both languages), so `ALL` is eleven. All
+four mascots wear all eleven; the cat's seven pieces are still byte-for-byte
+(the literal-copy test stays green). The corgi is the fourth mascot
+([[maskot-corgi]]) and has its own anchors: hats sit between its ears, a
+folded ear may be covered by a hat.
+
+- **Bandana**: a raspberry neckerchief #D23F6A with three #F07A9A dots,
+  knotted under the chin at each mascot's `tie` anchor, shown wherever the
+  bow tie shows, the Jadi muka notch included (its own `face_pieces` arm,
+  placed under the eyes like the bow tie). On the Face notch both the
+  bandana and the bow tie sit over the corgi's compact nose and mouth.
+- **`bandana_fit(mascot)`** (clamp tuning, not the sheet): the sheet's
+  neckerchief does not fit the idle island at the tie anchor, so each
+  mascot gets a knot and a shortened drop: cat knot (32, 51.5) drop 10,
+  falk (32, 52.5) drop 9, octopus (32, 45.5) drop 8.5, corgi (32, 55.5)
+  drop 6 (knot lifted 2.5 from its tie (32, 58)). A test pins the four. If
+  the corgi's tie moves, set the lift to tie.y - 55.5. Passed every clamp
+  family with no 0.5 steps.
+- **Corgi headphone band** is 16.4, the cat's value: the sheet's 14.5
+  overlaps the Music note's dot and fails
+  `no_accessory_covers_a_faces_cream_extras`.
+- **Settings tiles**: `ACC_PER_ROW` is 6, so eleven tiles wrap 6 + 5 when
+  narrow and sit in one row of 11 when wide (no orphan last tile). The
+  demo sheet `bata-accessories` has eleven columns.
+- Ear pieces (bow, flower) sit on the corgi's ear anchors but use the cat's
+  ear data, so they do not follow the corgi's ear flap or turn.

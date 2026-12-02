@@ -60,5 +60,17 @@ Coral and Blue, Pill and Notch. Not tried by hand: the real pointer
 shrink/restore morph colour blend, a see-through notch, a light title bar
 under a pale face, 44 dip notches.
 
-Related: [[notch-peek-eyes]], [[maskot-falk-gurita]],
+## The corgi (2026-12-02)
+
+The fourth mascot ([[maskot-corgi]]) has a peek face per coat too. The pill
+takes the head colour with espresso eyes. Its face marks slide with the look:
+the white blaze with the muzzle (`PeekMark::CorgiFur`, clipped to the pill
+outline), the nose (`CorgiNose`) and the blush dots; Merle's patches are
+coat marks and stay put. The mouth is left out at this size and the ears
+cannot show (the pill touches the screen edge). Every corgi coat gets the
+1 dip surface edge. `mark_boxes` covers the three marks, and the clamp
+tests keep them inside the pill. The grid sizes are `CORGI_MINI_DY` -2.4
+and a blush radius of 2.2. Not looked at on a real white title bar.
+
+Related: [[notch-peek-eyes]], [[maskot-falk-gurita]], [[maskot-corgi]],
 [[cat-colours-and-surfaces]]. Listed in [[index]].

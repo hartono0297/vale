@@ -19,9 +19,10 @@ hook; serve it over http, a `file:` page loses the hash). Spec
   last story unless the pool has one), `gate` (permanent / transient /
   idle-moment gates, `flips!` keeps them complete), `stories/` (one module per
   story returning a `Shot`: deform, `DigitFx` per clock character, the mascot
-  pose and its parts). Ten stories: cat Syal ekor, Petak umpet, Bantal angka,
+  pose and its parts). Thirteen stories: cat Syal ekor, Petak umpet, Bantal angka,
   Piano ekor; octopus Penasaran jam, Peluk pulau, Bungee; falk Kelelawar,
-  Maling angka, Terbang keliling. Every mascot keeps two stories with the
+  Maling angka, Terbang keliling; corgi Zoomies, Ambil angka, Pantat di
+  lubang (2026-12-02, below). Every mascot keeps two stories with the
   clock off.
 - **When**: `Config::mascot_play` (Sering, Sesekali default, Jarang, Hanya
   sapaan, Mati; Settings → Maskot → Otomatis). Idle moments need 15-300 s at
@@ -52,7 +53,8 @@ hook; serve it over http, a `file:` page loses the hash). Spec
 - **Art** in `src/ui/play/art/`: `tube` (the mockup's limb/tube helpers, 64-unit
   grid), `cat` (seated body, legs, paws, tail; Calico patches, Black rim),
   `octopus` (long arms with suckers, the bare mantle via `bare_octopus`),
-  `falk` (wings with lagging primaries, body). Colours come from each coat's
+  `falk` (wings with lagging primaries, body), `corgi` (the side-view body,
+  below). Colours come from each coat's
   head colour so every coat matches; the head and its accessory are always
   the app's painter.
 - **Stories place by the renderer's real layout** (`Stage` + `stage.room()`),
@@ -77,7 +79,50 @@ hook; serve it over http, a `file:` page loses the hash). Spec
   also has `stretch` (height: Notch from the edge, Pill about its centre) and
   `bulge_left`; the clock follows only `rigid` (swing, shift, tilt).
 
-Not verified live: none of the ten stories has been looked at on screen
+## The corgi's three stories (2026-12-02)
+
+Part of [[maskot-corgi]]. Modules `stories/zoomies.rs`, `ambil_angka.rs`,
+`pantat_lubang.rs`, all dispatched from `stories::shot()` and in `ready()`;
+the sheet is `docs/design/maskot-corgi.html`.
+
+| Story | Clock | Length | Notes |
+|---|---|---|---|
+| Zoomies | not needed | 8.6 s | the greeting's story (`Story::warm(Corgi)`); laps along the island, the island tilts at the turn, sploot dents it |
+| Ambil angka | needed | 8.6 s | the last digit flies off, the corgi fetches it and tosses it back crooked, one bark straightens it |
+| Pantat di lubang | not needed | 7.6 s | the head sinks through the floor, the rump with the tail stub paddles under the lip, a kick, pop, the head rises happy |
+
+- The sheet's Zoomies (9.4 s) and Ambil angka (10.0 s) were cut to 8.6 s to
+  match the other stories (7.4 to 8.6 s); the walks are shorter, the beats are kept.
+- Clock rules: only Ambil angka is in `needs_clock`, so with the clock off the
+  corgi keeps two stories (Zoomies, Pantat di lubang), like every mascot.
+- **Side-view body** (`art/corgi.rs`): drawn in the head's grid, facing
+  right, feet on `FLOOR_Y` 74. A bean torso, rump, tail stub, white trousers,
+  belly and chest, all clipped to the body outline (`body_clip`); four
+  two-segment legs with white socks, far legs shaded. Trot in diagonal
+  pairs, a bounce twice per stride, the head counter-bobs. Poses: sploot,
+  play bow, sit, and the stuck rump (`rump`). Turning scales the body
+  through 0 under a front-facing head (about 240 ms).
+- **One head at a time**: `corgi_cast::cast` puts the figure's head exactly
+  where the slot head was and crossfades once, the body grows from the chin
+  (`grow_scale`, 0.35 to 1). Lanes (`corgi_cast::lane`) come from
+  `Stage.room()`, never a hard-coded layout, and are `None` without room for
+  the mascot.
+- Same rules as every story: room first, hidden parts cut away, rest at
+  both ends, wind-down by time, `story_contract_tests!` on all three, both
+  island styles, no new timer. Ear flap in Ambil angka and Pantat di lubang
+  uses `MascotShot.ear_flap`.
+- Two seams in `corgi_cast` were judged not visible by the whole-branch
+  review: the in-slot overlay ignores a rigid island motion, but no corgi
+  story moves the island while the figure is in its slot; a wind-down after
+  the takeover fades the figure in place while the slot head fades in at
+  home (alphas sum to one, about 120 ms), the same rule Kelelawar uses.
+- Pill style was checked by tests and numbers (island never moves except
+  Zoomies' swing and the dents), not by eye.
+- Demo scenes: `bata-play-zoomies-turn`, `bata-play-zoomies-sploot`,
+  `bata-play-ambil-bow`, `bata-play-ambil-carry`, `bata-play-pantat-wiggle`,
+  `bata-play-pantat-kick`, `bata-play-corgi-body`.
+
+Not verified live: none of the thirteen stories has been looked at on screen
 (captures need the owner at an unlocked PC); the right-click path in each
 open mode, typing during a play, a mascot or style change mid-play. See [[play-click-through]],
-[[maskot-falk-gurita]], [[native-menu-holds-panel]].
+[[maskot-falk-gurita]], [[maskot-corgi]], [[native-menu-holds-panel]].
