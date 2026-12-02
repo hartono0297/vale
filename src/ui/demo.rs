@@ -319,6 +319,11 @@ use super::motion::{
     page_fade_frame, reveal_frame,
 };
 use super::notch_colour;
+use super::glass::{
+    self, Backdrop, GLASS_BLUR_DEFAULT, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_DEFAULT,
+    GLASS_TINT_MAX, GLASS_TINT_MIN,
+};
+use super::glass_policy;
 use super::notch_fill::{self, fill_alpha};
 use super::render::{
     CleanerView, CliView, ClipNoticeView, ClipView, DevicesView, FolderMenuView, Frame, MoleView, RecFrame, RecordView, VideoThumbView,
@@ -347,7 +352,7 @@ use crate::cli_panel::{Echoes, RunState};
 use crate::clipboard::image::Thumb;
 use crate::clipboard::store::{ClipImage, PackState};
 use crate::clipboard::{Clip, ClipData, ClipKind};
-use crate::config::{NotchFill, NotchStyle, Style, UiFont};
+use crate::config::{GlassPart, NotchFill, NotchStyle, Style, UiFont};
 use crate::devices::{self, Bus, Device, DeviceKind, Partition, Veto, VetoKind};
 use crate::i18n::{Key, tr};
 use crate::lyrics::{self, FADE, LyricsFound, LyricsState, Query};
@@ -3170,6 +3175,23 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
     println!("demo: 2 s per view, Pill then Notch ({steps} steps); kill the process to stop");
     let start = Instant::now();
     let mut settled = usize::MAX;
+    // Kaca: `DI_NOTCH_FILL=glass` (and `DI_GLASS_PART=panel`, `DI_GLASS_TINT`,
+    // `DI_GLASS_BLUR`) draw the island as glass over a grab of the screen
+    // under it, taken at the start and on each scene change.
+    let glass_on =
+        demo_fill_name(std::env::var("DI_NOTCH_FILL").ok().as_deref()) == NotchFill::Glass;
+    let glass_part = demo_glass_part(std::env::var("DI_GLASS_PART").ok().as_deref());
+    let glass_tint = env::<u8>("DI_GLASS_TINT")
+        .unwrap_or(GLASS_TINT_DEFAULT)
+        .clamp(GLASS_TINT_MIN, GLASS_TINT_MAX);
+    let glass_blur = env::<u8>("DI_GLASS_BLUR")
+        .unwrap_or(GLASS_BLUR_DEFAULT)
+        .clamp(GLASS_BLUR_MIN, GLASS_BLUR_MAX);
+    let accent = Accent::from_name(&name("DI_ACCENT")).unwrap_or_default();
+    let mut glass_backdrop: Option<std::sync::Arc<Backdrop>> = None;
+    let mut glass_failed = false;
+    let mut glass_step: Option<usize> = None;
+    let mut glass_gen = 0u64;
     // `DI_REC_MENU=mic` (or `system`): once the Rekam page is drawn, that
     // device's dropdown opens under its name, as a click does in the app.
     let mut rec_menu = match name("DI_REC_MENU").as_str() {
@@ -3285,6 +3307,47 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 accessory,
             );
             let shape = lerp_shape(from, to, ease_out_back(t));
+            if glass_on && glass_step != Some(step) {
+                glass_step = Some(step);
+                let rect = demo_capture_rect(&win, glass::shape_union(from, to), glass_blur);
+                let area =
+                    crate::capture::Rect::new(rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
+                match crate::capture::win::grab_region(area, win.hwnd()) {
+                    Some(shot) => {
+                        glass_gen += 1;
+                        let b = std::sync::Arc::new(glass::build_backdrop(
+                            shot.bgra(),
+                            shot.w(),
+                            shot.h(),
+                            shot.origin,
+                            glass_blur,
+                            glass_gen,
+                        ));
+                        renderer.set_backdrop(Some(std::sync::Arc::clone(&b)));
+                        glass_backdrop = Some(b);
+                        glass_failed = false;
+                    }
+                    None => {
+                        eprintln!("demo: glass capture failed");
+                        renderer.set_backdrop(None);
+                        glass_backdrop = None;
+                        glass_failed = true;
+                    }
+                }
+            }
+            // The share follows the morph as the fill does (`App::glass_share_at`).
+            let face = notch_colour::effective_style(notch_style, scene.robot.is_some())
+                == NotchStyle::Face;
+            let glass_share = if glass_on {
+                let prev_face = notch_colour::effective_style(notch_style, prev.robot.is_some())
+                    == NotchStyle::Face;
+                let of = |sc: &Scene, f: bool| {
+                    f32::from(u8::from(scene_is_glass(sc, glass_part, f, glass_failed)))
+                };
+                notch_fill::morph_fill(of(&prev, prev_face), of(&scene, face), ease_out_back(t))
+            } else {
+                0.0
+            };
             // The fill follows the morph as the island does (`App::fill_at`).
             let fill_alpha =
                 notch_fill::morph_fill(scene_fill(&prev), scene_fill(&scene), ease_out_back(t));
@@ -3630,7 +3693,11 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 notch_style: notch_colour::effective_style(notch_style, scene.robot.is_some()),
                 notch_tint: notch_colour::tint(look, scene.robot.is_some(), palette.accent),
                 fill_alpha,
-                legibility: notch_fill::legibility(fill_alpha),
+                legibility: if glass_share > 0.0 {
+                    0.0
+                } else {
+                    notch_fill::legibility(fill_alpha)
+                },
                 clock: match scene.clock {
                     Some(fixed) => Some(fixed.to_owned()),
                     None => clock_on.then(|| Local::now().format("%H:%M").to_string()),
@@ -3804,6 +3871,18 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     let minute = scene.clock.and_then(|c| c.chars().last());
                     demo_play(scene.play, style, shape, cat, layout, minute)
                 }),
+                glass: glass::frame(
+                    glass_share,
+                    face,
+                    glass_tint,
+                    // The darkest pixel under the small end of the morph
+                    // (as `App::sync_glass_dark`).
+                    glass_backdrop.as_deref().map(|b| {
+                        let small = if matches!(scene.view, View0::Panel(_)) { from } else { to };
+                        glass::darkest_within(b, glass::on_screen(win.screen_origin(), win.scale(), small))
+                    }),
+                    accent,
+                ),
             };
             if let Err(error) = renderer.draw(&win, style, shape, &frame, opacity) {
                 eprintln!("demo: draw failed: {error}");
@@ -4914,23 +4993,73 @@ fn demo_notch() -> NotchSize {
     parsed.map_or(NotchSize::DEFAULT, |(w, h)| NotchSize::from_px(w, h))
 }
 
+/// The island fill the demo names: `DI_NOTCH_FILL` (`glass`, `transparent`,
+/// any case); anything else, or unset, is solid.
+fn demo_fill_name(v: Option<&str>) -> NotchFill {
+    match v.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("glass") => NotchFill::Glass,
+        Some("transparent") => NotchFill::Transparent,
+        _ => NotchFill::Solid,
+    }
+}
+
+/// The part Kaca covers: `DI_GLASS_PART=panel` is the open panel and the
+/// notices only; anything else, or unset, is all of the island.
+fn demo_glass_part(v: Option<&str>) -> GlassPart {
+    match v.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("panel") => GlassPart::PanelNotices,
+        _ => GlassPart::All,
+    }
+}
+
+/// Which of Kaca's slots a scene's view is drawn in (the demo never shrinks
+/// the notch to the eyes).
+fn demo_slot(view: View0) -> glass_policy::Slot {
+    match view {
+        View0::Panel(_) => glass_policy::Slot::Panel,
+        View0::Notice(_) => glass_policy::Slot::Notice,
+        _ => glass_policy::Slot::Closed,
+    }
+}
+
 /// The surface fill's alpha a scene's view is drawn with: the open panel
 /// always solid; the compact views and notices solid unless the scene is a
 /// `transparent` one or `DI_NOTCH_FILL=transparent` is set, then
-/// `DI_NOTCH_OPACITY` percent (30 by default).
+/// `DI_NOTCH_OPACITY` percent (30 by default). Glass is drawn over a solid
+/// fill, so it counts as solid here.
 fn scene_fill(scene: &Scene) -> f32 {
     if matches!(scene.view, View0::Panel(_)) {
         return 1.0;
     }
-    let env_transparent =
-        std::env::var("DI_NOTCH_FILL").is_ok_and(|v| v.trim().eq_ignore_ascii_case("transparent"));
-    let fill = if scene.transparent || env_transparent {
+    let env_fill = demo_fill_name(std::env::var("DI_NOTCH_FILL").ok().as_deref());
+    let fill = if scene.transparent || env_fill == NotchFill::Transparent {
         NotchFill::Transparent
     } else {
         NotchFill::Solid
     };
     let pct = env::<u8>("DI_NOTCH_OPACITY").unwrap_or(NOTCH_OPACITY_DEFAULT);
     fill_alpha(fill, pct.min(100))
+}
+
+/// The screen rect one capture covers for a scene change (`shape`, both
+/// scenes' union): padded by the blur's reach and clipped to the monitor
+/// under it (as `App::capture_backdrop`).
+fn demo_capture_rect(win: &IslandWindow, shape: ShapeRect, glass_blur: u8) -> glass::ScreenRect {
+    let centre = win.to_screen(shape.x + shape.w / 2.0, shape.y + shape.h / 2.0);
+    let (m, _) = crate::capture::win::monitor_at((centre.x, centre.y));
+    glass::capture_rect(win.screen_origin(), win.scale(), shape, glass_blur, (m.x, m.y, m.right(), m.bottom()))
+}
+
+/// Whether the scene's own view is glass: Kaca named by `DI_NOTCH_FILL`, the
+/// scene not a `transparent` one, the part and the style allowing it, and the
+/// last capture not failed.
+fn scene_is_glass(scene: &Scene, part: GlassPart, face: bool, failed: bool) -> bool {
+    let fill = if scene.transparent {
+        NotchFill::Transparent
+    } else {
+        demo_fill_name(std::env::var("DI_NOTCH_FILL").ok().as_deref())
+    };
+    glass_policy::is_glass(fill, part, face, failed, demo_slot(scene.view))
 }
 
 fn scene(scenes: &[Scene], step: usize) -> (Style, Scene) {
@@ -6058,6 +6187,24 @@ fn demo_shelf_motion(
 mod tests {
     use super::*;
     use crate::theme::{CorgiColor, FalkColor, Mascot, OctopusColor};
+
+    #[test]
+    fn demo_reads_glass_from_the_env_value() {
+        assert_eq!(demo_fill_name(Some("glass")), NotchFill::Glass);
+        assert_eq!(demo_fill_name(Some("Transparent")), NotchFill::Transparent);
+        assert_eq!(demo_fill_name(None), NotchFill::Solid);
+    }
+
+    #[test]
+    fn demo_glass_part_and_slots() {
+        assert_eq!(demo_glass_part(Some("panel")), GlassPart::PanelNotices);
+        assert_eq!(demo_glass_part(Some(" PANEL ")), GlassPart::PanelNotices);
+        assert_eq!(demo_glass_part(Some("all")), GlassPart::All);
+        assert_eq!(demo_glass_part(None), GlassPart::All);
+        assert_eq!(demo_slot(View0::Panel(Page::ALL[0])), glass_policy::Slot::Panel);
+        assert_eq!(demo_slot(View0::Idle), glass_policy::Slot::Closed);
+        assert_eq!(demo_slot(View0::MediaLyric), glass_policy::Slot::Closed);
+    }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> String + 'a {
         move |key| {

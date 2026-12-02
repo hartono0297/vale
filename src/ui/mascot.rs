@@ -837,6 +837,21 @@ impl RobotPainter {
             * Matrix3x2::rotation_around(cp.rot_deg, Vector2::new(px, py))
             * *world;
         unsafe {
+            // The glass edge, under the coat: the crest and the egg.
+            if let Some((rgb, a, w)) = self.glass_edge(world) {
+                brush.SetColor(&solid(rgb, a * alpha));
+                rt.SetTransform(&crest);
+                rt.DrawEllipse(&ellipse(CREST_BASE), brush, 2.0 * w, None);
+                for i in 0..CREST.len() {
+                    if let Some(g) = self.mascot_path(MascotShape::Feather(i)) {
+                        rt.DrawGeometry(&g, brush, 2.0 * w, &self.round);
+                    }
+                }
+                rt.SetTransform(world);
+                if let Some(g) = self.mascot_path(MascotShape::FalkBody) {
+                    rt.DrawGeometry(&g, brush, 2.0 * w, &self.round);
+                }
+            }
             rt.SetTransform(&crest);
             brush.SetColor(&solid(ink.crest, alpha));
             rt.FillEllipse(&ellipse(CREST_BASE), brush);
@@ -929,6 +944,23 @@ impl RobotPainter {
         let still = now == arms(expr, &Pose::default());
         unsafe {
             rt.SetTransform(world);
+            // The glass edge, under the coat: every arm, then the mantle.
+            if let Some((rgb, a, w)) = self.glass_edge(world) {
+                brush.SetColor(&solid(rgb, a * alpha));
+                for (i, arm) in now.iter().enumerate().filter(|_| !pose.bare_octopus) {
+                    let g = if still {
+                        self.mascot_path(MascotShape::Arm(expr, i))
+                    } else {
+                        path(&self.factory, &arm_segs(arm)).ok().and_then(|g| g.cast().ok())
+                    };
+                    if let Some(g) = g {
+                        rt.DrawGeometry(&g, brush, ARM_W + 2.0 * w, &self.round);
+                    }
+                }
+                if let Some(g) = self.mascot_path(MascotShape::Mantle) {
+                    rt.DrawGeometry(&g, brush, 2.0 * w, &self.round);
+                }
+            }
             brush.SetColor(&solid(col, alpha));
             for (i, arm) in now.iter().enumerate().filter(|_| !pose.bare_octopus) {
                 let g = if still {
@@ -985,6 +1017,23 @@ impl RobotPainter {
             (MascotShape::CorgiFlap, ink.fold, true),
         ];
         unsafe {
+            // The glass edge, under the coat: the ears with their strokes,
+            // the flap and the head.
+            if let Some((rgb, a, w)) = self.glass_edge(world) {
+                brush.SetColor(&solid(rgb, a * alpha));
+                for (is_left, parts) in [(true, &left[..]), (false, &right[..])] {
+                    rt.SetTransform(&(corgi_ear_xf(is_left, ears) * *world));
+                    for &(shape, _, _) in parts.iter().filter(|p| p.2) {
+                        if let Some(g) = self.mascot_path(shape) {
+                            rt.DrawGeometry(&g, brush, CORGI_EAR_STROKE + 2.0 * w, &self.round);
+                        }
+                    }
+                }
+                rt.SetTransform(world);
+                if let Some(g) = self.mascot_path(MascotShape::CorgiHead) {
+                    rt.DrawGeometry(&g, brush, 2.0 * w, &self.round);
+                }
+            }
             for (is_left, parts) in [(true, &left[..]), (false, &right[..])] {
                 rt.SetTransform(&(corgi_ear_xf(is_left, ears) * *world));
                 for &(shape, rgb, stroked) in parts {

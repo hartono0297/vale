@@ -17,7 +17,7 @@
 //! laptop. `Expr::Think` stays for the demo sheet and the notice scenes, but
 //! `choose_expr` never picks it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -1356,6 +1356,11 @@ fn polygon(points: &[(f32, f32)]) -> Vec<Seg> {
     segs
 }
 
+/// The thin edge a pale coat gets on light glass: its width in dip and the
+/// alpha of its `INK` stroke.
+pub const GLASS_EDGE_DIP: f32 = 1.0;
+pub const GLASS_EDGE_ALPHA: f32 = 0.55;
+
 /// The cat's paths in grid units, built on first use and kept. The render
 /// target's transform scales them (and their widths) to any size.
 pub struct RobotPainter {
@@ -1372,6 +1377,8 @@ pub struct RobotPainter {
     /// built once per notch size and kept, a few at most.
     pub(super) face_paths: RefCell<Vec<(Vec<Seg>, ID2D1PathGeometry)>>,
     pub(super) round: ID2D1StrokeStyle,
+    /// The next `paint` outlines the mascot with the glass edge (`GLASS_EDGE`).
+    edge: Cell<bool>,
 }
 
 impl RobotPainter {
@@ -1398,7 +1405,24 @@ impl RobotPainter {
             mascot_paths: RefCell::new(Vec::new()),
             face_paths: RefCell::new(Vec::new()),
             round,
+            edge: Cell::new(false),
         })
+    }
+
+    /// Whether the next `paint` draws the glass edge round the mascot.
+    pub fn set_edge(&self, on: bool) {
+        self.edge.set(on);
+    }
+
+    /// The glass edge as (colour, alpha, width in grid units) for a grid
+    /// scaled by `world`: 1 dip of `INK` at 0.55, drawn under the coat and
+    /// stroked twice as wide so that much shows outside it.
+    pub(super) fn glass_edge(&self, world: &Matrix3x2) -> Option<(u32, f32, f32)> {
+        if !self.edge.get() {
+            return None;
+        }
+        let k = world.M11.hypot(world.M12).max(1e-3);
+        Some((crate::ui::notch_colour::INK, GLASS_EDGE_ALPHA, GLASS_EDGE_DIP / k))
     }
 
     /// `shape`'s path, built the first time it is asked for.
@@ -1518,8 +1542,12 @@ impl RobotPainter {
                     // stroked wider than their own stroke and the head
                     // stroked wider than its outline, so it reaches
                     // `RIM_WIDTH` past the silhouette.
-                    if let Some(rim) = look.rim() {
-                        brush.SetColor(&color(rim, 1.0));
+                    let rim_pass = look
+                        .rim()
+                        .map(|rim| (rim, 1.0, RIM_WIDTH))
+                        .or_else(|| self.glass_edge(&world));
+                    if let Some((rim, rim_alpha, rim_width)) = rim_pass {
+                        brush.SetColor(&color(rim, rim_alpha));
                         for side in [Side::Left, Side::Right] {
                             if let Some(g) = self.path(Shape::Ear(side, face.ears.up)) {
                                 let turn = Matrix3x2::rotation_around(
@@ -1530,14 +1558,14 @@ impl RobotPainter {
                                 rt.DrawGeometry(
                                     &g,
                                     brush,
-                                    EAR_STROKE + 2.0 * RIM_WIDTH,
+                                    EAR_STROKE + 2.0 * rim_width,
                                     &self.round,
                                 );
                             }
                         }
                         rt.SetTransform(&world);
                         if let Some(g) = self.path(Shape::Head) {
-                            rt.DrawGeometry(&g, brush, 2.0 * RIM_WIDTH, &self.round);
+                            rt.DrawGeometry(&g, brush, 2.0 * rim_width, &self.round);
                         }
                     }
                     // 2. The silhouette in one colour: ears behind the head,

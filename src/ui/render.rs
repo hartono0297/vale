@@ -64,16 +64,17 @@ use super::geometry::{
     idle_layout_lead, lyric_layout, lyric_layout_robot, lyric_overflow, notice_action,
     notice_action_w, notice_actions_layout, notice_actions_layout_with, notice_chip_widths,
     notice_close_rect, notice_close_regions, notice_layout_with, reminder_done_regions, shot_fit,
-    TOAST_DOT_RING, face_toast_dot, shot_layout, shot_regions, shoulder_depth, toast_dot,
+    TOAST_DOT_RING, face_toast_dot, shot_layout, shot_regions, toast_dot,
     toast_eyebrow, toast_notice_layout_with,
     rec_saved_regions, sticky_reminder_regions, toast_slot_parts, update_offer_regions,
 };
 use super::icons::{Icon, IconSet};
 use super::motion::{StripFrame, Transit};
 use super::geometry::{
-    NOTCH_H_MAX, ShapeKind, face_area, face_content_wearing, face_idle_layout, face_scale, panel_kind,
-    shape_for,
+    NOTCH_H_MAX, ShapeKind, face_area, face_content_wearing, face_idle_layout, face_scale, glass_shoulder,
+    panel_kind, shape_for,
 };
+use super::glass::{self, Backdrop};
 use super::notch_colour::{self, CLOSED_T, PANEL_T, TOP_STOP};
 use super::panel_layout::Region;
 use super::peek_face::{peek_face, peek_fill};
@@ -344,7 +345,12 @@ pub struct Frame<'a> {
     /// mascot and the clock move apart. `None` (always, at rest) draws the
     /// island as ever, and costs nothing.
     pub play: Option<PlayFrame>,
+    /// Kaca: how far the island is glass this frame and how it is tinted.
+    /// `None` (Solid, Tembus, Jadi muka, the fallback) draws as ever.
+    pub glass: Option<GlassFrame>,
 }
+
+pub use super::glass::GlassFrame;
 
 /// What a running play asks of the renderer this frame: how the island is
 /// deformed, where the play stands (`Beat::spread` moves the mascot and the
@@ -1075,6 +1081,10 @@ pub struct Renderer {
     /// The closed island's content is being painted: the mascot's halo
     /// checks `notch_grad` (never the panel's mascot).
     notch_halo: std::cell::Cell<bool>,
+    /// What the island's glass shows under the mascot on this frame (the
+    /// tinted backdrop of a small state, the worst plate on the panel);
+    /// `None` off glass. A pale coat gets a thin dark edge there, not the halo.
+    glass_behind: std::cell::Cell<Option<u32>>,
     /// A story's share of the mascot's halo (`paint_story_mascot`), 1
     /// otherwise; Gradasi's halo is scaled by it like the see-through one.
     halo_scale: std::cell::Cell<f32>,
@@ -1091,6 +1101,37 @@ pub struct Renderer {
     /// successful present; `None` makes the next frame a full redraw
     /// (`invalidate`).
     last: Option<Drawn>,
+    /// Kaca's blurred backdrop (`set_backdrop`); glass draws only while one
+    /// is held.
+    backdrop: Option<Arc<Backdrop>>,
+    /// `backdrop` as a bitmap of the current target, by its generation:
+    /// made on first use, dropped with the target and by `set_backdrop`.
+    backdrop_bm: std::cell::RefCell<Option<(u64, ID2D1Bitmap)>>,
+    /// The window's top-left in physical screen px (`draw`), where the
+    /// backdrop is lined up from.
+    win_origin: (i32, i32),
+    /// How far the island being painted is glass (`glass_share`): its
+    /// geometry loses that much of the Notch's shoulders. 0 off glass.
+    glass_share: std::cell::Cell<f32>,
+    /// The open panel is drawn on glass (Kaca): raised fills turn to frosted
+    /// plates and loose text and icons get a plate of their own.
+    plates_on: std::cell::Cell<bool>,
+    /// The palette the island was painted with before glass turned it light
+    /// (`paint_island`): the CLI's terminal stays dark and keeps its colours.
+    dark_palette: std::cell::Cell<Option<Palette>>,
+    /// The next `fill_round` is a raised fill on glass: it gets the top
+    /// highlight and counts as a plate.
+    raised_next: std::cell::Cell<bool>,
+    /// What the panel has put a plate under so far (page space): raised fills
+    /// and other opaque fills. Text inside one needs no plate of its own.
+    plated: std::cell::RefCell<Vec<(Rect, u32)>>,
+    /// The ink of the text and icons drawn so far, so a later plate stops
+    /// short of them rather than frosting over a neighbour.
+    inked: std::cell::RefCell<Vec<Rect>>,
+    /// Test only: every text and icon the panel drew, as its ink bounds,
+    /// colour, alpha and whether it is an icon.
+    #[cfg(test)]
+    text_log: std::cell::RefCell<Vec<(Rect, u32, f32, bool)>>,
     /// The WIC bitmap's pixels as they were before the debug self-check's
     /// full redraw, written back after it; reused between frames.
     #[cfg(debug_assertions)]
@@ -1382,12 +1423,24 @@ impl Renderer {
                 legible: std::cell::Cell::new(0.0),
                 notch_grad: std::cell::Cell::new(None),
                 notch_halo: std::cell::Cell::new(false),
+                glass_behind: std::cell::Cell::new(None),
                 halo_scale: std::cell::Cell::new(1.0),
                 bottoms: std::cell::Cell::new(None),
                 cat: std::cell::Cell::new(CatLook::default()),
                 notif_time_cache: std::cell::Cell::new(None),
                 pomo_time_cache: std::cell::Cell::new(None),
                 last: None,
+                backdrop: None,
+                backdrop_bm: std::cell::RefCell::new(None),
+                win_origin: (0, 0),
+                glass_share: std::cell::Cell::new(0.0),
+                plates_on: std::cell::Cell::new(false),
+                dark_palette: std::cell::Cell::new(None),
+                raised_next: std::cell::Cell::new(false),
+                plated: std::cell::RefCell::new(Vec::new()),
+                inked: std::cell::RefCell::new(Vec::new()),
+                #[cfg(test)]
+                text_log: std::cell::RefCell::new(Vec::new()),
                 #[cfg(debug_assertions)]
                 check_saved: Vec::new(),
             })
@@ -1423,6 +1476,14 @@ impl Renderer {
         self.last = None;
     }
 
+    /// Holds Kaca's backdrop (`None` drops it): the bitmap made from the old
+    /// one goes, and the next frame is drawn in full.
+    pub fn set_backdrop(&mut self, b: Option<Arc<Backdrop>>) {
+        self.backdrop = b;
+        *self.backdrop_bm.borrow_mut() = None;
+        self.invalidate();
+    }
+
     /// Renders one frame. `shape` is in logical pixels; `opacity` 0 clears
     /// every pixel so the window is fully invisible and click-through.
     /// Only what changed since the last presented frame is redrawn and
@@ -1437,6 +1498,8 @@ impl Renderer {
     ) -> Result<()> {
         let opacity = opacity.clamp(0.0, 1.0);
         self.palette = frame.palette;
+        let origin = win.origin();
+        self.win_origin = (origin.x, origin.y);
         self.cat.set(frame.cat);
         self.scale = win.scale();
         self.regions = HitRegions::default();
@@ -1475,6 +1538,21 @@ impl Renderer {
         Ok(())
     }
 
+    /// The glass this frame draws, with the backdrop under it: `None` off
+    /// glass, at share 0, or without a usable backdrop (then the island
+    /// draws as Solid). Its share and tints are cut to 0..=1.
+    fn glass_of(&self, frame: &Frame) -> Option<(GlassFrame, &Backdrop)> {
+        let g = frame.glass?;
+        let b = self.backdrop.as_deref()?;
+        let unit = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        let share = unit(g.share);
+        let usable = b.w > 0 && b.h > 0 && b.bgra.len() == b.w as usize * b.h as usize * 4;
+        (share > 0.0 && usable).then_some((
+            GlassFrame { share, tint: unit(g.tint), panel_tint: unit(g.panel_tint), ..g },
+            b,
+        ))
+    }
+
     /// Drops the render target and everything made on it: Direct2D bitmaps
     /// belong to their target, so the caches go too (the next draw uploads
     /// again). The target is tied to the surface size and rebuilt with it.
@@ -1489,6 +1567,7 @@ impl Renderer {
         self.arrange_icons.borrow_mut().clear();
         self.shot_thumb.borrow_mut().take();
         self.video_thumb.borrow_mut().take();
+        self.backdrop_bm.borrow_mut().take();
         self.regions = HitRegions::default();
     }
 
@@ -1517,6 +1596,7 @@ impl Renderer {
             || frame.robot_fades;
         let bounds = dirty::painted_bounds(style, shape, kind, frame.eyes, self.halo)
             .map(|r| dirty::to_device(r, self.scale, dirty::margin_px(self.scale)));
+        let glass = self.glass_of(frame);
         Drawn {
             size: (size.cx, size.cy),
             scale: self.scale,
@@ -1530,6 +1610,8 @@ impl Renderer {
             cat: frame.cat,
             notch_style: frame.notch_style,
             notch_tint: frame.notch_tint,
+            glass_gen: glass.map_or(0, |(_, b)| b.generation),
+            glass_share: glass.map_or(0.0, |(g, _)| g.share),
             style,
             halo: self.halo,
             force_full,
@@ -2543,7 +2625,9 @@ impl Renderer {
     /// eyes blends to it) and is the face, solid, once that share is all.
     fn island_fill_at(&self, frame: &Frame, shares: Shares) -> IslandFill {
         let surface = self.palette.surface;
-        let alpha = frame.fill_alpha.clamp(0.0, 1.0);
+        // Kaca: the solid fill fades out as the glass comes in over it.
+        let glass = self.glass_of(frame).map_or(0.0, |(g, _)| g.share);
+        let alpha = frame.fill_alpha.clamp(0.0, 1.0) * (1.0 - glass);
         // How far the fill is the face: shrunk (or shrinking) to the eyes,
         // and under Jadi muka its closed compact views.
         let share = match frame.notch_style {
@@ -2583,6 +2667,140 @@ impl Renderer {
                 }
             }
         }
+    }
+
+    /// Kaca's backdrop, whole, through the island's own anti-aliased
+    /// geometry (`island`): it goes down before the solid fill, which fades
+    /// out over it, so the island stays one opaque pane all through the
+    /// morph and the desktop never shows through.
+    fn paint_backdrop(&self, island: &ID2D1Geometry) -> Result<()> {
+        let Some(b) = self.backdrop.as_deref() else {
+            return Ok(());
+        };
+        let Some(bitmap) = self.backdrop_bitmap(b)? else {
+            return Ok(());
+        };
+        let target = self.target.as_ref().expect("target ensured by paint");
+        let (k, dx, dy) = backdrop_brush_transform(b, self.win_origin, self.scale);
+        unsafe {
+            let brush = target.rt.CreateBitmapBrush(&bitmap, None, None)?;
+            brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: dx, M32: dy });
+            target.rt.FillGeometry(island, &brush, None);
+        }
+        Ok(())
+    }
+
+    /// Light glass content: while panel content is drawn, the panel's
+    /// palette on its frosted plates (the worst plate under the mascot);
+    /// otherwise the small states' palette, checked against the tint as
+    /// drawn over the darkest pixel under the shape. Returns the palette
+    /// for the caller to put in place.
+    fn light_glass(&self, g: GlassFrame, panel: bool) -> Palette {
+        let light = theme::glass_palette(g.accent);
+        let behind = mix(g.darkest, notch_colour::CREAM, g.tint);
+        self.plates_on.set(panel);
+        self.glass_behind.set(Some(if panel { glass::worst_plate() } else { behind }));
+        if panel { light } else { glass::small_palette(light, behind) }
+    }
+
+    /// Kaca's layers over the (fading) solid fill, every one filled or
+    /// stroked through `island`, the island's own anti-aliased geometry,
+    /// never a rectangle, so nothing shows past a rounded corner: the cream
+    /// tint, the rim (fading out toward a Notch's top edge, all round on a
+    /// Pill), the bottom sheen and the pink and cyan fringes, each by
+    /// `share`. No shadow outside the shape.
+    fn paint_glass(
+        &self,
+        style: Style,
+        shape: ShapeRect,
+        island: &ID2D1Geometry,
+        g: GlassFrame,
+    ) -> Result<()> {
+        let target = self.target.as_ref().expect("target ensured by paint");
+        let r = shape_rect(shape);
+        let share = g.share;
+        let rim = glass::RIM_ALPHA * share;
+        let at = |x: f32, y: f32| Vector2::new(x, y);
+        unsafe {
+            target.brush.SetColor(&color(notch_colour::CREAM, g.tint * share));
+            target.rt.FillGeometry(island, &target.brush, None);
+            // The rim: twice as wide under the island's mask, so 1 dip of it
+            // is left inside.
+            let fading;
+            let brush: &ID2D1Brush = match style {
+                Style::Notch => {
+                    let stops = glass::rim_stops(rim);
+                    fading = self.glass_gradient(at(0.0, r.y), at(0.0, r.bottom()), 0xFFFFFF, &stops)?;
+                    &fading
+                }
+                Style::Pill => {
+                    target.brush.SetColor(&color(0xFFFFFF, rim));
+                    &target.brush
+                }
+            };
+            self.push_mask(island, 1.0);
+            target.rt.DrawGeometry(island, brush, 2.0 * glass::RIM_W, None);
+            target.rt.PopLayer();
+            let sheen_top = r.bottom() - glass::SHEEN_H;
+            let sheen = self.glass_gradient(
+                at(0.0, sheen_top),
+                at(0.0, r.bottom()),
+                0xFFFFFF,
+                &[(0.0, 0.0), (1.0, rim)],
+            )?;
+            target.rt.FillGeometry(island, &sheen, None);
+            let (pink, pink_alpha) = glass::FRINGE_LEFT;
+            let left = self.glass_gradient(
+                at(r.x, 0.0),
+                at(r.x + glass::FRINGE_W, 0.0),
+                pink,
+                &[(0.0, pink_alpha * share), (1.0, 0.0)],
+            )?;
+            target.rt.FillGeometry(island, &left, None);
+            let (cyan, cyan_alpha) = glass::FRINGE_RIGHT;
+            let right = self.glass_gradient(
+                at(r.right() - glass::FRINGE_W, 0.0),
+                at(r.right(), 0.0),
+                cyan,
+                &[(0.0, 0.0), (1.0, cyan_alpha * share)],
+            )?;
+            target.rt.FillGeometry(island, &right, None);
+        }
+        Ok(())
+    }
+
+    /// A linear gradient of `rgb` from `from` to `to`, at each stop's
+    /// (position, alpha), clamped past both ends.
+    fn glass_gradient(&self, from: Vector2, to: Vector2, rgb: u32, stops: &[(f32, f32)]) -> Result<ID2D1Brush> {
+        let target = self.target.as_ref().expect("target ensured by paint");
+        let stops: Vec<D2D1_GRADIENT_STOP> = stops
+            .iter()
+            .map(|&(position, alpha)| D2D1_GRADIENT_STOP { position, color: color(rgb, alpha) })
+            .collect();
+        unsafe {
+            let stops = target.rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            target
+                .rt
+                .CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: from, endPoint: to },
+                    None,
+                    &stops,
+                )?
+                .cast()
+        }
+    }
+
+    /// The backdrop as a bitmap of this target, made once per backdrop
+    /// (`set_backdrop` and `drop_target` drop it).
+    fn backdrop_bitmap(&self, b: &Backdrop) -> Result<Option<ID2D1Bitmap>> {
+        if let Some((generation, bitmap)) = self.backdrop_bm.borrow().as_ref()
+            && *generation == b.generation
+        {
+            return Ok(Some(bitmap.clone()));
+        }
+        let bitmap = self.bgra_bitmap(b.w, b.h, &b.bgra)?;
+        *self.backdrop_bm.borrow_mut() = bitmap.clone().map(|bm| (b.generation, bm));
+        Ok(bitmap)
     }
 
     /// Gradasi's bottom colours for this frame's surface, tint and accent,
@@ -2676,6 +2894,10 @@ impl Renderer {
     /// (`legible`), or under Gradasi a coat under 3:1 on the island's bottom
     /// colour gets it in full, scaled by a story's share (`halo_scale`).
     fn halo_strength(&self) -> f32 {
+        // On light glass the dark halo gives way to the thin edge.
+        if self.glass_behind.get().is_some() {
+            return 0.0;
+        }
         let look = self.cat.get();
         let on_tint = self.notch_halo.get()
             && self.notch_grad.get().is_some_and(|g| {
@@ -2710,10 +2932,18 @@ impl Renderer {
     /// Paints the island; what it noted for the marks over its Gradasi goes
     /// with it, so nothing painted after it sees this frame's fill.
     fn paint_island(&mut self, style: Style, shape: ShapeRect, frame: &Frame) -> Result<()> {
+        // Glass turns the palette light for what it paints; a second paint
+        // of the frame (a rebuilt target, the dirty check) starts dark again.
+        let palette = self.palette;
+        self.dark_palette.set(Some(palette));
         let painted = self.paint_island_inner(style, shape, frame);
+        self.palette = palette;
+        self.plates_on.set(false);
+        self.raised_next.set(false);
         self.face.set(None);
         self.notch_grad.set(None);
         self.notch_halo.set(false);
+        self.glass_behind.set(None);
         self.halo_scale.set(1.0);
         painted
     }
@@ -2722,6 +2952,10 @@ impl Renderer {
         self.notch_grad.set(None);
         self.notch_halo.set(false);
         self.halo_scale.set(1.0);
+        // Kaca: how far the island is glass. Its geometry loses that much of
+        // the shoulders, and over half way its content is drawn light.
+        let glass = self.glass_of(frame).map(|(g, _)| g);
+        self.glass_share.set(glass.map_or(0.0, |g| g.share));
         let view = frame.view;
         let radius = corner_radius(style, shape);
         // A play draws the island from its deformed outline. Built before
@@ -2765,6 +2999,13 @@ impl Renderer {
             // shrink's does (`App::peek_mix` heads for 1 on its views).
             face: if face_style { frame.peek_mix.clamp(0.0, 1.0) } else { 0.0 },
         };
+        // The tint follows the panel's share of the morph: the small
+        // states' closed, the panel's open, blended while it opens or closes.
+        let glass = glass.map(|g| GlassFrame { tint: glass::blend_tint(g.tint, g.panel_tint, shares.panel), ..g });
+        let light = glass.filter(|g| g.share > 0.5);
+        // Panel content is drawn: the open panel, or the closing one fading
+        // out (`leaving`) under the view that follows.
+        let panel_drawn = matches!(view, View::Panel(_)) || frame.transit.leaving.is_some();
         let fill = self.island_fill_at(frame, shares);
         // The marks judged on the fill (the REC dot's ring) judge Jadi muka's
         // solid face too.
@@ -2775,7 +3016,20 @@ impl Renderer {
             ),
             _ => NotchGrad::of(fill, shape_rect(shape)),
         };
-        self.notch_grad.set(grad);
+        // Marks on light glass are not judged on the dark fill under it.
+        self.notch_grad.set(grad.filter(|_| light.is_none()));
+        // Glass: the island's geometry for its layers, and the backdrop
+        // laid down whole before the fill that fades out over it.
+        let glass_island = match glass {
+            Some(_) => Some(match &played {
+                Some(p) => p.clone(),
+                None => self.shape_geometry(style, shape)?,
+            }),
+            None => None,
+        };
+        if let Some(island) = &glass_island {
+            self.paint_backdrop(island)?;
+        }
         let gradient;
         unsafe {
             // Plain: the one solid brush, as ever. Gradasi: a vertical
@@ -2805,9 +3059,15 @@ impl Renderer {
                     brush,
                 ),
                 (None, Style::Notch) => {
-                    let path = self.notch_path(shape, radius)?;
+                    let path = self.notch_path(shape, radius, self.shoulder(shape))?;
                     target.rt.FillGeometry(&path, brush, None);
                 }
+            }
+        }
+        if let (Some(g), Some(island)) = (glass, &glass_island) {
+            self.paint_glass(style, shape, island, g)?;
+            if let Some(g) = light {
+                self.palette = self.light_glass(g, panel_drawn);
             }
         }
         let shows_face = notch_colour::shows_face(frame.notch_style, view);
@@ -2852,6 +3112,7 @@ impl Renderer {
             self.paint_face_placed(style, shape, at, clock, robot, share, pieces);
         }
         self.regions.shape = Some((style, shape));
+        self.regions.glass_share = self.glass_share.get();
         // Never a robot in the panel.
         if let View::Panel(_) = view {
             return self.paint_panel(style, shape, frame);
@@ -2885,12 +3146,20 @@ impl Renderer {
             Some(page) => self.paint_leaving_panel(style, shape, frame, page),
             None => Ok(()),
         };
+        // The closing panel kept its plates; the view that follows sits on
+        // the glass itself.
+        if let Some(g) = light
+            && panel_drawn
+            && !matches!(view, View::Panel(_))
+        {
+            self.palette = self.light_glass(g, false);
+        }
         // Gradasi: the view's marks are checked against the closed bottom
         // colour (an accent under 3:1 turns to the text colour, a mascot
         // under 3:1 gets its halo, the REC dot its ring). Restored once the
         // content is drawn; the panel closing above keeps its own palette.
         let base = self.palette;
-        if frame.notch_style != NotchStyle::Plain {
+        if frame.notch_style != NotchStyle::Plain && light.is_none() {
             self.notch_halo.set(true);
             let closed = self.closed_bottom(frame, shares.notice);
             self.palette = self.content_palette_on(frame, closed, shares.face);
@@ -2904,7 +3173,9 @@ impl Renderer {
         // Only the compact views and notices carry the shadow, never the
         // panel that is closing out of them; Jadi muka's solid face needs
         // none.
-        self.legible.set(frame.legibility.clamp(0.0, 1.0) * (1.0 - shares.face));
+        // No shadow on light glass: its text is dark.
+        let legibility = if light.is_some() { 0.0 } else { frame.legibility.clamp(0.0, 1.0) };
+        self.legible.set(legibility * (1.0 - shares.face));
         let content_alpha = frame.transit.content_alpha.clamp(0.0, 1.0);
         let faded = content_alpha < 1.0;
         // Between Jadi muka's face and a Gradasi view the head comes in (or
@@ -3957,6 +4228,14 @@ impl Renderer {
                 }
             }
         }
+        // On light glass a coat under 3:1 on what is behind gets a thin
+        // ink edge round its silhouette (the painters stroke it).
+        let look = self.cat.get();
+        let edge = self
+            .glass_behind
+            .get()
+            .is_some_and(|behind| notch_colour::needs_glass_edge(look.head_rgb(), behind));
+        self.robot.set_edge(edge);
         self.robot.paint(
             &target.rt,
             &target.brush,
@@ -3964,8 +4243,9 @@ impl Renderer {
             robot.expr,
             robot.pose,
             alpha,
-            self.cat.get(),
+            look,
         );
+        self.robot.set_edge(false);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4688,7 +4968,13 @@ impl Renderer {
     /// `thumb`'s opaque BGRA pixels as a bitmap of this target; `None` for
     /// an empty or malformed one.
     fn thumb_bitmap(&self, thumb: &Thumb) -> Result<Option<ID2D1Bitmap>> {
-        if thumb.w == 0 || thumb.h == 0 || thumb.bgra.len() != (thumb.w * thumb.h * 4) as usize {
+        self.bgra_bitmap(thumb.w, thumb.h, &thumb.bgra)
+    }
+
+    /// `w` x `h` opaque BGRA pixels as a bitmap of this target, one pixel to
+    /// a dip; `None` for an empty or malformed buffer.
+    fn bgra_bitmap(&self, w: u32, h: u32, bgra: &[u8]) -> Result<Option<ID2D1Bitmap>> {
+        if w == 0 || h == 0 || bgra.len() != (w * h * 4) as usize {
             return Ok(None);
         }
         let target = self.target.as_ref().expect("target ensured by paint");
@@ -4704,11 +4990,11 @@ impl Renderer {
         let bitmap = unsafe {
             target.rt.CreateBitmap(
                 D2D_SIZE_U {
-                    width: thumb.w,
-                    height: thumb.h,
+                    width: w,
+                    height: h,
                 },
-                Some(thumb.bgra.as_ptr().cast()),
-                thumb.w * 4,
+                Some(bgra.as_ptr().cast()),
+                w * 4,
                 &props,
             )?
         };
@@ -4808,9 +5094,10 @@ impl Renderer {
 
     /// Notch outline: square top corners extended by inward-curved shoulders,
     /// rounded bottom corners.
-    fn notch_path(&self, s: ShapeRect, r: f32) -> Result<ID2D1PathGeometry> {
+    /// `shoulder` is their depth (`glass_shoulder`); at 0 the top corners
+    /// are plain square ones.
+    fn notch_path(&self, s: ShapeRect, r: f32, shoulder: f32) -> Result<ID2D1PathGeometry> {
         let (left, right, top, bottom) = (s.x, s.x + s.w, s.y, s.y + s.h);
-        let shoulder = shoulder_depth(s);
         let arc = |x: f32, y: f32, radius: f32, sweep: D2D1_SWEEP_DIRECTION| D2D1_ARC_SEGMENT {
             point: Vector2::new(x, y),
             size: D2D_SIZE_F {
@@ -4829,20 +5116,25 @@ impl Renderer {
             let path = self.d2d.CreatePathGeometry()?;
             let sink = path.Open()?;
             sink.BeginFigure(Vector2::new(left - shoulder, top), D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddArc(&arc(left, top + shoulder, shoulder, cw));
+            if shoulder > 0.0 {
+                sink.AddArc(&arc(left, top + shoulder, shoulder, cw));
+            }
             sink.AddLine(Vector2::new(left, bottom - r));
             sink.AddArc(&arc(left + r, bottom, r, ccw));
             sink.AddLine(Vector2::new(right - r, bottom));
             sink.AddArc(&arc(right, bottom - r, r, ccw));
             sink.AddLine(Vector2::new(right, top + shoulder));
-            sink.AddArc(&arc(right + shoulder, top, shoulder, cw));
+            if shoulder > 0.0 {
+                sink.AddArc(&arc(right + shoulder, top, shoulder, cw));
+            }
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
             Ok(path)
         }
     }
 
-    /// The shape's outline as a geometry (for clipping panel content).
+    /// The shape's outline as a geometry (for clipping panel content), with
+    /// the shoulders the island being painted has (`glass_share`).
     fn shape_geometry(&self, style: Style, s: ShapeRect) -> Result<ID2D1Geometry> {
         let radius = corner_radius(style, s);
         match style {
@@ -4855,7 +5147,7 @@ impl Renderer {
                     })?
                     .cast()
             },
-            Style::Notch => self.notch_path(s, radius)?.cast(),
+            Style::Notch => self.notch_path(s, radius, self.shoulder(s))?.cast(),
         }
     }
 
@@ -4889,7 +5181,7 @@ impl Renderer {
             sink.Close()?;
             path
         };
-        let shoulder = shoulder_depth(s);
+        let shoulder = self.shoulder(s);
         if style != Style::Notch || shoulder <= 0.0 {
             return Ok(body);
         }
@@ -4931,6 +5223,12 @@ impl Renderer {
             sink.Close()?;
             Ok(path)
         }
+    }
+
+    /// The Notch's shoulder depth for `s` on the island being painted: less
+    /// by how far it is glass (`glass_shoulder`).
+    fn shoulder(&self, s: ShapeRect) -> f32 {
+        glass_shoulder(s, self.glass_share.get())
     }
 
     /// The area `a` and `b` cover together, as one path.
@@ -5024,6 +5322,92 @@ impl Renderer {
                 &target.brush,
             );
         }
+        if self.plates_on.get() {
+            self.plate_fill(r, radius);
+        }
+    }
+
+    /// Glass panel only, after a rounded fill of `r`: a raised fill (from
+    /// `set_raised`) gets its 1 dip top highlight of white at 0.8; any fill
+    /// that is mostly opaque counts as a plate the text on it sits on.
+    fn plate_fill(&self, r: Rect, radius: f32) {
+        let target = self.target.as_ref().expect("target ensured by paint");
+        let c = unsafe { target.brush.GetColor() };
+        let alpha = c.a * unsafe { target.brush.GetOpacity() };
+        let raised = self.raised_next.replace(false);
+        if raised && r.w > 2.0 * radius && r.h > 2.0 {
+            // The highlight fades with the fill it sits on.
+            let rel = (alpha / glass::PLATE_ALPHA).clamp(0.0, 1.0);
+            let inset = radius.min(r.h / 2.0) * 0.6;
+            let line = Rect { x: r.x + inset, y: r.y, w: r.w - 2.0 * inset, h: 1.0 };
+            unsafe {
+                target.brush.SetColor(&color(0xFFFFFF, 0.8 * rel));
+                target.rt.FillRectangle(&d2d_rect(line), &target.brush);
+                target.brush.SetColor(&c);
+            }
+        }
+        // A raised fill is a plate however far it has faded (its label fades
+        // with it); any other fill only when mostly opaque.
+        if raised || alpha >= 0.6 {
+            // What the text on it reads against: a plate or raised fill is
+            // judged on the worst plate (black behind), any other fill as is.
+            let rgb = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u32);
+            let rgb = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+            let bg = if rgb == glass::PLATE_RGB || rgb == self.palette.raised || rgb == self.palette.raised_hi {
+                glass::worst_plate()
+            } else {
+                rgb
+            };
+            self.plated.borrow_mut().push((r, bg));
+        }
+    }
+
+    /// What a glyph in `bounds` reads against on the glass panel: the plate or
+    /// fill drawn under it, else the worst plate.
+    fn plate_bg(&self, bounds: Rect) -> u32 {
+        self.plated
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(p, _)| {
+                bounds.x >= p.x - 0.01
+                    && bounds.right() <= p.right() + 0.01
+                    && bounds.y >= p.y - 0.01
+                    && bounds.bottom() <= p.bottom() + 0.01
+            })
+            .map_or_else(glass::worst_plate, |(_, bg)| *bg)
+    }
+
+    /// `rgb` as drawn at `alpha` over what is under `bounds` on the glass
+    /// panel: kept when it reaches `need` (4.5 for text, 3 for marks) against
+    /// it in the worst case, else drawn in the same hue pulled toward white
+    /// or INK, whichever reads, only as far as it takes. Off glass, as given.
+    fn glass_ink(&self, rgb: u32, alpha: f32, bounds: Rect, need: f32) -> (u32, f32) {
+        if !self.plates_on.get() {
+            return (rgb, alpha);
+        }
+        let bg = self.plate_bg(bounds);
+        // A dimmed look (0.6 to 0.75) is lifted to 0.75 on a plate, which
+        // INK still reads at; a fade below 0.6 is left to run its course.
+        let a = if (0.6..GLASS_DIM_FLOOR).contains(&alpha) { GLASS_DIM_FLOOR } else { alpha };
+        let a = a.clamp(0.0, 1.0);
+        // A little over the bar, for the tints that sit on a card (a veto's
+        // red wash) and lighten or darken what the glyph reads against.
+        let need = need + GLASS_INK_HEADROOM;
+        let reads = |c: u32| notch_colour::contrast(mix(bg, c, a), bg) >= need;
+        if reads(rgb) {
+            return (rgb, a);
+        }
+        let toward = if notch_colour::contrast(0xFFFFFF, bg) > notch_colour::contrast(notch_colour::INK, bg) {
+            0xFFFFFF
+        } else {
+            notch_colour::INK
+        };
+        let ink = (1..=20)
+            .map(|i| mix(rgb, toward, i as f32 / 20.0))
+            .find(|c| reads(*c))
+            .unwrap_or(toward);
+        (ink, a)
     }
 
     /// A Studio icon `size` px square centred in `area`, in the text colour;
@@ -5042,6 +5426,19 @@ impl Renderer {
         alpha: f32,
         accent: Option<u32>,
     ) {
+        let (mut ink, mut alpha) = (ink, alpha);
+        if self.plates_on.get() {
+            let bounds = Rect {
+                x: area.x + (area.w - size) / 2.0,
+                y: area.y + (area.h - size) / 2.0,
+                w: size,
+                h: size,
+            };
+            self.loose_plate(bounds, alpha);
+            (ink, alpha) = self.glass_ink(ink, alpha, bounds, 3.0);
+            #[cfg(test)]
+            self.text_log.borrow_mut().push((self.on_screen(bounds), ink, alpha, true));
+        }
         let target = self.target.as_ref().expect("target ensured by paint");
         // On a see-through island: the same glyph in black, a pixel lower
         // and (fainter) a pixel to each side.
@@ -5195,6 +5592,87 @@ impl Renderer {
     fn set_color(&self, rgb: u32, alpha: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
         unsafe { target.brush.SetColor(&color(rgb, alpha)) };
+        self.raised_next.set(false);
+    }
+
+    /// Test only: `r` as the target's translation puts it on the surface.
+    #[cfg(test)]
+    fn on_screen(&self, r: Rect) -> Rect {
+        let mut m = Matrix3x2::identity();
+        unsafe { self.target.as_ref().expect("target ensured by paint").rt.GetTransform(&mut m) };
+        Rect { x: r.x + m.M31, y: r.y + m.M32, ..r }
+    }
+
+    /// The palette for the CLI's terminal, which is dark on every surface: on
+    /// the glass panel the island's own (dark) one, not the light panel's.
+    fn term_palette(&self) -> Palette {
+        match self.dark_palette.get() {
+            Some(dark) if self.plates_on.get() => dark,
+            _ => self.palette,
+        }
+    }
+
+    /// The alpha of a raised fill (`palette.raised`, `raised_hi`): a frosted
+    /// plate on the glass panel, the plain fill everywhere else.
+    fn raised_alpha(&self) -> f32 {
+        if self.plates_on.get() {
+            glass::PLATE_ALPHA
+        } else {
+            1.0
+        }
+    }
+
+    /// `set_color` for a raised fill. On the glass panel the fill is the
+    /// plate's alpha and the `fill_round` that follows adds the top highlight.
+    fn set_raised(&self, rgb: u32, alpha: f32) {
+        self.set_color(rgb, alpha * self.raised_alpha());
+        self.raised_next.set(self.plates_on.get());
+    }
+
+    /// `set_color` for a fill that may be a raised one (a button or chip whose
+    /// look names its fill): routed through `set_raised` when it is.
+    fn set_fill(&self, rgb: u32, alpha: f32) {
+        if rgb == self.palette.raised || rgb == self.palette.raised_hi {
+            self.set_raised(rgb, alpha);
+        } else {
+            self.set_color(rgb, alpha);
+        }
+    }
+
+    /// A frosted plate under loose `ink` (text or an icon that has no raised
+    /// fill under it): `ink` grown by 6 across and 2 down, radius 6. It stops
+    /// short of glyphs already drawn beside it. Nothing off the glass panel.
+    fn loose_plate(&self, ink: Rect, alpha: f32) {
+        if !self.plates_on.get() || ink.w <= 0.0 || ink.h <= 0.0 {
+            return;
+        }
+        let covered = self
+            .plated
+            .borrow()
+            .iter()
+            .any(|(p, _)| ink.x >= p.x && ink.right() <= p.right() && ink.y >= p.y && ink.bottom() <= p.bottom());
+        if !covered {
+            let (mut l, mut r) = (ink.x - 6.0, ink.right() + 6.0);
+            let (t, b) = (ink.y - 2.0, ink.bottom() + 2.0);
+            for g in self.inked.borrow().iter() {
+                if g.bottom() <= t || g.y >= b {
+                    continue;
+                }
+                if g.right() <= ink.x {
+                    l = l.max(g.right());
+                } else if g.x >= ink.right() {
+                    r = r.min(g.x);
+                }
+            }
+            let plate = Rect { x: l, y: t, w: r - l, h: b - t };
+            let target = self.target.as_ref().expect("target ensured by paint");
+            // A fading glyph's plate fades with it.
+            let a = glass::PLATE_ALPHA * (alpha / GLASS_DIM_FLOOR_MIN).clamp(0.0, 1.0);
+            unsafe { target.brush.SetColor(&color(glass::PLATE_RGB, a)) };
+            // `fill_round` notes it as a plate.
+            self.fill_round(plate, 6.0);
+        }
+        self.inked.borrow_mut().push(ink);
     }
 
     /// `text` in `format` laid out in a `w` × `h` box: tabular figures on its
@@ -5268,6 +5746,22 @@ impl Renderer {
         let Ok(layout) = self.layout(&wide, format, area.w, area.h) else {
             return;
         };
+        let (mut rgb, mut alpha) = (rgb, alpha);
+        if self.plates_on.get() {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            if unsafe { layout.GetMetrics(&mut m) }.is_ok() {
+                let ink = Rect {
+                    x: area.x + m.left,
+                    y: area.y + m.top,
+                    w: m.width.min(area.w - m.left).max(0.0),
+                    h: m.height.min(area.h - m.top).max(0.0),
+                };
+                self.loose_plate(ink, alpha);
+                (rgb, alpha) = self.glass_ink(rgb, alpha, ink, 4.5);
+                #[cfg(test)]
+                self.text_log.borrow_mut().push((self.on_screen(ink), rgb, alpha, false));
+            }
+        }
         self.text_legible(
             Vector2::new(area.x, area.y),
             &layout,
@@ -5341,6 +5835,14 @@ impl Renderer {
         );
     }
 }
+
+/// On a glass plate a look dimmed to 0.6..0.75 is drawn at 0.75, and the plate
+/// under a glyph is at full strength from 0.6 up (a fade below it takes the
+/// plate with it).
+const GLASS_DIM_FLOOR: f32 = 0.75;
+const GLASS_DIM_FLOOR_MIN: f32 = 0.6;
+/// Contrast kept over the bar when pulling a glyph colour onto a plate.
+const GLASS_INK_HEADROOM: f32 = 0.4;
 
 /// How dark the shadow under a see-through island's text is at full strength:
 /// the 1 px outline and the drop copy a pixel lower.
@@ -5875,6 +6377,16 @@ fn panel_share(style: Style, shape: ShapeRect, frame: &Frame) -> f32 {
         return if matches!(frame.view, View::Panel(_)) { 1.0 } else { 0.0 };
     }
     ((shape.h - floor) / (full - floor)).clamp(0.0, 1.0)
+}
+
+/// Kaca's backdrop brush transform `(k, dx, dy)`: backdrop pixel `bx` sits
+/// at window dip `dx + bx * k` (and the same for y), for a window whose
+/// top-left is `win_origin` in physical screen px at `scale`.
+pub fn backdrop_brush_transform(b: &Backdrop, win_origin: (i32, i32), scale: f32) -> (f32, f32, f32) {
+    let k = b.step / scale;
+    let dx = (b.origin.0 - win_origin.0) as f32 / scale;
+    let dy = (b.origin.1 - win_origin.1) as f32 / scale;
+    (k, dx, dy)
 }
 
 /// 0xRRGGBB plus alpha as a Direct2D color (straight alpha; Direct2D premultiplies).
@@ -6628,6 +7140,7 @@ mod tests {
             transit: Transit::default(),
             full_redraw: false,
             play,
+            glass: None,
         };
         tweak(&mut frame);
         f(&frame)
@@ -7741,6 +8254,724 @@ mod tests {
         for (prev, cur) in [(&rest, &playing), (&playing, &playing), (&playing, &rest)] {
             assert_eq!(dirty::plan(Some(prev), cur), Plan::Full);
         }
+    }
+
+    /// A backdrop of one colour, `n` x `n` backdrop px from the screen's
+    /// top-left (the brush clamps past its edge), as `build_backdrop` leaves it.
+    fn flat_backdrop(rgb: u32, n: u32, generation: u64) -> Backdrop {
+        let px = [rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8, 255];
+        Backdrop {
+            w: n,
+            h: n,
+            bgra: px.repeat((n * n) as usize),
+            origin: (0, 0),
+            step: 4.0,
+            darkest: rgb,
+            generation,
+        }
+    }
+
+    /// The frame on glass: `share` of the way, tinted `tint` both closed and
+    /// open, over a black darkest pixel.
+    fn on_glass(share: f32, tint: f32) -> GlassFrame {
+        GlassFrame { share, tint, panel_tint: tint, darkest: 0x000000, accent: Accent::Terracotta }
+    }
+
+    /// The island in `style` over `s` (no content: `View::Hidden`) on a red
+    /// backdrop at `scale`, with `glass`.
+    fn glass_painted(style: Style, s: ShapeRect, scale: f32, glass: Option<GlassFrame>) -> Px {
+        let mut r = renderer();
+        r.scale = scale;
+        r.set_backdrop(Some(Arc::new(flat_backdrop(0xFF0000, 8, 1))));
+        let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
+        with_frame_tweaked(None, None, None, 1.0, |f| {
+            f.view = leak(View::Hidden);
+            f.glass = glass;
+        }, |frame| {
+            r.palette = frame.palette;
+            painted(&mut r, dip, |r| r.paint_island(style, s, frame).unwrap())
+        })
+    }
+
+    #[test]
+    fn backdrop_brush_lines_up_with_the_screen() {
+        let b = Backdrop { w: 10, h: 10, bgra: vec![0; 400], origin: (1000, 0), step: 4.0, darkest: 0, generation: 1 };
+        assert_eq!(backdrop_brush_transform(&b, (1000, 0), 1.0), (4.0, 0.0, 0.0));
+        assert_eq!(backdrop_brush_transform(&b, (900, 0), 1.25), (3.2, 80.0, 0.0));
+        let b2 = Backdrop { origin: (-1920, 10), ..b };
+        assert_eq!(backdrop_brush_transform(&b2, (-2000, 0), 1.0), (4.0, 80.0, 10.0));
+    }
+
+    #[test]
+    fn glass_corners_are_clean() {
+        use crate::ui::geometry::island_contains;
+        for style in [Style::Notch, Style::Pill] {
+            let s = shape_for(style, ShapeKind::Panel);
+            for scale in [1.0, 1.25, 1.5] {
+                let px = glass_painted(style, s, scale, Some(on_glass(1.0, 0.2)));
+                // Something was drawn: the middle is opaque.
+                let (mx, my) = ((s.x + s.w / 2.0) * scale, (s.y + s.h / 2.0) * scale);
+                assert_eq!(px.alpha(mx as usize, my as usize), 255.0, "{style:?} at {scale}");
+                // Every pixel whose centre is over 1 dip outside the
+                // shoulderless shape is untouched: no square of backdrop or
+                // tint past a rounded corner, no shoulder.
+                let mut corner = 0;
+                for y in 0..px.h {
+                    for x in 0..px.w {
+                        let (cx, cy) = ((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
+                        if island_contains(style, s, cx, cy, 1.0, 1.0) {
+                            continue;
+                        }
+                        let a = px.alpha(x, y);
+                        assert_eq!(a, 0.0, "{style:?} at {scale}: alpha {a} at dip ({cx}, {cy})");
+                        corner += usize::from(cx < s.x + 30.0 && cy > s.y + s.h - 30.0 && cy < s.y + s.h);
+                    }
+                }
+                assert!(corner > 50, "the bottom-left corner was looked at");
+                // 1 dip diagonally past the bottom-left arc, and the shoulder.
+                let r = corner_radius(style, s);
+                let k = std::f32::consts::FRAC_1_SQRT_2 * (r + 1.5);
+                let (x, y) = (s.x + r - k, s.y + s.h - r + k);
+                assert_eq!(px.alpha((x * scale) as usize, (y * scale) as usize), 0.0);
+                if style == Style::Notch {
+                    let (x, y) = (s.x - 2.0, s.y + 0.5);
+                    assert_eq!(px.alpha((x * scale) as usize, (y * scale) as usize), 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn glass_panel_shows_the_backdrop_through_the_tint() {
+        let s = shape_for(Style::Notch, ShapeKind::Panel);
+        let px = glass_painted(Style::Notch, s, 1.0, Some(on_glass(1.0, 0.2)));
+        let want = mix(0xFF0000, notch_colour::CREAM, 0.2);
+        let got = rgb_at(&px, 1.0, s.x + s.w / 2.0, s.y + s.h / 2.0);
+        assert!(near_rgb(got, want, 12), "{got:06X} vs {want:06X}");
+        // Half way: the solid fill and the glass share the pixel.
+        let half = glass_painted(Style::Notch, s, 1.0, Some(on_glass(0.5, 0.2)));
+        let got = rgb_at(&half, 1.0, s.x + s.w / 2.0, s.y + s.h / 2.0);
+        assert!(!near_rgb(got, want, 12), "{got:06X}");
+        // Without glass the island is drawn as ever, shoulders and all.
+        let solid = glass_painted(Style::Notch, s, 1.0, None);
+        assert_eq!(solid.alpha((s.x - 2.0) as usize, (s.y + 0.5) as usize), 255.0);
+        let surface = theme::island(Accent::default(), theme::Surface::Espresso).surface;
+        let got = rgb_at(&solid, 1.0, s.x + s.w / 2.0, s.y + s.h / 2.0);
+        assert!(near_rgb(got, surface, 1), "{got:06X}");
+    }
+
+    /// `v` for a `&'static` frame field (tests only).
+    fn leaked<T>(v: T) -> &'static T {
+        Box::leak(Box::new(v))
+    }
+
+    /// The panel `page` on glass (share 1, tint 0.15, black behind) with
+    /// `tweak` applied: how many texts and icons it drew, those under their
+    /// bar against what they sit on (4.5:1 text, 3:1 icons, in the colour as
+    /// drawn at its alpha), and how many were too faint (alpha under 0.6, a
+    /// disabled or fading look) to judge.
+    fn glass_panel_audit(page: Page, tweak: &dyn Fn(&mut Frame)) -> (usize, Vec<String>, usize) {
+        let s = shape_for(Style::Notch, panel_kind(page, false, false));
+        let mut r = renderer();
+        r.set_backdrop(Some(Arc::new(flat_backdrop(0x000000, 8, 1))));
+        let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
+        let glass = GlassFrame { share: 1.0, tint: 0.55, panel_tint: 0.15, darkest: 0x000000, accent: Accent::Terracotta };
+        let px = with_frame_tweaked(None, None, None, 1.0, |f| {
+            f.view = leak(View::Panel(page));
+            f.page = page;
+            f.glass = Some(glass);
+            tweak(f);
+        }, |frame| {
+            r.palette = frame.palette;
+            painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+        });
+        let log = r.text_log.borrow().clone();
+        let (mut checked, mut faint, mut bad) = (0, 0, Vec::new());
+        for (bounds, rgb, alpha, icon) in log {
+            let (x, y) = (bounds.x - 2.0, bounds.y + bounds.h / 2.0);
+            if x < 0.0 || y < 0.0 || bounds.w < 1.0 || x as usize >= px.w || y as usize >= px.h {
+                continue;
+            }
+            if alpha < 0.6 {
+                faint += 1;
+                continue;
+            }
+            // Not on the island (a page slid out past its edge, clipped away).
+            if px.alpha(x as usize, y as usize) < 250.0 {
+                continue;
+            }
+            let sample = rgb_at(&px, 1.0, x, y);
+            checked += 1;
+            let drawn = mix(sample, rgb, alpha);
+            let (c, need) = (notch_colour::contrast(drawn, sample), if icon { 3.0 } else { 4.5 });
+            if c < need {
+                let what = if icon { "icon" } else { "text" };
+                bad.push(format!("{page:?}: {what} {rgb:06X} at {alpha} on {sample:06X} = {c:.2} at {bounds:?}"));
+            }
+        }
+        (checked, bad, faint)
+    }
+
+    /// The panel pages with data in them: a name, the page and what fills it.
+    /// Not reached: the media page's album art (a decoded image the
+    /// fixture would need) and the lyric (drawn in the notch, not the panel).
+    fn populated_panel_cases() -> Vec<(&'static str, Page, Box<dyn Fn(&mut Frame)>)> {
+        use crate::calendar::{CalEvent, CalStatus, CalendarSnapshot, EventTime};
+        use crate::clipboard::{Clip, ClipData, ClipKind};
+        use crate::devices::{Bus, Device, DeviceKind, Partition, Veto, VetoKind};
+        use crate::notif::NotifEntry;
+        use crate::pomodoro::{PomoSettings, Pomodoro};
+        use crate::ui::phone_view::{CodeView, PhoneView, QrView, RecvView, RowStatus, RowView, Warn};
+        use chrono::TimeZone;
+        let today = NaiveDate::from_ymd_opt(2026, 11, 14).unwrap();
+        let at = |h: u32, m: u32| {
+            let t = today.and_hms_opt(h, m, 0).unwrap();
+            EventTime::At(Local.from_local_datetime(&t).earliest().unwrap())
+        };
+        let p = theme::island(Accent::default(), theme::Surface::Espresso);
+        let ev = |id: &str, title: &str, start, end, color| CalEvent {
+            id: id.into(),
+            calendar_id: "primary".into(),
+            title: title.into(),
+            start,
+            end,
+            description: String::new(),
+            color,
+            editable: true,
+        };
+        let snapshot = leaked(CalendarSnapshot {
+            status: CalStatus::Ok,
+            events: vec![
+                ev("a", "Pameran arsitektur Jakarta", EventTime::AllDay(today), EventTime::AllDay(today + chrono::Days::new(3)), Some(p.sage)),
+                ev("b", "Ulang tahun Rani", EventTime::AllDay(today), EventTime::AllDay(today + chrono::Days::new(1)), Some(p.plum)),
+                ev("c", "Kopi pagi dengan tim", at(7, 0), at(7, 45), Some(p.plum)),
+                ev("d", "Rapat koordinasi MEP", at(13, 0), at(14, 0), Some(p.ochre)),
+                ev("e", "Review desain klien", at(16, 0), at(17, 30), None),
+            ],
+            from: today - chrono::Days::new(40),
+            to: today + chrono::Days::new(40),
+            fetched_at: None,
+        });
+        let media = leaked(MediaInfo {
+            title: "Senja di Kemang".into(),
+            artist: "Studio Ruang".into(),
+            playing: true,
+            art: None,
+            source_app: "Spotify.exe".into(),
+            session_key: 0,
+            can_seek: false,
+        });
+        let clip = |id, kind, pinned, data| Clip { id, kind, data, pinned, at: 1_700_000_000 };
+        let clips = leaked(vec![
+            clip(1, ClipKind::Text, true, ClipData::Text("Kisi-kisi kayu vertikal jarak 8 cm".into())),
+            clip(2, ClipKind::Link, false, ClipData::Text("https://example.com/proyek".into())),
+            clip(3, ClipKind::Code, false, ClipData::Text("let x = foo(1, 2);".into())),
+            clip(4, ClipKind::Color, false, ClipData::Text("#E2683C".into())),
+            clip(5, ClipKind::Text, false, ClipData::Text("Rapat jam 3".into())),
+        ]);
+        let clip_view = move |armed: bool| {
+            move |f: &mut Frame| {
+                f.clip = ClipView {
+                    enabled: true,
+                    items: clips.iter().collect(),
+                    total: clips.len(),
+                    query: "",
+                    selection: (0, 0),
+                    focused: false,
+                    selected: Some(2),
+                    scroll: 0,
+                    now: today.and_hms_opt(12, 0, 0).unwrap(),
+                    clearable: true,
+                    armed,
+                };
+            }
+        };
+        let notes = leaked(vec![
+            Note { id: "n1".into(), text: "Ide fasad\nKisi-kisi kayu vertikal.".into(), updated: 1_700_000_000, sticky: None },
+            Note { id: "n2".into(), text: "Daftar material\nBata ekspos, kaca low-e.".into(), updated: 1_700_000_100, sticky: None },
+        ]);
+        let reminders = leaked(vec![crate::reminders::Reminder {
+            id: "r1".into(),
+            text: "Kirim revisi gambar".into(),
+            due_unix: 1_800_000_000,
+            repeat: Default::default(),
+            done: false,
+            days: Vec::new(),
+        }]);
+        let notifs = leaked(vec![
+            NotifEntry {
+                id: 1,
+                at: 1_700_000_000,
+                read: false,
+                source: "WhatsApp".into(),
+                app_id: None,
+                title: "Rani".into(),
+                body: "Jadi makan siang?".into(),
+                site: None,
+            },
+            NotifEntry {
+                id: 2,
+                at: 1_700_000_050,
+                read: true,
+                source: "Chrome".into(),
+                app_id: None,
+                title: "Unduhan selesai".into(),
+                body: "laporan.pdf".into(),
+                site: Some("example.com".into()),
+            },
+        ]);
+        let devices = leaked(vec![
+            Device {
+                key: "A".into(),
+                name: "SanDisk Ultra".into(),
+                model: "SanDisk Ultra".into(),
+                kind: DeviceKind::Usb,
+                bus: Bus::Usb3,
+                partitions: vec![Partition {
+                    letter: 'E',
+                    label: "SANDISK".into(),
+                    fs: "exFAT".into(),
+                    total: 57 << 30,
+                    free: Some(38 << 30),
+                }],
+            },
+            Device {
+                key: "B".into(),
+                name: "WD Elements".into(),
+                model: "WD Elements 2621".into(),
+                kind: DeviceKind::Hdd,
+                bus: Bus::Usb3,
+                partitions: vec![Partition {
+                    letter: 'F',
+                    label: "Proyek".into(),
+                    fs: "NTFS".into(),
+                    total: 500 << 30,
+                    free: Some(150 << 30),
+                }],
+            },
+        ]);
+        let none = leaked(std::collections::HashSet::new());
+        let vetoes = leaked(std::collections::HashMap::from([(
+            "B".to_owned(),
+            Veto { kind: VetoKind::WindowsApp, name: "Excel (Laporan.xlsx)".into() },
+        )]));
+        let busy = leaked(std::collections::HashSet::from(["A".to_owned()]));
+        let pomo = |paused: bool| {
+            let mut pm = Pomodoro::new(PomoSettings::default());
+            let now = Instant::now();
+            pm.skip(now);
+            pm.skip(now);
+            pm.start_pause(now.checked_sub(std::time::Duration::from_secs(378)).unwrap_or(now));
+            if paused {
+                pm.start_pause(now);
+            }
+            leaked(pm)
+        };
+        let (running, paused) = (pomo(false), pomo(true));
+        let mut out = crate::cli::Output::default();
+        let mut echoes = crate::cli_panel::Echoes::default();
+        for (cmd, lines) in [
+            ("git status", vec!["On branch main"]),
+            ("cargo build", vec!["error: could not compile", "[exit 101]"]),
+            ("ls", vec!["a.txt", "[exit 0]"]),
+        ] {
+            echoes.mark(&out);
+            out.push(crate::cli::echo_line(cmd));
+            for l in lines {
+                out.push(l.to_owned());
+            }
+        }
+        let (out, echoes) = (leaked(out), leaked(echoes));
+        let cli = move |run: crate::cli_panel::RunState| {
+            move |f: &mut Frame| {
+                f.cli.output = out;
+                f.cli.echoes = echoes;
+                f.cli.run = run;
+                f.cli.cwd = "D:\\Proyek\\Rumah";
+            }
+        };
+        let ended = |code| crate::cli_panel::RunState::Ended {
+            code,
+            killed: false,
+            took: std::time::Duration::from_secs(3),
+        };
+        let qr = leaked(crate::phone::qr::make("http://192.168.18.42:47390/s/AbCdEf").expect("a QR"));
+        let rows = leaked(
+            [
+                ("IMG_0531.png", RowStatus::Done),
+                ("VID_2026.mp4", RowStatus::Receiving(62)),
+                ("scan.pdf", RowStatus::Failed),
+                ("foto.png", RowStatus::Cancelled),
+            ]
+            .map(|(name, status)| RowView {
+                name: name.into(),
+                size: 5 << 20,
+                kind: crate::shelf::ShelfKind::Image,
+                status,
+            }),
+        );
+        let phone = move |stage, qr_view: QrView<'static>| {
+            move |f: &mut Frame| {
+                f.phone = Some(leaked(PhoneView {
+                    stage,
+                    qr: qr_view,
+                    recv: RecvView { rows, chip: "Android", files: 2, bytes: 10 << 20 },
+                    net: crate::config::PhoneNet::Wifi,
+                    switch_live: true,
+                }));
+            }
+        };
+        let code = |remaining, public| {
+            QrView::Code(CodeView {
+                qr,
+                network: "Rumah-5G",
+                addr: "192.168.18.42:47390",
+                remaining,
+                public,
+                joined: "Tersambung: Android",
+                tailnet: false,
+                copied: false,
+            })
+        };
+        let mole = |phase, report: Option<&'static crate::mole::MoleReport>| {
+            move |f: &mut Frame| {
+                let opts = crate::mole::MoleOpts::default();
+                f.cleaner = Some(leaked(CleanerView {
+                    mode: crate::clean::CleanMode::Mole,
+                    checked: [false; 7],
+                    armed: false,
+                    scan: None,
+                    scanning: false,
+                    busy: false,
+                    mole: MoleView {
+                        phase,
+                        opts,
+                        show_log: false,
+                        version: Some("1.30.0"),
+                        tested: true,
+                        summary: None,
+                        log: leaked(Default::default()),
+                        report,
+                        scroll: 0,
+                    },
+                }));
+            }
+        };
+        let failed = leaked(crate::mole::MoleReport {
+            run: crate::mole::CleanRun { exit: Some(1), admin: crate::clean::AdminOutcome::NotAsked },
+            freed: 400 << 20,
+            drive: Some(('C', 47 << 30, 49 << 30)),
+        });
+        let done = leaked(crate::mole::MoleReport {
+            run: crate::mole::CleanRun { exit: Some(0), admin: crate::clean::AdminOutcome::NotAsked },
+            freed: 2 << 30,
+            drive: Some(('C', 47 << 30, 49 << 30)),
+        });
+        let dev = move |ejecting: &'static std::collections::HashSet<String>, expanded: Option<&'static str>| {
+            move |f: &mut Frame| {
+                f.devices = DevicesView { list: devices, ejecting, vetoes, expanded, scroll: 0.0 };
+            }
+        };
+        vec![
+            ("media", Page::Media, Box::new(move |f: &mut Frame| { f.media = Some(media); f.lyrics_on = true; })),
+            ("calendar month", Page::Calendar, Box::new(move |f: &mut Frame| f.calendar = snapshot)),
+            ("calendar day", Page::Calendar, Box::new(move |f: &mut Frame| { f.calendar = snapshot; f.cal_view = CalView::Day; })),
+            ("calendar week", Page::Calendar, Box::new(move |f: &mut Frame| { f.calendar = snapshot; f.cal_view = CalView::Week; })),
+            ("pomodoro running", Page::Pomodoro, Box::new(move |f: &mut Frame| f.pomodoro = running)),
+            ("pomodoro paused", Page::Pomodoro, Box::new(move |f: &mut Frame| f.pomodoro = paused)),
+            ("reminders", Page::Reminders, Box::new(move |f: &mut Frame| f.reminders = reminders)),
+            ("notes", Page::Notes, Box::new(move |f: &mut Frame| f.notes = notes)),
+            ("clipboard", Page::Clipboard, Box::new(clip_view(false))),
+            ("clipboard armed", Page::Clipboard, Box::new(clip_view(true))),
+            ("notifications", Page::Notifications, Box::new(move |f: &mut Frame| f.notif.items = notifs)),
+            ("notifications armed", Page::Notifications, Box::new(move |f: &mut Frame| { f.notif.items = notifs; f.notif.armed = true; })),
+            ("devices veto", Page::Devices, Box::new(dev(none, None))),
+            ("devices ejecting and expanded", Page::Devices, Box::new(dev(busy, Some("B")))),
+            ("cli ok", Page::Cli, Box::new(cli(ended(Some(0))))),
+            ("cli failed", Page::Cli, Box::new(cli(ended(Some(1))))),
+            ("cli running", Page::Cli, Box::new(cli(crate::cli_panel::RunState::Running { since: Instant::now() }))),
+            ("phone code", Page::Shelf, Box::new(phone(crate::model::PhoneStage::Qr, code(Some(200), false)))),
+            ("phone code public", Page::Shelf, Box::new(phone(crate::model::PhoneStage::Qr, code(Some(200), true)))),
+            ("phone code expired", Page::Shelf, Box::new(phone(crate::model::PhoneStage::Qr, code(None, false)))),
+            ("phone no network", Page::Shelf, Box::new(phone(crate::model::PhoneStage::Qr, QrView::Warning(Warn::NoLan)))),
+            ("phone receive", Page::Shelf, Box::new(phone(crate::model::PhoneStage::Receiving, code(Some(200), false)))),
+            ("mole failed", Page::System, Box::new(mole(MolePhase::Finished { ok: false }, Some(failed)))),
+            ("page slide", Page::Notes, Box::new(move |f: &mut Frame| {
+                clip_view(false)(f);
+                f.notes = notes;
+                f.page_slide = 0.5;
+                f.page_trail = [Some((Page::Clipboard, -0.5)), None];
+            })),
+            ("mole done", Page::System, Box::new(mole(MolePhase::Finished { ok: true }, Some(done)))),
+        ]
+    }
+
+    #[test]
+    fn a_faded_raised_fill_fades_its_highlight_and_stays_a_plate() {
+        let mut r = renderer();
+        r.palette = theme::glass_palette(Accent::Terracotta);
+        r.plates_on.set(true);
+        let card = Rect { x: 10.0, y: 10.0, w: 120.0, h: 30.0 };
+        let mut at = |a: f32| {
+            r.plated.borrow_mut().clear();
+            let px = painted(&mut r, (140.0, 50.0), |r| {
+                r.set_raised(r.palette.raised, a);
+                r.fill_round(card, 8.0);
+                // A label on the fill adds no plate of its own, faded or not.
+                let inner = Rect { x: 20.0, y: 16.0, w: 60.0, h: 18.0 };
+                r.text_colored("Hapus", &r.fonts.small, inner, r.palette.text, a);
+            });
+            let plates = r.plated.borrow().len();
+            (px.alpha(70, 10), plates)
+        };
+        let (full, full_plates) = at(1.0);
+        let (dim, dim_plates) = at(0.25);
+        assert_eq!((full_plates, dim_plates), (1, 1), "the fill is the one plate at any alpha");
+        // The highlight row: white at 0.8 over the plate at full strength,
+        // a quarter of the plate's alpha and the highlight's at 0.25.
+        assert!(full > 230.0, "full: {full}");
+        assert!(dim < full * 0.5, "the highlight fades with the fill: {dim} vs {full}");
+    }
+
+    #[test]
+    fn the_panel_pages_fill_raised_through_the_plate_route() {
+        // A raised fill set with `set_color` would be an opaque block on glass.
+        for (name, src) in [
+            ("render_panel.rs", include_str!("render_panel.rs")),
+            ("render_arrange.rs", include_str!("render_arrange.rs")),
+        ] {
+            for (n, line) in src.lines().enumerate() {
+                let code = line.trim_start();
+                if code.starts_with("//") {
+                    continue;
+                }
+                let bad = code.contains("set_color(p.raised") || code.contains("set_color(self.palette.raised");
+                assert!(!bad, "{name}:{}: {code}", n + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn every_panel_text_sits_on_a_plate_over_black() {
+        // Glass share 1, tint 0.15, nothing but black behind: each text and
+        // icon the panel draws has a plate (or a raised fill) under it that it
+        // reads on, empty pages and pages with data in them alike.
+        let (mut checked, mut bad) = (0, Vec::new());
+        for page in Page::ALL {
+            let (n, b, _) = glass_panel_audit(page, &|_| {});
+            checked += n;
+            bad.extend(b);
+        }
+        assert!(checked > 20, "only {checked} were looked at");
+        let mut cases = 0;
+        for (name, page, tweak) in populated_panel_cases() {
+            let (n, b, _) = glass_panel_audit(page, &*tweak);
+            assert!(n > 0, "{name} drew nothing");
+            cases += 1;
+            checked += n;
+            bad.extend(b.into_iter().map(|m| format!("[{name}] {m}")));
+        }
+        assert!(cases > 20, "{cases} populated cases");
+        assert!(bad.is_empty(), "{} of {checked} under their bar:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    #[test]
+    fn the_island_stays_opaque_while_it_morphs_into_glass() {
+        // An opaque solid fill fading into glass over a red backdrop: the
+        // backdrop goes down whole first, so no desktop shows through.
+        for style in [Style::Notch, Style::Pill] {
+            let s = shape_for(style, ShapeKind::Panel);
+            for share in [0.25, 0.5, 0.75] {
+                let px = glass_painted(style, s, 1.0, Some(on_glass(share, 0.2)));
+                let a = px.alpha((s.x + s.w / 2.0) as usize, (s.y + s.h / 2.0) as usize);
+                assert!(a >= 254.0, "{style:?} at share {share}: alpha {a}");
+            }
+        }
+    }
+
+    #[test]
+    fn glass_rim_fades_toward_the_top_and_the_sheen_lifts_the_bottom() {
+        let s = shape_for(Style::Notch, ShapeKind::Panel);
+        let px = glass_painted(Style::Notch, s, 1.0, Some(on_glass(1.0, 0.2)));
+        let body = mix(0xFF0000, notch_colour::CREAM, 0.2);
+        let green = |c: u32| (c >> 8) & 0xFF;
+        let blue = |c: u32| c & 0xFF;
+        // The rim along the right side: white low down, none near the top
+        // (where only the cyan fringe lightens it).
+        let side = |y: f32| rgb_at(&px, 1.0, s.x + s.w - 0.5, y);
+        let (low_side, top_side) = (side(s.y + s.h * 0.6), side(s.y + 2.0));
+        assert!(green(low_side) > green(top_side) + 50, "{low_side:06X} vs {top_side:06X}");
+        assert!(blue(top_side) > blue(body) + 40, "the cyan fringe: {top_side:06X}");
+        // The pink fringe inside the left edge.
+        let left = rgb_at(&px, 1.0, s.x + 0.5, s.y + 2.0);
+        assert!(blue(left) > blue(body) + 40 && green(left) < green(top_side), "{left:06X}");
+        // The sheen: lighter just above the bottom edge than mid-panel.
+        let low = rgb_at(&px, 1.0, s.x + s.w / 2.0, s.y + s.h - 3.0);
+        assert!(green(low) > green(body) + 40, "{low:06X}");
+    }
+
+    #[test]
+    fn a_new_backdrop_forces_a_full_redraw() {
+        let mut r = renderer();
+        let s = shape(Style::Notch, 190.0, 34.0);
+        let sign = |r: &Renderer| {
+            with_frame_tweaked(None, None, None, 1.0, |f| f.glass = Some(on_glass(1.0, 0.3)), |frame| {
+                r.signature(SIZE { cx: 640, cy: 200 }, POINT { x: 0, y: 0 }, Style::Notch, s, frame, 1.0)
+            })
+        };
+        r.set_backdrop(Some(Arc::new(flat_backdrop(0x336699, 4, 1))));
+        let first = sign(&r);
+        assert_eq!((first.glass_gen, first.glass_share), (1, 1.0));
+        // The same backdrop again is a dirty redraw.
+        assert!(matches!(dirty::plan(Some(&first), &first.clone()), Plan::Dirty(_)));
+        r.set_backdrop(Some(Arc::new(flat_backdrop(0x336699, 4, 2))));
+        let second = sign(&r);
+        assert_eq!(second.glass_gen, 2);
+        assert_eq!(dirty::plan(Some(&first), &second), Plan::Full);
+        // Without a backdrop the frame is not glass at all.
+        r.set_backdrop(None);
+        let none = sign(&r);
+        assert_eq!((none.glass_gen, none.glass_share), (0, 0.0));
+    }
+
+    #[test]
+    fn glass_turns_the_palette_light() {
+        let palette_on_view = |view: View, glass: Option<GlassFrame>| {
+            let kind = if matches!(view, View::Panel(_)) { ShapeKind::Panel } else { ShapeKind::Idle };
+            let s = shape_for(Style::Notch, kind);
+            let mut r = renderer();
+            r.set_backdrop(Some(Arc::new(flat_backdrop(0x000000, 4, 1))));
+            with_frame_tweaked(None, None, None, 1.0, |f| {
+                f.view = leak(view);
+                f.glass = glass;
+            }, |frame| {
+                r.palette = frame.palette;
+                let dip = (s.x + s.w + 4.0, s.y + s.h + 4.0);
+                painted(&mut r, dip, |r| r.paint_island_inner(Style::Notch, s, frame).unwrap());
+                r.palette
+            })
+        };
+        let palette_on = |glass: Option<GlassFrame>| palette_on_view(View::Idle, glass);
+        let panel = theme::glass_palette(Accent::Terracotta);
+        assert_eq!(palette_on_view(View::Panel(Page::Clipboard), Some(on_glass(1.0, 0.2))), panel);
+        let small = palette_on(Some(on_glass(0.8, 0.55)));
+        assert_eq!(small, glass::small_palette(panel, mix(0x000000, notch_colour::CREAM, 0.55)));
+        // Up to half way the island is still the dark one.
+        let dark = theme::island(Accent::default(), theme::Surface::Espresso);
+        assert_eq!(palette_on(Some(on_glass(0.5, 0.2))), dark);
+        assert_eq!(palette_on(None), dark);
+    }
+
+    /// The glass tint and the plates follow how far the panel is open, both
+    /// ways: no jump on the first frame of an open or a close.
+    #[test]
+    fn glass_tint_and_plates_follow_the_panel_through_the_morph() {
+        let page = Page::Clipboard;
+        let s = shape_for(Style::Notch, panel_kind(page, false, false));
+        let idle = shape_for(Style::Notch, ShapeKind::Idle);
+        let g = GlassFrame { share: 1.0, tint: 0.55, panel_tint: 0.15, darkest: 0x000000, accent: Accent::Terracotta };
+        // The island `h` tall with the panel open (`View::Panel`) or closing
+        // (`leaving`, the idle view under it not yet faded in): the colour
+        // 6 dip in from its left edge half way down, and the plates drawn.
+        let paint = |closing: bool, h: f32| {
+            let mut r = renderer();
+            r.set_backdrop(Some(Arc::new(flat_backdrop(0xFF0000, 8, 1))));
+            let shape = ShapeRect { h, ..s };
+            let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
+            with_frame_tweaked(None, None, None, 1.0, |f| {
+                f.page = page;
+                f.glass = Some(g);
+                f.transit.fade_floor_h = idle.h;
+                f.transit.content_alpha = 0.0;
+                if closing {
+                    f.view = leak(View::Idle);
+                    f.transit.leaving = Some(page);
+                } else {
+                    f.view = leak(View::Panel(page));
+                }
+            }, |frame| {
+                r.palette = frame.palette;
+                let px = painted(&mut r, dip, |r| r.paint_island(Style::Notch, shape, frame).unwrap());
+                (rgb_at(&px, 1.0, s.x + 6.0, shape.y + shape.h / 2.0), r.plated.borrow().len())
+            })
+        };
+        let red = 0xFF0000;
+        let (panel, small) = (mix(red, notch_colour::CREAM, 0.15), mix(red, notch_colour::CREAM, 0.55));
+        let (open, open_plates) = paint(false, s.h);
+        assert!(near_rgb(open, panel, 12), "open: {open:06X} vs {panel:06X}");
+        assert!(open_plates > 0, "the open panel sits on plates");
+        // The first frame of the close: still the panel's tint and plates.
+        let (closing, closing_plates) = paint(true, s.h);
+        assert!(near_rgb(closing, panel, 12), "close start: {closing:06X} vs {panel:06X}");
+        assert_eq!(closing_plates, open_plates, "the closing panel keeps its plates");
+        // Half way the tint is between the two.
+        let mid_h = idle.h + (s.h - idle.h) / 2.0;
+        let (half, _) = paint(true, mid_h);
+        let between = mix(red, notch_colour::CREAM, 0.35);
+        assert!(near_rgb(half, between, 12), "half: {half:06X} vs {between:06X}");
+        // The close's end and the open's start: the small states' tint.
+        let (end, _) = paint(true, idle.h);
+        assert!(near_rgb(end, small, 12), "close end: {end:06X} vs {small:06X}");
+        let (start, _) = paint(false, idle.h);
+        assert!(near_rgb(start, small, 12), "open start: {start:06X} vs {small:06X}");
+    }
+
+    /// A mascot of `look` in a 40 dip square at (20, 4) over white, painted
+    /// with `behind` as the glass colour under it; the darkest pixel along a
+    /// row through the head's left half (the eyes are right of it), from 8 dip
+    /// left of the square.
+    fn darkest_on_the_head_row(look: CatLook, behind: Option<u32>) -> u32 {
+        let mut r = renderer();
+        r.cat.set(look);
+        r.glass_behind.set(behind);
+        let area = Rect { x: 20.0, y: 4.0, w: 40.0, h: 40.0 };
+        let px = painted(&mut r, (80.0, 48.0), |r| {
+            r.set_color(0xFFFFFF, 1.0);
+            let target = r.target.as_ref().unwrap();
+            unsafe { target.rt.FillRectangle(&d2d_rect(Rect { x: 0.0, y: 0.0, w: 80.0, h: 48.0 }), &target.brush) };
+            let robot = RobotFrame { expr: Expr::Idle, pose: Pose::default() };
+            r.paint_robot_at(area, robot, 1.0);
+        });
+        let y = area.y + area.h * 0.62;
+        (0..20)
+            .map(|i| rgb_at(&px, r.scale, area.x - 8.0 + i as f32, y))
+            .map(|c| (c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF))
+            .min()
+            .unwrap()
+            / 3
+    }
+
+    #[test]
+    fn a_pale_corgi_gets_a_dark_edge_on_light_glass_only() {
+        use crate::theme::{CorgiColor, Mascot};
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Krem, ..CatLook::default() };
+        let behind = mix(0xFFFFFF, notch_colour::CREAM, 0.25);
+        let edged = darkest_on_the_head_row(look, Some(behind));
+        let bare = darkest_on_the_head_row(look, None);
+        assert!(edged < 0x98, "an ink edge darker than the glass: {edged:02X}");
+        assert!(bare > 0xB8, "no edge off glass: {bare:02X}");
+    }
+
+    #[test]
+    fn glass_text_has_no_shadow() {
+        let s = shape_for(Style::Notch, ShapeKind::Idle);
+        let clock = |glass: Option<GlassFrame>, legibility: f32| {
+            let mut r = renderer();
+            r.set_backdrop(Some(Arc::new(flat_backdrop(0x808080, 4, 1))));
+            with_frame_tweaked(None, Some("12:34".into()), None, 1.0, |f| {
+                f.glass = glass;
+                f.legibility = legibility;
+            }, |frame| {
+                r.palette = frame.palette;
+                let dip = (s.x + s.w + 4.0, s.y + s.h + 4.0);
+                painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+            })
+        };
+        // The shadow shows off glass (so the check below can see one)...
+        assert!(gap(&clock(None, 0.0), &clock(None, 1.0)).0 > 8);
+        // ...and none on glass, whatever the frame asks.
+        let g = Some(on_glass(1.0, 0.3));
+        assert_eq!(gap(&clock(g, 0.0), &clock(g, 1.0)), (0, 0));
     }
 
     #[test]

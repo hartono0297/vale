@@ -235,6 +235,19 @@ impl Accent {
         }
     }
 
+    /// The accent on the light glass panel: a dark shade of the hue that
+    /// holds 4.5:1 on the worst plate (a test checks every accent).
+    pub fn glass_rgb(self) -> u32 {
+        match self {
+            Accent::Terracotta => 0x80301A,
+            Accent::Sage => 0x2A5230,
+            Accent::Ochre => 0x5E4206,
+            Accent::Clay => 0x6F3322,
+            Accent::Olive => 0x474B14,
+            Accent::Plum => 0x663A54,
+        }
+    }
+
     /// Text and marks drawn on `light_rgb()`.
     pub fn light_ink(self) -> u32 {
         0xFFFBF5
@@ -462,6 +475,27 @@ pub fn island(accent: Accent, surface: Surface) -> Palette {
         } else {
             Accent::Plum.rgb()
         },
+    }
+}
+
+/// The panel palette of the Kaca (light glass) fill: dark ink and dark
+/// status shades over the cream plate.
+pub fn glass_palette(accent: Accent) -> Palette {
+    Palette {
+        surface: 0xF4EDE4,
+        raised: 0xFFFBF5,
+        raised_hi: 0xFFFFFF,
+        track: 0xE6DCCF,
+        column: 0xF8F2EA,
+        placeholder: 0xE6DCCF,
+        dot_off: 0x6B6157,
+        text: 0x17120F,
+        accent: accent.glass_rgb(),
+        on_accent: 0xFFFBF5,
+        secondary: 0x4A4038,
+        sage: 0x3E6B3F,
+        ochre: 0x7A5300,
+        plum: 0x7A4A68,
     }
 }
 
@@ -738,6 +772,22 @@ mod tests {
     fn contrast(a: u32, b: u32) -> f64 {
         let (la, lb) = (luminance(a), luminance(b));
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn glass_palette_reads_on_the_worst_plate() {
+        let plate = crate::ui::glass::worst_plate();
+        for accent in Accent::ALL {
+            let p = glass_palette(*accent);
+            assert!(contrast(p.text, plate) >= 4.5);
+            assert!(contrast(p.secondary, plate) >= 4.5, "{accent:?} caption");
+            assert!(contrast(p.accent, plate) >= 4.5, "{accent:?} accent as text");
+            assert!(contrast(p.on_accent, p.accent) >= 4.5, "{accent:?} text on accent fill");
+            for (name, mark) in [("sage", p.sage), ("ochre", p.ochre), ("plum", p.plum), ("dot_off", p.dot_off)] {
+                assert!(contrast(mark, plate) >= 3.0, "{accent:?} {name}");
+            }
+        }
+        assert_eq!(Accent::Terracotta.glass_rgb(), 0x80301A);
     }
 
     #[test]

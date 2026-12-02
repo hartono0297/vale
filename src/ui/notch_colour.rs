@@ -185,6 +185,13 @@ pub fn needs_halo(head: u32, fill: u32, has_rim: bool) -> bool {
     !has_rim && contrast(head, fill) < 3.0
 }
 
+/// Whether a head on light glass needs the thin dark edge: under 3:1
+/// against `behind` (the tinted backdrop of a small state, the worst plate on
+/// the panel). It replaces the dark halo there.
+pub fn needs_glass_edge(head: u32, behind: u32) -> bool {
+    contrast(head, behind) < 3.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +215,13 @@ mod tests {
             }
         }
         v
+    }
+
+    #[test]
+    fn pale_heads_get_an_edge_on_light_glass_and_dark_ones_do_not() {
+        let behind = mix(0xFFFFFF, CREAM, 0.25);
+        assert!(needs_glass_edge(0xF2E6D8, behind)); // corgi Krem-like
+        assert!(!needs_glass_edge(0x2B2522, behind)); // a black cat
     }
 
     fn surfaces() -> Vec<Surface> {

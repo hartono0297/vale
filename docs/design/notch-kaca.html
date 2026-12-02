@@ -1,0 +1,598 @@
+<title>Notch Kaca</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+/* Layout: one review sheet. A sticky control bar, then one section per direction
+   (closed notch over three backgrounds, then the views over the chosen one),
+   then the readability rules, the Settings card and how to build it.
+   Page chrome follows the viewer's theme; the scenes are fixed screen captures. */
+:root {
+  --bg: #F3EEE8;
+  --fg: #1E1814;
+  --muted: #5E5248;
+  --line: #DCD2C6;
+  --card: #FBF8F4;
+  --accent: #B5481F;
+  --on-accent: #FFFBF5;
+  --font: "DM Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", Consolas, monospace;
+
+  /* Vale's island colours, from src/theme.rs */
+  --v-surface: #17120F;
+  --v-raised: #241D18;
+  --v-cream: #F4EDE4;
+  --v-caption: #A89A8B;
+  --v-terracotta: #E2683C;
+
+  /* Mascot coats, as on the site */
+  --coat: #E2683C; --earl: #E2683C; --earr: #E2683C; --eye: #17120F; --rim: transparent; --pa: 0;
+  --fk-body: #F1E4A2; --fk-face: #F6D04A; --fk-crest: #F6D04A; --fk-cheek: #EC6B3A;
+  --oc-body: #E87C8E; --oc-spot: #BE6674;
+  --cg-head: #F5873A; --cg-earr: #F5873A; --cg-inner: #FFC2A2; --cg-inr: #FFC2A2;
+  --cg-fold: #D37432; --cg-white: #FFFAF3; --cg-blush: #EF745A; --cg-patch: #4A5168; --cg-pa: 0;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14100E; --fg: #F1E9DF; --muted: #B3A595; --line: #3A2F28; --card: #1D1714;
+    --accent: #F08A5E; --on-accent: #17120F; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14100E; --fg: #F1E9DF; --muted: #B3A595; --line: #3A2F28; --card: #1D1714;
+  --accent: #F08A5E; --on-accent: #17120F; color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 15px; line-height: 1.55;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 64px;
+}
+.wrap { max-width: 1120px; margin: 0 auto; }
+h1, h2, h3 { line-height: 1.2; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(30px, 5vw, 46px); font-weight: 700; letter-spacing: -0.02em; }
+h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.01em; }
+h3 { font-size: 15px; font-weight: 700; }
+p { margin: 0; max-width: 68ch; }
+.muted { color: var(--muted); }
+code, .mono { font-family: var(--mono); font-size: 0.86em; }
+
+header.top { padding-block: 40px 20px; display: grid; gap: 12px; }
+
+/* Control bar */
+.bar {
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 20;
+  background: var(--bg); border-bottom: 1px solid var(--line);
+  padding-block: 10px; display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center;
+}
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 30; background: var(--bg); }
+.group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.group > span { font-size: 13px; color: var(--muted); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; padding: 2px; background: var(--card); flex-wrap: wrap; }
+.seg button {
+  font: inherit; font-size: 13px; border: 0; background: transparent; color: var(--fg);
+  padding: 6px 11px; border-radius: 8px; cursor: pointer; min-height: 32px;
+}
+.seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+.seg button:focus-visible, .sw button:focus-visible, input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Direction sections */
+section.dir { padding-block: 44px 8px; border-bottom: 1px solid var(--line); display: grid; gap: 20px; }
+.dir-head { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; align-items: baseline; }
+.letter { font-size: 44px; font-weight: 700; line-height: 1; color: var(--accent); grid-row: span 2; }
+.tag { font-size: 12px; font-weight: 700; color: var(--on-accent); background: var(--accent); border-radius: 6px; padding: 2px 8px; margin-left: 8px; vertical-align: 3px; }
+.pros { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 28px; }
+.pros h3 { margin-bottom: 4px; }
+.pros ul { margin: 0; padding-left: 18px; }
+.pros li { margin-bottom: 3px; }
+
+.label { font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+.strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.views { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.views .wide { grid-column: span 1; }
+@media (max-width: 760px) {
+  .strip { grid-template-columns: minmax(0, 1fr); }
+  .views { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* A scene is a slice of the top of a screen; .fit scales it to its column */
+.fit { width: 100%; overflow: hidden; border-radius: 10px; border: 1px solid var(--line); }
+.scene { position: relative; overflow: hidden; background-size: cover; background-position: center top; }
+.scene.bg-wall-color { background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 1440 660%22 preserveAspectRatio=%22xMidYMin slice%22%3E%3Crect width=%221440%22 height=%22660%22 fill=%22%23163848%22/%3E%3Cpolygon points=%220,0 520,0 300,660 0,660%22 fill=%22%232C8C88%22/%3E%3Crect x=%2260%22 y=%220%22 width=%2218%22 height=%22660%22 fill=%22%23F4EDE4%22 opacity=%22.9%22/%3E%3Crect x=%22104%22 y=%220%22 width=%2218%22 height=%22660%22 fill=%22%23F4EDE4%22 opacity=%22.9%22/%3E%3Crect x=%22148%22 y=%220%22 width=%2218%22 height=%22660%22 fill=%22%23F4EDE4%22 opacity=%22.9%22/%3E%3Crect x=%22192%22 y=%220%22 width=%2218%22 height=%22660%22 fill=%22%23F4EDE4%22 opacity=%22.9%22/%3E%3Crect x=%22236%22 y=%220%22 width=%2218%22 height=%22660%22 fill=%22%23F4EDE4%22 opacity=%22.9%22/%3E%3Crect x=%22280%22 y=%220%22 width=%2218%22 height=%22660%22 fill=%22%23F4EDE4%22 opacity=%22.9%22/%3E%3Ccircle cx=%22960%22 cy=%22250%22 r=%22230%22 fill=%22%23F2A33A%22/%3E%3Cpath d=%22M260 520 A220 220 0 0 1 700 520 Z%22 fill=%22%23E2553B%22/%3E%3Cpolygon points=%22560,40 820,40 690,300%22 fill=%22%237A4FB8%22/%3E%3Crect x=%221060%22 y=%22300%22 width=%22300%22 height=%2270%22 fill=%22%23E85C8E%22/%3E%3Crect x=%22760%22 y=%22420%22 width=%22420%22 height=%2234%22 fill=%22%23F4EDE4%22/%3E%3Ccircle cx=%221180%22 cy=%2270%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221220%22 cy=%2270%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221260%22 cy=%2270%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221300%22 cy=%2270%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221340%22 cy=%2270%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221180%22 cy=%22110%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221220%22 cy=%22110%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221260%22 cy=%22110%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221300%22 cy=%22110%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221340%22 cy=%22110%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221180%22 cy=%22150%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221220%22 cy=%22150%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221260%22 cy=%22150%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221300%22 cy=%22150%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221340%22 cy=%22150%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221180%22 cy=%22190%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221220%22 cy=%22190%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221260%22 cy=%22190%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221300%22 cy=%22190%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221340%22 cy=%22190%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221180%22 cy=%22230%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221220%22 cy=%22230%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221260%22 cy=%22230%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221300%22 cy=%22230%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Ccircle cx=%221340%22 cy=%22230%22 r=%227%22 fill=%22%23F7D9C4%22/%3E%3Crect x=%220%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%220%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%220%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%2240%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%2240%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%2240%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%2280%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%2280%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%2280%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22120%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22120%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22120%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22160%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22160%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22160%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22200%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22200%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22200%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22240%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22240%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22240%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22280%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22280%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22280%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22320%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22320%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22320%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22360%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22360%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22360%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22400%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22400%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22400%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22440%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22440%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22440%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22480%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22480%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22480%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22520%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22520%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22520%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22560%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22560%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22560%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22600%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22600%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22600%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22640%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22640%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22640%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22680%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22680%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22680%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22720%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22720%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22720%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22760%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22760%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22760%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22800%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22800%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22800%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22840%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22840%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22840%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22880%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22880%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22880%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22920%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22920%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22920%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22960%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%22960%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%22960%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221000%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221000%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221000%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221040%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221040%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221040%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221080%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221080%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221080%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221120%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221120%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221120%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221160%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221160%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221160%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221200%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221200%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221200%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221240%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221240%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221240%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221280%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221280%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221280%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221320%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221320%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221320%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221360%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221360%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221360%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221400%22 y=%22560%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Crect x=%221400%22 y=%22600%22 width=%2240%22 height=%2240%22 fill=%22%23F4EDE4%22/%3E%3Crect x=%221400%22 y=%22640%22 width=%2240%22 height=%2240%22 fill=%22%2317120F%22/%3E%3Ctext x=%22760%22 y=%22160%22 font-family=%22Segoe UI, sans-serif%22 font-size=%2264%22 font-weight=%22700%22 fill=%22%23F4EDE4%22%3EVALE%3C/text%3E%3C/svg%3E"); --ad: 0.3; --adl: 0.25; --adls: 0.45; }
+.scene.bg-wall-light { background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 1440 660%22 preserveAspectRatio=%22xMidYMin slice%22%3E%3Cdefs%3E%3ClinearGradient id=%22s%22 x1=%220%22 y1=%220%22 x2=%220%22 y2=%221%22%3E%3Cstop offset=%220%22 stop-color=%22%235FA7E0%22/%3E%3Cstop offset=%22.75%22 stop-color=%22%23FCE1C2%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%221440%22 height=%22660%22 fill=%22url%28%23s%29%22/%3E%3Ccircle cx=%221040%22 cy=%22190%22 r=%2270%22 fill=%22%23FFF1C9%22/%3E%3Cg fill=%22%23FFFFFF%22%3E%3Ccircle cx=%22170%22 cy=%22120%22 r=%2234%22/%3E%3Ccircle cx=%22214%22 cy=%22106%22 r=%2246%22/%3E%3Ccircle cx=%22262%22 cy=%22120%22 r=%2230%22/%3E%3Crect x=%22166%22 y=%22124%22 width=%22120%22 height=%2230%22 rx=%2215%22/%3E%3C/g%3E%3Cg fill=%22%23FFFFFF%22%3E%3Ccircle cx=%221180%22 cy=%2290%22 r=%2234%22/%3E%3Ccircle cx=%221224%22 cy=%2276%22 r=%2246%22/%3E%3Ccircle cx=%221272%22 cy=%2290%22 r=%2230%22/%3E%3Crect x=%221176%22 y=%2294%22 width=%22120%22 height=%2230%22 rx=%2215%22/%3E%3C/g%3E%3Cg fill=%22%23FFFFFF%22%3E%3Ccircle cx=%22560%22 cy=%22260%22 r=%2234%22/%3E%3Ccircle cx=%22604%22 cy=%22246%22 r=%2246%22/%3E%3Ccircle cx=%22652%22 cy=%22260%22 r=%2230%22/%3E%3Crect x=%22556%22 y=%22264%22 width=%22120%22 height=%2230%22 rx=%2215%22/%3E%3C/g%3E%3Cg transform=%22translate%28420 150%29 scale%281%29%22%3E%3Cellipse cx=%220%22 cy=%220%22 rx=%2260%22 ry=%2272%22 fill=%22%23E2553B%22/%3E%3Cpath d=%22M-20 -70 Q-34 0 -20 60 H20 Q34 0 20 -70 Z%22 fill=%22%23F6D04A%22/%3E%3Cpath d=%22M-14 62 L-10 92 M14 62 L10 92%22 stroke=%22%235A4636%22 stroke-width=%222%22/%3E%3Crect x=%22-13%22 y=%2292%22 width=%2226%22 height=%2220%22 rx=%223%22 fill=%22%238A5A3A%22/%3E%3C/g%3E%3Cg transform=%22translate%28760 110%29 scale%280.8%29%22%3E%3Cellipse cx=%220%22 cy=%220%22 rx=%2260%22 ry=%2272%22 fill=%22%232C8C88%22/%3E%3Cpath d=%22M-20 -70 Q-34 0 -20 60 H20 Q34 0 20 -70 Z%22 fill=%22%23F4EDE4%22/%3E%3Cpath d=%22M-14 62 L-10 92 M14 62 L10 92%22 stroke=%22%235A4636%22 stroke-width=%222%22/%3E%3Crect x=%22-13%22 y=%2292%22 width=%2226%22 height=%2220%22 rx=%223%22 fill=%22%238A5A3A%22/%3E%3C/g%3E%3Cg transform=%22translate%281260 250%29 scale%280.7%29%22%3E%3Cellipse cx=%220%22 cy=%220%22 rx=%2260%22 ry=%2272%22 fill=%22%237A4FB8%22/%3E%3Cpath d=%22M-20 -70 Q-34 0 -20 60 H20 Q34 0 20 -70 Z%22 fill=%22%23F2A33A%22/%3E%3Cpath d=%22M-14 62 L-10 92 M14 62 L10 92%22 stroke=%22%235A4636%22 stroke-width=%222%22/%3E%3Crect x=%22-13%22 y=%2292%22 width=%2226%22 height=%2220%22 rx=%223%22 fill=%22%238A5A3A%22/%3E%3C/g%3E%3Cpolygon points=%220,420 220,250 330,330 520,200 700,360 900,230 1100,380 1280,260 1440,340 1440,660 0,660%22 fill=%22%236E8DB0%22/%3E%3Cpolygon points=%22520,200 470,250 500,245 520,265 545,240 570,250%22 fill=%22%23F4F8FB%22/%3E%3Cpolygon points=%22900,230 850,280 880,275 900,295 925,270 950,280%22 fill=%22%23F4F8FB%22/%3E%3Cpolygon points=%2260,400 38,470 82,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%22112,363 90,470 134,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%22164,376 142,470 186,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%22216,389 194,470 238,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%22268,352 246,470 290,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%22320,365 298,470 342,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%22372,378 350,470 394,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%22424,391 402,470 446,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%22476,354 454,470 498,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%22528,367 506,470 550,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%22580,380 558,470 602,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%22632,393 610,470 654,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%22684,356 662,470 706,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%22736,369 714,470 758,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%22788,382 766,470 810,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%22840,395 818,470 862,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%22892,358 870,470 914,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%22944,371 922,470 966,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%22996,384 974,470 1018,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%221048,397 1026,470 1070,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%221100,360 1078,470 1122,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%221152,373 1130,470 1174,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%221204,386 1182,470 1226,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%221256,399 1234,470 1278,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%221308,362 1286,470 1330,470%22 fill=%22%2324563F%22/%3E%3Cpolygon points=%221360,375 1338,470 1382,470%22 fill=%22%232F6B4F%22/%3E%3Cpolygon points=%221412,388 1390,470 1434,470%22 fill=%22%2324563F%22/%3E%3Crect y=%22470%22 width=%221440%22 height=%22190%22 fill=%22%238CC4E0%22/%3E%3Crect x=%22100%22 y=%22500%22 width=%2240%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22197%22 y=%22523%22 width=%2253%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22294%22 y=%22546%22 width=%2266%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22391%22 y=%22569%22 width=%2279%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22488%22 y=%22592%22 width=%2292%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22585%22 y=%22615%22 width=%2245%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22682%22 y=%22638%22 width=%2258%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22779%22 y=%22521%22 width=%2271%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22876%22 y=%22544%22 width=%2284%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22973%22 y=%22567%22 width=%2297%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%221070%22 y=%22590%22 width=%2250%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%221167%22 y=%22613%22 width=%2263%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%221264%22 y=%22636%22 width=%2276%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22161%22 y=%22519%22 width=%2289%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22258%22 y=%22542%22 width=%2242%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22355%22 y=%22565%22 width=%2255%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22452%22 y=%22588%22 width=%2268%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3Crect x=%22549%22 y=%22611%22 width=%2281%22 height=%223%22 rx=%221.5%22 fill=%22%23FFFFFF%22 opacity=%22.7%22/%3E%3C/svg%3E"); --ad: 0.42; --adl: 0.18; --adls: 0.25; }
+.scene.bg-wall-dark  { background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%201440%20660%22%20preserveAspectRatio%3D%22xMidYMin%20slice%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22s%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%230B1322%22/%3E%3Cstop%20offset%3D%22.8%22%20stop-color%3D%22%232A3658%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20width%3D%221440%22%20height%3D%22660%22%20fill%3D%22url%28%23s%29%22/%3E%3Ccircle%20cx%3D%22483%22%20cy%3D%22155%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22811%22%20cy%3D%22245%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22136%22%20cy%3D%2210%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22592%22%20cy%3D%2230%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%221099%22%20cy%3D%22184%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22217%22%20cy%3D%22134%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%221312%22%20cy%3D%22133%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22337%22%20cy%3D%22158%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22762%22%20cy%3D%2244%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22794%22%20cy%3D%22259%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22506%22%20cy%3D%22242%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%221121%22%20cy%3D%22153%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%221172%22%20cy%3D%22159%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22867%22%20cy%3D%22147%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22330%22%20cy%3D%22119%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%2288%22%20cy%3D%2241%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%221282%22%20cy%3D%22143%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22702%22%20cy%3D%2274%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22845%22%20cy%3D%22103%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22376%22%20cy%3D%22182%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%221205%22%20cy%3D%22164%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22206%22%20cy%3D%2231%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%221192%22%20cy%3D%22121%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22363%22%20cy%3D%22148%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%2287%22%20cy%3D%22182%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%221382%22%20cy%3D%22167%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22591%22%20cy%3D%22164%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22840%22%20cy%3D%2239%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22392%22%20cy%3D%22227%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22512%22%20cy%3D%22195%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%221173%22%20cy%3D%224%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22931%22%20cy%3D%2286%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22594%22%20cy%3D%22292%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22424%22%20cy%3D%22217%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22121%22%20cy%3D%2231%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22345%22%20cy%3D%2276%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%221004%22%20cy%3D%22298%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%2272%22%20cy%3D%2262%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%221334%22%20cy%3D%22102%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22495%22%20cy%3D%22224%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%2275%22%20cy%3D%22112%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22509%22%20cy%3D%22219%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22384%22%20cy%3D%2216%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22518%22%20cy%3D%22124%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22854%22%20cy%3D%22133%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22105%22%20cy%3D%22161%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22825%22%20cy%3D%2220%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22190%22%20cy%3D%22220%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22338%22%20cy%3D%22172%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22965%22%20cy%3D%22161%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22440%22%20cy%3D%22137%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%221016%22%20cy%3D%2238%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%221368%22%20cy%3D%2297%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%221268%22%20cy%3D%2265%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22123%22%20cy%3D%2285%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22967%22%20cy%3D%22206%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%226%22%20cy%3D%22108%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%221249%22%20cy%3D%22131%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22780%22%20cy%3D%22113%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22331%22%20cy%3D%22169%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22900%22%20cy%3D%2213%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%221424%22%20cy%3D%2257%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22526%22%20cy%3D%2271%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22163%22%20cy%3D%22267%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22710%22%20cy%3D%2238%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22929%22%20cy%3D%22195%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22795%22%20cy%3D%22119%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22194%22%20cy%3D%2239%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22749%22%20cy%3D%22262%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22909%22%20cy%3D%2234%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22619%22%20cy%3D%22245%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%221143%22%20cy%3D%2285%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22361%22%20cy%3D%2276%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22693%22%20cy%3D%22132%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22345%22%20cy%3D%222%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%221116%22%20cy%3D%2256%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%221230%22%20cy%3D%22247%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22502%22%20cy%3D%22210%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22469%22%20cy%3D%2292%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22108%22%20cy%3D%22160%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22625%22%20cy%3D%22259%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%221264%22%20cy%3D%22226%22%20r%3D%222%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22515%22%20cy%3D%22185%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.5%22/%3E%3Ccircle%20cx%3D%22887%22%20cy%3D%2242%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%221274%22%20cy%3D%2290%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22404%22%20cy%3D%22294%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%221271%22%20cy%3D%2247%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%221322%22%20cy%3D%2291%22%20r%3D%221.5%22%20fill%3D%22%23fff%22%20opacity%3D%220.9%22/%3E%3Ccircle%20cx%3D%22761%22%20cy%3D%22167%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%2247%22%20cy%3D%2210%22%20r%3D%221%22%20fill%3D%22%23fff%22%20opacity%3D%220.7%22/%3E%3Ccircle%20cx%3D%22820%22%20cy%3D%22120%22%20r%3D%2236%22%20fill%3D%22%23F2EBD9%22/%3E%3Cpath%20d%3D%22M0%20360%20Q260%20250%20560%20330%20T1100%20300%20T1440%20320%20V660%20H0Z%22%20fill%3D%22%231A2438%22/%3E%3Cpath%20d%3D%22M0%20460%20Q360%20360%20760%20440%20T1440%20420%20V660%20H0Z%22%20fill%3D%22%23111827%22/%3E%3C/svg%3E");  --ad: 0.22; --adl: 0.4; --adls: 0.55; }
+.scene.bg-win        { background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%201440%20660%22%20preserveAspectRatio%3D%22xMidYMin%20slice%22%3E%3Crect%20width%3D%221440%22%20height%3D%22660%22%20fill%3D%22%23FFFFFF%22/%3E%3Crect%20width%3D%221440%22%20height%3D%2244%22%20fill%3D%22%23EDEDED%22/%3E%3Crect%20x%3D%22180%22%20y%3D%228%22%20width%3D%22300%22%20height%3D%2236%22%20rx%3D%228%22%20fill%3D%22%23FFFFFF%22/%3E%3Ctext%20x%3D%22200%22%20y%3D%2232%22%20font-family%3D%22Segoe%20UI%2C%20sans-serif%22%20font-size%3D%2214%22%20fill%3D%22%231B1B1B%22%3ECatatan%20rapat%3C/text%3E%3Ctext%20x%3D%22520%22%20y%3D%2232%22%20font-family%3D%22Segoe%20UI%2C%20sans-serif%22%20font-size%3D%2214%22%20fill%3D%22%235A5A5A%22%3EKalender%20keluarga%3C/text%3E%3Ctext%20x%3D%22760%22%20y%3D%2232%22%20font-family%3D%22Segoe%20UI%2C%20sans-serif%22%20font-size%3D%2214%22%20fill%3D%22%235A5A5A%22%3EResep%20sayur%20asem%3C/text%3E%3Crect%20y%3D%2244%22%20width%3D%221440%22%20height%3D%2246%22%20fill%3D%22%23FFFFFF%22/%3E%3Crect%20x%3D%22160%22%20y%3D%2252%22%20width%3D%221120%22%20height%3D%2230%22%20rx%3D%2215%22%20fill%3D%22%23F0F0F0%22/%3E%3Ctext%20x%3D%22186%22%20y%3D%2272%22%20font-family%3D%22Segoe%20UI%2C%20sans-serif%22%20font-size%3D%2214%22%20fill%3D%22%233A3A3A%22%3Ecatatan/rapat-senin%3C/text%3E%3Crect%20y%3D%2290%22%20width%3D%221440%22%20height%3D%221%22%20fill%3D%22%23E2E2E2%22/%3E%3Ctext%20x%3D%22420%22%20y%3D%22170%22%20font-family%3D%22Segoe%20UI%2C%20sans-serif%22%20font-size%3D%2234%22%20font-weight%3D%22700%22%20fill%3D%22%23111111%22%3ECatatan%20rapat%20Senin%3C/text%3E%3Ctext%20x%3D%22420%22%20y%3D%22208%22%20font-family%3D%22Segoe%20UI%2C%20sans-serif%22%20font-size%3D%2216%22%20fill%3D%22%231A5FD0%22%3EBuka%20agenda%20minggu%20lalu%3C/text%3E%3Crect%20x%3D%22420%22%20y%3D%22236%22%20width%3D%22600%22%20height%3D%2211%22%20rx%3D%223%22%20fill%3D%22%233A3A3A%22%20opacity%3D%22.75%22/%3E%3Crect%20x%3D%22420%22%20y%3D%22260%22%20width%3D%22560%22%20height%3D%2211%22%20rx%3D%223%22%20fill%3D%22%233A3A3A%22%20opacity%3D%22.75%22/%3E%3Crect%20x%3D%22420%22%20y%3D%22284%22%20width%3D%22590%22%20height%3D%2211%22%20rx%3D%223%22%20fill%3D%22%233A3A3A%22%20opacity%3D%22.75%22/%3E%3Crect%20x%3D%22420%22%20y%3D%22308%22%20width%3D%22420%22%20height%3D%2211%22%20rx%3D%223%22%20fill%3D%22%233A3A3A%22%20opacity%3D%22.75%22/%3E%3Crect%20x%3D%22420%22%20y%3D%22348%22%20width%3D%22600%22%20height%3D%2211%22%20rx%3D%223%22%20fill%3D%22%233A3A3A%22%20opacity%3D%22.75%22/%3E%3Crect%20x%3D%22420%22%20y%3D%22372%22%20width%3D%22540%22%20height%3D%2211%22%20rx%3D%223%22%20fill%3D%22%233A3A3A%22%20opacity%3D%22.75%22/%3E%3C/svg%3E");  --ad: 0.5; --adl: 0.15; --adls: 0.25; }
+.cap { position: absolute; left: 10px; bottom: 8px; font-size: 11px; color: #fff; background: rgba(0,0,0,.55); padding: 1px 7px; border-radius: 5px; }
+
+/* The island. Shape comes from JS (clip-path with the notch's shoulders). */
+.isl {
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  --a: 0.38; --al: 0.2;
+  color: var(--ink); font-family: "DM Sans", "Segoe UI", sans-serif;
+}
+body[data-tint="adapt"] .isl { --a: var(--ad); --al: var(--adl); }
+.isl .edge { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+.isl .in { position: absolute; inset: 0; padding: 0 calc(var(--sh) + var(--pad, 14px)); display: flex; align-items: center; gap: 10px; }
+
+/* Fill modes. Solid and Tembus clip the island itself. Glass is stacked layers: a thin
+   tinted body with a strong blur, an inner rim glow, a sheen, and the edge line.
+   Text never sits on the bare panel glass: it sits on small plates (--scrim). */
+.isl.solid { background: var(--v-surface); --ink: #F4EDE4; --cap: #A89A8B; --acc: #E2683C; --plate: #241D18; --scrim: transparent; --edge: transparent; }
+.isl.see   { background: rgba(23, 18, 15, .30); --ink: #F4EDE4; --cap: #E0D6CA; --acc: #F4A27E; --plate: rgba(36, 29, 24, .85); --scrim: transparent; --edge: transparent; text-shadow: 0 1px 0 #000, 0 0 2px #000; }
+.isl.dark  { --ink: #F4EDE4; --cap: #CFC3B5; --acc: #F4A27E; --plate: rgba(23, 18, 15, 0.8); --scrim: rgba(23, 18, 15, 0.8);
+             --edge: rgba(255, 246, 236, .85); --edge2: rgba(255, 246, 236, .22); --sheen: rgba(255, 250, 242, .20); }
+.isl.light { --ink: #17120F; --cap: #4A4038; --acc: #80301A; --plate: rgba(255, 251, 245, 0.7); --scrim: rgba(255, 251, 245, 0.7);
+             --edge: #FFFFFF; --edge2: rgba(255, 255, 255, .7); --sheen: rgba(255, 255, 255, .7); }
+.isl .g { position: absolute; inset: 0; pointer-events: none; }
+.isl.dark .g-body  { background: rgba(23, 18, 15, var(--a)); -webkit-backdrop-filter: blur(var(--blur, 30px)) saturate(1.8) brightness(1.04); backdrop-filter: blur(var(--blur, 30px)) saturate(1.8) brightness(1.04); }
+/* Glass layers are rounded with border-radius, never clip-path: Chrome does not clip a
+   backdrop-filter to a clip-path inside a zoomed scene, which left square blurred corners
+   poking out under the round ones. The rim is an inner glow, faded out toward the top. */
+.isl .g { border-radius: 0 0 var(--r) var(--r); }
+.isl .g-lens { box-shadow: inset 0 0 0 1px var(--edge2), inset 0 -10px 16px -10px var(--sheen);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 18%, #000 45%); mask-image: linear-gradient(to bottom, transparent 0, transparent 18%, #000 45%); }
+.isl.light .g-body { background: rgba(244, 237, 228, var(--al)); -webkit-backdrop-filter: blur(36px) saturate(2) brightness(1.12); backdrop-filter: blur(36px) saturate(2) brightness(1.12);
+  box-shadow: 0 10px 26px rgba(16, 24, 40, .22), 0 1px 3px rgba(16, 24, 40, .18); }
+/* Light glass edge: a white inner rim, a brighter lip along the bottom, and a faint warm/cool
+   fringe on the two sides, the way a thick pane splits light at its edge. */
+.isl.light .g-lens { box-shadow: inset 0 0 0 1px var(--edge2), inset 0 -14px 18px -12px var(--sheen),
+  inset 3px 0 4px -3px rgba(255, 150, 190, .55), inset -3px 0 4px -3px rgba(110, 200, 255, .6); }
+/* Panel plates in light glass are frosted too: a second, lighter blur of what is behind. */
+.isl.light.panel .scrim, .isl.light.panel .row, .isl.light.panel .btn, .isl.light.panel .chip, .isl.light.panel .c:not(.play) {
+  -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8); }
+/* Closed notch, lyric and notice are too small for a plate inside the glass (it reads as a
+   box in a box), so they get a readable tint instead and no rim ring. */
+.isl.small { --a: max(var(--a0, 0.38), 0.7); --al: max(var(--al0, 0.2), 0.55); --scrim: transparent; }
+body[data-tint="adapt"] .isl.small { --a: max(var(--ad), 0.7); --al: max(var(--adl), var(--adls)); }
+.isl .g-sheen { background:
+    radial-gradient(70% 60% at 30% 22%, var(--sheen), transparent 70%),
+    linear-gradient(168deg, transparent 52%, rgba(255, 255, 255, .06) 53%, transparent 70%); }
+.scrim { background: var(--scrim); border-radius: 10px; padding: 2px 8px; }
+
+.ico { width: 18px; height: 18px; flex: none; color: var(--ink); }
+.mascot { flex: none; }
+.clock { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.lyric { flex: 1; min-width: 0; text-align: center; font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.eq { display: flex; gap: 2px; align-items: flex-end; height: 14px; flex: none; }
+.eq i { width: 3px; background: var(--acc); border-radius: 2px; }
+.ntile { width: 40px; height: 40px; border-radius: 13px; background: var(--plate); display: grid; place-items: center; flex: none; }
+.ntext { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.ntext b { font-size: 13.5px; }
+.ntext span { font-size: 12px; color: var(--cap); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Open panel */
+.panel .in { display: grid; grid-template-rows: auto 1fr; align-items: stretch; padding-top: 14px; padding-bottom: 18px; gap: 12px; }
+.phead { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; }
+.phead .ttl { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border-radius: 12px; }
+.phead .dots { margin-left: auto; display: flex; gap: 5px; align-items: center; padding: 7px 10px; border-radius: 10px; }
+.phead .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--cap); opacity: .45; }
+.phead .dots i.on { background: var(--acc); opacity: 1; width: 16px; border-radius: 3px; }
+.phead .btn { margin-left: 12px; font-size: 12px; font-weight: 500; background: var(--plate); padding: 5px 10px; border-radius: 10px; }
+.music { display: grid; grid-template-columns: 150px 1fr; gap: 18px; align-items: center; }
+.minfo { border-radius: 18px; padding: 12px 16px 10px; }
+.cover { width: 150px; height: 150px; border-radius: 22px; background: #1D2A4A; display: grid; place-items: center; }
+.mtitle { font-size: 18px; font-weight: 700; }
+.martist { font-size: 13px; color: var(--cap); }
+.prog { margin-top: 14px; height: 4px; border-radius: 2px; background: var(--plate); position: relative; }
+.prog i { position: absolute; inset: 0 62% 0 0; background: var(--acc); border-radius: 2px; }
+.times { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--cap); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.ctl { display: flex; gap: 14px; align-items: center; margin-top: 10px; }
+.ctl .c { width: 38px; height: 38px; border-radius: 50%; background: var(--plate); display: grid; place-items: center; }
+.ctl .c.play { width: 46px; height: 46px; background: var(--acc); }
+.ctl .chip { margin-left: auto; font-size: 12px; background: var(--plate); padding: 6px 12px; border-radius: 12px; }
+.clips { display: grid; gap: 6px; align-content: start; }
+.row { background: var(--plate); border-radius: 14px; padding: 8px 12px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; }
+.row b { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row span { font-size: 11.5px; color: var(--cap); }
+.row .pin { grid-row: span 2; font-size: 11px; color: var(--acc); font-weight: 700; }
+.row.img { grid-template-columns: 56px 1fr auto; }
+.thumb { width: 56px; height: 34px; border-radius: 6px; grid-row: span 2; background: #E9EEF3; border: 1px solid rgba(0,0,0,.08); }
+
+/* Notes block */
+.notes { display: grid; gap: 14px; padding-block: 44px 8px; border-bottom: 1px solid var(--line); }
+.notes ul { margin: 0; padding-left: 18px; max-width: 78ch; }
+.notes li { margin-bottom: 8px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+table { border-collapse: collapse; width: 100%; min-width: 720px; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+th { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+tr:last-child td { border-bottom: 0; }
+td.verdict { font-weight: 700; white-space: nowrap; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* Settings mock: Vale's dark Settings window, fixed look */
+.settings { background: #17120F; color: #F4EDE4; border-radius: 14px; padding: 22px; display: grid; gap: 16px; max-width: 760px; font-family: "DM Sans", sans-serif; }
+.settings .t { font-size: 13px; color: #A89A8B; }
+.scard { background: #1F1915; border-radius: 14px; overflow: hidden; }
+.scard .prev { height: 120px; position: relative; }
+.srow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 12px 16px; border-top: 1px solid #2E2520; }
+.srow .name { font-size: 14px; }
+.srow .desc { font-size: 12.5px; color: #A89A8B; grid-column: 1; }
+.srow.faded { opacity: .4; }
+.sw { display: inline-flex; background: #2A221D; border-radius: 10px; padding: 2px; flex-wrap: wrap; justify-content: flex-end; }
+.sw button { font: inherit; font-size: 13px; color: #F4EDE4; background: transparent; border: 0; border-radius: 8px; padding: 5px 12px; cursor: pointer; min-height: 30px; }
+.sw button[aria-pressed="true"] { background: #E2683C; color: #17120F; }
+.slider { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: #A89A8B; }
+.slider input { width: 180px; accent-color: #E2683C; }
+.slider output { color: #F4EDE4; min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) {
+  .srow { grid-template-columns: minmax(0, 1fr); }
+  .slider input { width: 100%; }
+  .slider { width: 100%; }
+}
+.foot { font-size: 12.5px; color: #A89A8B; padding: 10px 16px 14px; border-top: 1px solid #2E2520; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .isl { transition: background-color .2s ease; }
+}
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<clipPath id="falk-clip"><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z"/></clipPath>
+<clipPath id="corgi-clip"><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z"/></clipPath>
+<symbol id="cat-idle" viewBox="0 0 256 256"><g fill="none" stroke-linejoin="round" style="stroke:var(--rim)"><path d="M22 157L36 32.5L105 106Z" stroke-width="33"/><path d="M234 157L220 32.5L151 106Z" stroke-width="33"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" stroke-width="10"/></g><path d="M22 157L36 32.5L105 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earl);stroke:var(--earl)"/><path d="M234 157L220 32.5L151 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earr);stroke:var(--earr)"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" style="fill:var(--coat)"/><g clip-path="url(#cat-headclip)" style="opacity:var(--pa)"><circle cx="60" cy="118" r="62" fill="#E2683C"/><circle cx="214" cy="226" r="46" fill="#2B2420"/></g><rect x="78" y="147.5" width="26" height="46" rx="13" style="fill:var(--eye)"/><rect x="152" y="147.5" width="26" height="46" rx="13" style="fill:var(--eye)"/></symbol>
+<symbol id="cat-happy" viewBox="0 0 256 256"><g fill="none" stroke-linejoin="round" style="stroke:var(--rim)"><path d="M22 157L36 32.5L105 106Z" stroke-width="33"/><path d="M234 157L220 32.5L151 106Z" stroke-width="33"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" stroke-width="10"/></g><path d="M22 157L36 32.5L105 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earl);stroke:var(--earl)"/><path d="M234 157L220 32.5L151 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earr);stroke:var(--earr)"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" style="fill:var(--coat)"/><g clip-path="url(#cat-headclip)" style="opacity:var(--pa)"><circle cx="60" cy="118" r="62" fill="#E2683C"/><circle cx="214" cy="226" r="46" fill="#2B2420"/></g><path d="M76 176Q91 150 106 176M150 176Q165 150 180 176" fill="none" stroke-width="14" stroke-linecap="round" style="stroke:var(--eye)"/></symbol>
+<symbol id="cat-sleep" viewBox="0 0 256 256"><g fill="none" stroke-linejoin="round" style="stroke:var(--rim)"><path d="M22 157L36 32.5L105 106Z" stroke-width="33"/><path d="M234 157L220 32.5L151 106Z" stroke-width="33"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" stroke-width="10"/></g><path d="M22 157L36 32.5L105 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earl);stroke:var(--earl)"/><path d="M234 157L220 32.5L151 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earr);stroke:var(--earr)"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" style="fill:var(--coat)"/><g clip-path="url(#cat-headclip)" style="opacity:var(--pa)"><circle cx="60" cy="118" r="62" fill="#E2683C"/><circle cx="214" cy="226" r="46" fill="#2B2420"/></g><path d="M72 172Q91 192 110 172M146 172Q165 192 184 172" fill="none" stroke-width="14" stroke-linecap="round" style="stroke:var(--eye)"/></symbol>
+<symbol id="falk-idle" viewBox="0 0 256 256"><g transform="rotate(10 128 108)" style="fill:var(--fk-crest)"><ellipse cx="128" cy="104" rx="22" ry="16"/><path d="M112 108Q107.2 76.2 108 44Q84.8 77.6 112 108Z"/><path d="M122 104Q123.9 56.6 140 12Q98.8 51.7 122 104Z"/><path d="M132 104Q143.4 61 168 24Q120.1 50.5 132 104Z"/><path d="M142 108Q160.2 79.7 184 56Q144 66.7 142 108Z"/></g><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z" style="fill:var(--fk-body)"/><ellipse cx="128" cy="132" rx="88" ry="68" clip-path="url(#falk-clip)" style="fill:var(--fk-face)"/><circle cx="62" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><circle cx="194" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><g fill="#17120F"><rect x="84.8" y="140" width="22.4" height="40" rx="11.2"/><rect x="148.8" y="140" width="22.4" height="40" rx="11.2"/></g><path d="M117.6 176.8Q128 169.6 138.4 176.8Q137.6 193.6 128 199.2Q118.4 193.6 117.6 176.8Z" fill="#D9978F"/></symbol>
+<symbol id="falk-happy" viewBox="0 0 256 256"><g transform="rotate(10 128 108)" style="fill:var(--fk-crest)"><ellipse cx="128" cy="104" rx="22" ry="16"/><path d="M112 108Q107.2 76.2 108 44Q84.8 77.6 112 108Z"/><path d="M122 104Q123.9 56.6 140 12Q98.8 51.7 122 104Z"/><path d="M132 104Q143.4 61 168 24Q120.1 50.5 132 104Z"/><path d="M142 108Q160.2 79.7 184 56Q144 66.7 142 108Z"/></g><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z" style="fill:var(--fk-body)"/><ellipse cx="128" cy="132" rx="88" ry="68" clip-path="url(#falk-clip)" style="fill:var(--fk-face)"/><circle cx="62" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><circle cx="194" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><path d="M80.8 167.2q15.2 -21.6 30.4 0M144.8 167.2q15.2 -21.6 30.4 0" fill="none" stroke="#17120F" stroke-width="9.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M117.6 176.8Q128 169.6 138.4 176.8Q137.6 193.6 128 199.2Q118.4 193.6 117.6 176.8Z" fill="#D9978F"/></symbol>
+<symbol id="octo-idle" viewBox="0 0 256 256"><path d="M76 168Q32 204 12 216q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M96 180Q60 228 38 230q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M116 184Q108 232 84 234q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M180 168Q224 204 244 216q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M160 180Q196 228 218 230q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M140 184Q148 232 172 234q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8" fill="none" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--oc-body)"/><g style="fill:color-mix(in srgb, var(--oc-body), #fff 55%)"><circle cx="34.9" cy="206.7" r="3.4"/><circle cx="21" cy="216.6" r="3.4"/><circle cx="60.6" cy="225.3" r="3.4"/><circle cx="47.4" cy="233.8" r="3.4"/><circle cx="102.4" cy="229.3" r="3.4"/><circle cx="93" cy="237.8" r="3.4"/><circle cx="221.1" cy="206.7" r="3.4"/><circle cx="235" cy="216.6" r="3.4"/><circle cx="195.4" cy="225.3" r="3.4"/><circle cx="208.6" cy="233.8" r="3.4"/><circle cx="153.6" cy="229.3" r="3.4"/><circle cx="163" cy="237.8" r="3.4"/></g><path d="M128 36C200 36 220 100 200 148Q188 180 160 184H96Q68 180 56 148C36 100 56 36 128 36Z" style="fill:var(--oc-body)"/><g style="fill:var(--oc-spot)"><circle cx="88" cy="80" r="8.8"/><circle cx="160" cy="60" r="6.4"/><circle cx="180" cy="96" r="5.2"/></g><g transform="translate(0 -12)"><g fill="#17120F"><rect x="84.8" y="140" width="22.4" height="40" rx="11.2"/><rect x="148.8" y="140" width="22.4" height="40" rx="11.2"/></g></g></symbol>
+<symbol id="octo-happy" viewBox="0 0 256 256"><path d="M76 168Q32 204 12 216q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M96 180Q60 228 38 230q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M116 184Q108 232 84 234q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M180 168Q224 204 244 216q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M160 180Q196 228 218 230q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M140 184Q148 232 172 234q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8" fill="none" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--oc-body)"/><g style="fill:color-mix(in srgb, var(--oc-body), #fff 55%)"><circle cx="34.9" cy="206.7" r="3.4"/><circle cx="21" cy="216.6" r="3.4"/><circle cx="60.6" cy="225.3" r="3.4"/><circle cx="47.4" cy="233.8" r="3.4"/><circle cx="102.4" cy="229.3" r="3.4"/><circle cx="93" cy="237.8" r="3.4"/><circle cx="221.1" cy="206.7" r="3.4"/><circle cx="235" cy="216.6" r="3.4"/><circle cx="195.4" cy="225.3" r="3.4"/><circle cx="208.6" cy="233.8" r="3.4"/><circle cx="153.6" cy="229.3" r="3.4"/><circle cx="163" cy="237.8" r="3.4"/></g><path d="M128 36C200 36 220 100 200 148Q188 180 160 184H96Q68 180 56 148C36 100 56 36 128 36Z" style="fill:var(--oc-body)"/><g style="fill:var(--oc-spot)"><circle cx="88" cy="80" r="8.8"/><circle cx="160" cy="60" r="6.4"/><circle cx="180" cy="96" r="5.2"/></g><g transform="translate(0 -12)"><path d="M80.8 167.2q15.2 -21.6 30.4 0M144.8 167.2q15.2 -21.6 30.4 0" fill="none" stroke="#17120F" stroke-width="9.6" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+<symbol id="corgi-idle" viewBox="0 0 256 256" overflow="visible"><g class="cg-el"><path d="M40 152C28 112 32 60 48 38Q58 26 68.8 36.8C90 58 106 80 116 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-head);stroke:var(--cg-head)"/><path d="M54.4 130C46 104 47.2 70 55.2 56Q60 49.6 65.6 55.2C80 70 92 88 98.4 112Z" style="fill:var(--cg-inner)"/></g><g class="cg-er"><path d="M216 152C228 112 226.4 84 221.6 66.4L194.4 54.4C176 72 152 88 140 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-earr);stroke:var(--cg-earr)"/><path d="M201.6 130C210 104 210.4 86 208 74.4L194.4 68C182.4 82.4 165.6 94.4 157.6 112Z" style="fill:var(--cg-inr)"/><path d="M221.6 66.4L194.4 54.4C208 46.4 230 52 247.2 79.2Q253.6 90.4 244 93.6C236 93.6 229.6 80 221.6 66.4Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-fold);stroke:var(--cg-fold)"/></g><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z" style="fill:var(--cg-head)"/><g clip-path="url(#corgi-clip)" style="fill:var(--cg-patch);opacity:var(--cg-pa)"><ellipse cx="60" cy="132" rx="26" ry="18.4" transform="rotate(-20 60 132)"/><ellipse cx="196" cy="148" rx="14.4" ry="11.2"/><ellipse cx="178" cy="122" rx="9.6" ry="7.2"/></g><g style="fill:var(--cg-blush)"><ellipse cx="54.4" cy="196.8" rx="15.2" ry="9.6"/><ellipse cx="201.6" cy="196.8" rx="15.2" ry="9.6"/></g><g clip-path="url(#corgi-clip)" style="fill:var(--cg-white)"><path d="M116 104Q128 98.4 140 104L141.6 160Q136 178.4 128 178.4Q120 178.4 114.4 160Z"/><ellipse cx="128" cy="190.4" rx="20" ry="18"/><circle cx="100.8" cy="212" r="29.6"/><circle cx="155.2" cy="212" r="29.6"/><ellipse cx="128" cy="238" rx="68" ry="18"/></g><path d="M128 195.2V201.6M117.2 200.8Q122.6 208 128 201.6Q133.4 208 138.8 200.8" fill="none" stroke="#33231C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M118.8 184.8Q128 180.4 137.2 184.8Q138 192 128 196Q118 192 118.8 184.8Z" fill="#33231C"/><g fill="#17120F"><rect x="84.8" y="140" width="22.4" height="40" rx="11.2"/><rect x="148.8" y="140" width="22.4" height="40" rx="11.2"/></g></symbol>
+<symbol id="corgi-happy" viewBox="0 0 256 256" overflow="visible"><g class="cg-el" transform="rotate(-6 76 124)"><path d="M40 152C28 112 32 60 48 38Q58 26 68.8 36.8C90 58 106 80 116 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-head);stroke:var(--cg-head)"/><path d="M54.4 130C46 104 47.2 70 55.2 56Q60 49.6 65.6 55.2C80 70 92 88 98.4 112Z" style="fill:var(--cg-inner)"/></g><g class="cg-er" transform="rotate(6 180 124)"><path d="M216 152C228 112 226.4 84 221.6 66.4L194.4 54.4C176 72 152 88 140 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-earr);stroke:var(--cg-earr)"/><path d="M201.6 130C210 104 210.4 86 208 74.4L194.4 68C182.4 82.4 165.6 94.4 157.6 112Z" style="fill:var(--cg-inr)"/><path d="M221.6 66.4L194.4 54.4C208 46.4 230 52 247.2 79.2Q253.6 90.4 244 93.6C236 93.6 229.6 80 221.6 66.4Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-fold);stroke:var(--cg-fold)"/></g><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z" style="fill:var(--cg-head)"/><g clip-path="url(#corgi-clip)" style="fill:var(--cg-patch);opacity:var(--cg-pa)"><ellipse cx="60" cy="132" rx="26" ry="18.4" transform="rotate(-20 60 132)"/><ellipse cx="196" cy="148" rx="14.4" ry="11.2"/><ellipse cx="178" cy="122" rx="9.6" ry="7.2"/></g><g style="fill:var(--cg-blush)"><ellipse cx="54.4" cy="196.8" rx="15.2" ry="9.6"/><ellipse cx="201.6" cy="196.8" rx="15.2" ry="9.6"/></g><g clip-path="url(#corgi-clip)" style="fill:var(--cg-white)"><path d="M116 104Q128 98.4 140 104L141.6 160Q136 178.4 128 178.4Q120 178.4 114.4 160Z"/><ellipse cx="128" cy="190.4" rx="20" ry="18"/><circle cx="100.8" cy="212" r="29.6"/><circle cx="155.2" cy="212" r="29.6"/><ellipse cx="128" cy="238" rx="68" ry="18"/></g><path d="M123.6 205.6Q128 204.4 132.4 205.6Q133.6 217.6 128 218.4Q122.4 217.6 123.6 205.6Z" fill="#E8818F"/><path d="M128 195.2V201.6M117.2 200.8Q122.6 208 128 201.6Q133.4 208 138.8 200.8" fill="none" stroke="#33231C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M118.8 184.8Q128 180.4 137.2 184.8Q138 192 128 196Q118 192 118.8 184.8Z" fill="#33231C"/><path d="M80.8 167.2q15.2 -21.6 30.4 0M144.8 167.2q15.2 -21.6 30.4 0" fill="none" stroke="#17120F" stroke-width="9.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-music" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><circle cx="6.5" cy="18" r="2.5"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/><path d="M9 9.5l11-2"/></g></symbol>
+<symbol id="i-clipboard" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="5" y="5" width="14" height="16" rx="3"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="9" y="3" width="6" height="4" rx="1.5"/><path d="M9 12h6M9 16h4"/></g></symbol>
+<symbol id="i-calendar" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="3" y="5" width="18" height="16" rx="3"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></g><g fill="currentColor"><circle cx="8" cy="14" r="1.1"/><circle cx="12" cy="14" r="1.1"/><circle cx="16" cy="14" r="1.1"/></g></symbol>
+<symbol id="i-inbox" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><path d="M3 13l3.2-7.5h11.6L21 13v5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13l3.2-7.5h11.6L21 13v5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/><path d="M3 13h4.5l1.2 2.5h6.6l1.2-2.5H21"/></g></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 21h4"/></g></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></g></symbol>
+<symbol id="i-timer" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><circle cx="12" cy="13" r="8"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 13V9M10 2.5h4M18.5 6l1.2-1.2"/></g></symbol>
+<symbol id="i-rec" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><circle cx="12" cy="12" r="9"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/></g><circle cx="12" cy="12" r="3.6" fill="currentColor"/></symbol>
+<symbol id="i-volume" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6M18.2 6.6a8 8 0 0 1 0 10.8"/></g></symbol>
+</defs>
+</svg>
+
+<div class="wrap">
+<header class="top">
+  <h1>Notch Kaca</h1>
+  <p>Tiga arah glassmorphism buat notch dan panel Vale. Blur di halaman ini beneran (latar di-blur oleh browser), jadi hasilnya mendekati yang bakal kelihatan di layar. Ganti latar, maskot, dan cara tint di bar bawah ini; semua contoh ikut berubah.</p>
+  <p><b>Versi 2.</b> Kacanya sekarang jauh lebih bening: tint 38 % (dulu 75 %), blur 30 px dengan warna latar diperkuat, pinggiran yang membiaskan cahaya, dan kilau di sudut. Supaya tetap kebaca, teks nggak lagi duduk langsung di kaca, tapi di pelat kecil seukuran teksnya.</p>
+  <p class="muted">Ukuran notch 190 × 34, panel 600 × 300, sama kayak di aplikasi. Warna island dari palet Espresso.</p>
+</header>
+
+<div class="bar" role="toolbar" aria-label="Pilihan tampilan contoh">
+  <div class="group"><span id="lb-bg">Latar</span>
+    <div class="seg" role="group" aria-labelledby="lb-bg" data-key="bg">
+      <button type="button" data-v="wall-color" aria-pressed="true">Wallpaper warna</button>
+      <button type="button" data-v="wall-light" aria-pressed="false">Wallpaper terang</button>
+      <button type="button" data-v="wall-dark" aria-pressed="false">Wallpaper gelap</button>
+      <button type="button" data-v="win" aria-pressed="false">Jendela putih</button>
+    </div>
+  </div>
+  <div class="group"><span id="lb-m">Maskot</span>
+    <div class="seg" role="group" aria-labelledby="lb-m" data-key="mascot">
+      <button type="button" data-v="cat" aria-pressed="true">Kucing</button>
+      <button type="button" data-v="falk" aria-pressed="false">Falk</button>
+      <button type="button" data-v="octo" aria-pressed="false">Gurita</button>
+      <button type="button" data-v="corgi" aria-pressed="false">Corgi</button>
+    </div>
+  </div>
+  <div class="group"><span id="lb-t">Tint</span>
+    <div class="seg" role="group" aria-labelledby="lb-t" data-key="tint">
+      <button type="button" data-v="fixed" aria-pressed="true">Tetap</button>
+      <button type="button" data-v="adapt" aria-pressed="false">Ikut latar</button>
+    </div>
+  </div>
+</div>
+
+<!-- A -->
+<section class="dir" data-dir="A" aria-labelledby="h-a">
+  <div class="dir-head">
+    <div class="letter" aria-hidden="true">A</div>
+    <h2 id="h-a">Kaca penuh</h2>
+    <p class="muted">Notch tertutup, lirik, notifikasi, dan panel semuanya kaca gelap.</p>
+  </div>
+  <div class="pros">
+    <div><h3>Bagus di</h3><ul>
+      <li>Satu gaya dari notch kecil sampai panel, nggak ada pergantian waktu membuka.</li>
+      <li>Wallpaper berwarna ikut kerasa di notch.</li>
+    </ul></div>
+    <div><h3>Rugi di</h3><ul>
+      <li>Notch nggak nyatu lagi sama bezel hitam dan kamera. Di atas jendela putih dia jadi pil abu-abu.</li>
+      <li>Di notch 34 px blur-nya hampir nggak kelihatan, cuma warna yang berubah.</li>
+      <li>Blur harus jalan terus selama notch kelihatan, termasuk saat diam. Ini yang paling berat buat baterai.</li>
+    </ul></div>
+  </div>
+  <div><div class="label">Notch tertutup di empat latar</div><div class="strip" data-strip="dark"></div></div>
+  <div><div class="label">Tampilan lain di latar yang dipilih</div>
+    <div class="views" data-views="dark,dark,dark"></div></div>
+</section>
+
+<!-- B -->
+<section class="dir" data-dir="B" aria-labelledby="h-b">
+  <div class="dir-head">
+    <div class="letter" aria-hidden="true">B</div>
+    <h2 id="h-b">Panel kaca <span class="tag">Saran gw</span></h2>
+    <p class="muted">Notch tertutup dan lirik tetap solid. Notifikasi dan panel jadi kaca.</p>
+  </div>
+  <div class="pros">
+    <div><h3>Bagus di</h3><ul>
+      <li>Notch tetap nyatu sama bezel, jadi ilusi "lubang kamera" nggak rusak.</li>
+      <li>Kaca muncul di permukaan yang cukup lebar buat kerasa, dan cuma selama panel atau notifikasi tampil. Waktu diam biayanya nol.</li>
+      <li>Teks duduk di pelat kecil, jadi aman di latar apa pun, dan sisa panel tetap kelihatan kaca.</li>
+    </ul></div>
+    <div><h3>Rugi di</h3><ul>
+      <li>Waktu notch membuka jadi panel, isinya berubah dari solid ke kaca. Perlu transisi yang halus.</li>
+      <li>Dua gaya di satu island. Ada yang mungkin pengen notch-nya kaca juga.</li>
+    </ul></div>
+  </div>
+  <div><div class="label">Notch tertutup di empat latar (solid, sama kayak sekarang)</div><div class="strip" data-strip="solid"></div></div>
+  <div><div class="label">Tampilan lain di latar yang dipilih</div>
+    <div class="views" data-views="solid,dark,dark"></div></div>
+</section>
+
+<!-- C -->
+<section class="dir" data-dir="C" aria-labelledby="h-c">
+  <div class="dir-head">
+    <div class="letter" aria-hidden="true">C</div>
+    <h2 id="h-c">Kaca terang <span class="tag">Pilihan lo</span></h2>
+    <p class="muted">Semuanya kaca terang dengan tinta gelap. Versi 3: panel jauh lebih bening (tint 20 %), pelat ikut buram, pinggiran putih dengan sedikit pinggir pink dan biru, dan bayangan lembut. Coba "Ikut latar" di bar atas: di latar terang notch-nya ikut jadi bening.</p>
+  </div>
+  <div class="pros">
+    <div><h3>Bagus di</h3><ul>
+      <li>Paling nyambung sama wallpaper terang dan jendela putih.</li>
+    </ul></div>
+    <div><h3>Rugi di</h3><ul>
+      <li>Notch jadi pil terang di tepi layar, kebalikan dari ide notch.</li>
+      <li>Butuh palet kedua buat 15 halaman panel. Kucing Putih dan Corgi Krem nyaris hilang di kaca terang.</li>
+      <li>Paling banyak kerjaan dan paling banyak yang harus dicek ulang kontrasnya.</li>
+    </ul></div>
+  </div>
+  <div><div class="label">Notch tertutup di empat latar</div><div class="strip" data-strip="light"></div></div>
+  <div><div class="label">Tampilan lain di latar yang dipilih</div>
+    <div class="views" data-views="light,light,light"></div></div>
+</section>
+
+<section class="notes" aria-labelledby="h-read">
+  <h2 id="h-read">Biar tetap kebaca</h2>
+  <p>Kaca yang bening bikin teks hilang di atas jendela putih. Versi 2 nggak menebalkan kacanya, tapi menaruh teks di pelat kecil. Angka di bawah dihitung pakai rumus WCAG untuk kasus terburuk: kaca gelap di atas putih polos.</p>
+  <ul>
+    <li><b>Kaca: tint 38 %, blur 30 px, warna latar diperkuat 1,8×.</b> "Ikut latar" menurunkan tint ke 22 % di wallpaper gelap dan 30 % di wallpaper warna, dan menaikkannya ke 42 % di wallpaper terang dan 50 % di jendela putih.</li>
+    <li><b>Teks langsung di kaca ini nggak lolos.</b> Teks krem di atas kaca 38 % yang ada di atas jendela putih cuma <span class="num">2,1:1</span>. Itu sebabnya setiap teks duduk di pelat.</li>
+    <li><b>Di panel, teks duduk di pelat 80 % seukuran teksnya</b>: judul halaman, info lagu, baris clipboard. Di atas pelat: krem <span class="num">11,4:1</span>, caption <code>#CFC3B5</code> <span class="num">7,6:1</span>, aksen <code>#F4A27E</code> <span class="num">6,5:1</span>. Terracotta lama <code>#E2683C</code> di situ cuma <span class="num">3,9:1</span>, jadi di kaca tetap pakai versi terangnya.</li>
+    <li><b>Notch tertutup, lirik dan notifikasi nggak pakai pelat.</b> Bentuknya terlalu kecil: pelat di dalamnya kelihatan kayak kotak di dalam kotak. Kacanya di situ minimal 70 %, jadi teks krem tetap <span class="num">6,0:1</span> di atas jendela putih, dan pinggirannya cuma satu garis tipis.</li>
+    <li><b>Bentuk kaca nggak pakai bahu.</b> Notch solid punya lengkungan cekung kecil di kiri-kanan atas biar nyatu sama bezel hitam. Di kaca, lengkungan itu ikut tembus cahaya dan kelihatan kayak dua sudut kotak, jadi kaca menggantung lurus dari tepi atas.</li>
+    <li><b>Ruginya:</b> panel jadi "kaca dengan kartu-kartu di atasnya", bukan teks yang melayang di kaca. Di atas jendela putih kacanya kelihatan abu-abu terang (<span class="num">2,5:1</span> lawan putih), jadi bentuk panel dijaga garis pinggir yang terang dan bayangan dalam.</li>
+    <li><b>Kaca terang (C), versi 3:</b> tint panel 20 % krem, blur 36 px, warna latar diperkuat 2×, terang 1,12×, bayangan lembut di bawah, pinggiran putih dengan sedikit pinggir pink dan biru di kiri-kanan. Pelatnya ikut buram (pelat terang 70 % dengan blur sendiri). Kasus terburuknya latar hitam: tinta <span class="num">10,0:1</span>, caption <span class="num">5,4:1</span>, aksen gelap <code>#80301A</code> <span class="num">4,8:1</span> (terracotta terang <code>#A8441F</code> yang dulu turun ke <span class="num">3,2:1</span> di pelat sebening ini).</li>
+    <li><b>Notch, lirik dan notifikasi di C</b> minimal 55 %: tinta tetap <span class="num">4,9:1</span> di atas latar hitam. Dengan "Ikut latar", batas itu turun di latar terang: 25 % di wallpaper terang, 25 % di jendela putih, 45 % di wallpaper warna, dan naik ke 55 % di wallpaper gelap. Di situ C paling kelihatan kacanya.</li>
+    <li><b>"Ikut latar" cuma bisa kalau Vale tahu warna di belakangnya</b>, yaitu kalau blur-nya bikinan Vale sendiri. Kalau blur-nya dari Windows, tint harus tetap.</li>
+    <li><b>Jatuh ke Solid otomatis</b> saat Penghemat baterai nyala, Efek transparansi Windows dimatikan, atau blur gagal dibuat.</li>
+  </ul>
+</section>
+
+<section class="notes" aria-labelledby="h-set">
+  <h2 id="h-set">Di Settings</h2>
+  <p>Masuk ke kartu Notch di Tampilan, di baris Isi notch yang sudah ada. Slider dan tombol di bawah ini bisa dicoba, pratinjaunya ikut berubah.</p>
+  <div class="settings">
+    <div class="t">Tampilan</div>
+    <div class="scard">
+      <div class="prev scene bg-wall-color" id="sprev"></div>
+      <div class="srow">
+        <div class="name" id="s-fill">Isi notch</div>
+        <div class="sw" role="group" aria-labelledby="s-fill" data-skey="fill">
+          <button type="button" data-v="solid" aria-pressed="false">Solid</button>
+          <button type="button" data-v="see" aria-pressed="false">Tembus</button>
+          <button type="button" data-v="glass" aria-pressed="true">Kaca</button>
+        </div>
+        <div class="desc" id="s-fill-desc">Panel dan notifikasi jadi kaca. Notch tertutup tetap solid.</div>
+      </div>
+      <div class="srow" data-only="glass">
+        <div class="name" id="s-part">Bagian kaca</div>
+        <div class="sw" role="group" aria-labelledby="s-part" data-skey="part">
+          <button type="button" data-v="panel" aria-pressed="true">Panel &amp; notifikasi</button>
+          <button type="button" data-v="all" aria-pressed="false">Semua</button>
+        </div>
+      </div>
+      <div class="srow" data-only="glass">
+        <label class="name" for="s-tint">Kepekatan kaca</label>
+        <div class="slider"><span>Bening</span><input id="s-tint" type="range" min="15" max="80" value="38"><span>Pekat</span><output for="s-tint" id="o-tint">38 %</output></div>
+        <div class="desc">Buat panel. Notch, lirik dan notifikasi nggak pernah di bawah 70 %, jadi teks tetap kebaca.</div>
+      </div>
+      <div class="srow" data-only="glass">
+        <label class="name" for="s-blur">Buram</label>
+        <div class="slider"><span>Halus</span><input id="s-blur" type="range" min="8" max="48" value="30"><span>Kuat</span><output for="s-blur" id="o-blur">30</output></div>
+      </div>
+      <div class="srow faded" data-only="see" id="row-opacity">
+        <label class="name" for="s-op">Opasitas</label>
+        <div class="slider"><input id="s-op" type="range" min="0" max="100" value="30" disabled><output for="s-op">30 %</output></div>
+        <div class="desc">Cuma buat Tembus.</div>
+      </div>
+      <div class="foot">Kaca jadi Solid sendiri saat Penghemat baterai nyala atau Efek transparansi Windows dimatikan.</div>
+    </div>
+  </div>
+</section>
+
+<section class="notes" aria-labelledby="h-how">
+  <h2 id="h-how">Cara bikinnya di Windows</h2>
+  <p>Vale menggambar island sendiri pakai Direct2D ke jendela layered tanpa frame. Itu yang bikin pilihan blur-nya terbatas. Semua di bawah ini <b>belum dicoba di mesin ini</b>; poin yang ditandai "kira-kira" belum ada sumbernya.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Cara</th><th>Jalan di island Vale?</th><th>Bentuk notch dan morph</th><th>Baterai</th><th>Tint ikut latar</th><th class="verdict">Nilai</th></tr></thead>
+    <tbody>
+      <tr><td><b>Blur dari Windows</b> (accent blur, API tidak resmi)</td><td>Belum pasti di jendela layered. Harus dicoba.</td><td>Blur-nya kotak, dipotong pakai region. Pinggir bergerigi, dan region diganti tiap frame waktu morph.</td><td>Murah, kerjaan DWM. Tapi jalan terus selama tampil.</td><td>Nggak bisa</td><td class="verdict">Coba dulu</td></tr>
+      <tr><td><b>Mica / Acrylic resmi</b> (system backdrop)</td><td>Kira-kira nggak: butuh jendela berframe. Acrylic juga mati kalau jendela nggak aktif, dan island hampir nggak pernah aktif.</td><td>Cuma kotak dengan sudut bawaan Windows</td><td>Murah</td><td>Nggak bisa</td><td class="verdict">Lewat</td></tr>
+      <tr><td><b>Pindah ke DirectComposition</b></td><td>Iya, tapi cara gambar island ditulis ulang.</td><td>Bebas dan halus</td><td>Murah</td><td>Nggak bisa</td><td class="verdict">Terlalu besar</td></tr>
+      <tr><td><b>Blur sendiri</b>: ambil gambar layar di bawah panel sekali waktu panel atau notifikasi muncul, blur di Direct2D</td><td>Iya, cocok sama cara gambar sekarang</td><td>Gratis: blur digambar di dalam bentuk yang sama. Pinggiran yang membiaskan cahaya cuma blur kedua yang lebih tipis dari tangkapan yang sama.</td><td>Satu tangkapan per buka, nol waktu diam</td><td>Bisa</td><td class="verdict">Cocok buat B</td></tr>
+    </tbody>
+  </table></div>
+  <p>Kekurangan blur sendiri: latarnya beku selama panel terbuka. Kalau ada video di belakang, kaca nggak ikut gerak. Panel biasanya cuma tampil beberapa detik, jadi menurut gw masih wajar. Arah A butuh blur yang hidup terus, jadi cuma bisa pakai blur dari Windows, itu pun kalau ternyata jalan.</p>
+  <p>Langkah gw: bikin percobaan kecil dua cara (blur dari Windows dan blur sendiri) di island beneran, terus lo lihat langsung di layar sebelum kita kunci.</p>
+</section>
+</div>
+
+<script>
+(function () {
+  var state = { bg: 'wall-color', mascot: 'cat', tint: 'fixed' };
+  var SH = 8; // shoulder width, dip
+
+  // Notch outline with concave shoulders: closed path for the clip, open path for the edge.
+  function paths(w, h, r, s) {
+    var b = w - s;
+    var sides = 'Q' + s + ',0 ' + s + ',' + s + ' V' + (h - r) + ' A' + r + ',' + r + ' 0 0 0 ' + (s + r) + ',' + h +
+      ' H' + (b - r) + ' A' + r + ',' + r + ' 0 0 0 ' + b + ',' + (h - r) + ' V' + s + ' Q' + b + ',0 ' + w + ',0';
+    // The edge line skips the two shoulder curves: they belong to the screen's top edge,
+    // and outlining them is what made the notch read as a box.
+    var line = 'M' + s + ',' + s + ' V' + (h - r) + ' A' + r + ',' + r + ' 0 0 0 ' + (s + r) + ',' + h +
+      ' H' + (b - r) + ' A' + r + ',' + r + ' 0 0 0 ' + b + ',' + (h - r) + ' V' + s;
+    return { clip: 'M0,0 ' + sides + ' Z', edge: line };
+  }
+
+  var uid = 0;
+  function island(kind, mode) {
+    var spec = {
+      idle:   { w: 190, h: 34, r: 14 },
+      lyric:  { w: 380, h: 34, r: 14 },
+      notice: { w: 340, h: 72, r: 26 },
+      music:  { w: 600, h: 300, r: 30 },
+      clip:   { w: 600, h: 300, r: 30 }
+    }[kind];
+    var glass = mode === 'dark' || mode === 'light';
+    // Glass drops the shoulders. On a solid notch they melt into the black bezel; on glass
+    // they light up and read as two square corners sticking out of the top.
+    var sh = glass ? 0 : SH;
+    var W = spec.w + sh * 2, H = spec.h;
+    var small = kind === 'idle' || kind === 'lyric' || kind === 'notice';
+    var el = document.createElement('div');
+    el.className = 'isl ' + mode + (small ? (glass ? ' small' : '') : ' panel');
+    el.style.width = W + 'px'; el.style.height = H + 'px';
+    el.style.setProperty('--sh', sh + 'px');
+    var p = paths(W, H, spec.r, sh);
+    var g = 'eg' + (uid++);
+    var edge = '<svg class="edge" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" aria-hidden="true">' +
+      '<defs><linearGradient id="' + g + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--edge);stop-opacity:0"/><stop offset="' + (small ? '.5' : '.25') + '" style="stop-color:var(--edge);stop-opacity:.25"/><stop offset="1" style="stop-color:var(--edge);stop-opacity:.8"/></linearGradient></defs>' +
+      '<path d="' + p.edge + '" fill="none" stroke="url(#' + g + ')" stroke-width="2"/></svg>';
+    if (glass) {
+      el.style.setProperty('--r', spec.r + 'px');
+      el.innerHTML = '<div class="g g-body"></div>' +
+        '<div class="g g-lens"></div>' + (small ? '' : '<div class="g g-sheen"></div>') + content(kind) + edge;
+    } else {
+      el.style.clipPath = "path('" + p.clip + "')";
+      el.innerHTML = content(kind) + edge;
+    }
+    return el;
+  }
+
+  function m(mood, size) {
+    return '<svg class="mascot" width="' + size + '" height="' + size + '" aria-hidden="true"><use data-mood="' + mood + '" href="#' + state.mascot + '-' + mood + '"/></svg>';
+  }
+  function icon(name, size) {
+    return '<svg class="ico" width="' + (size || 18) + '" height="' + (size || 18) + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+  }
+  var STAR = '<svg width="70" height="70" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 16.8l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" fill="#F6D04A"/></svg>';
+  var PREV = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3v10M13 3L6 8l7 5z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+  var NEXT = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M12 3v10M3 3l7 5-7 5z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+  var PAUSE = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1" fill="#17120F"/><rect x="9.5" y="2.5" width="3" height="11" rx="1" fill="#17120F"/></svg>';
+  function dots(on) { var s = ''; for (var i = 0; i < 9; i++) s += '<i class="' + (i === on ? 'on' : '') + '"></i>'; return '<span class="dots scrim" aria-hidden="true">' + s + '</span>'; }
+
+  function content(kind) {
+    if (kind === 'idle') return '<div class="in" style="justify-content:center;--pad:12px">' + m('idle', 26) + '<span class="clock scrim">14.02</span></div>';
+    if (kind === 'lyric') return '<div class="in" style="--pad:12px">' + m('happy', 26) + '<span class="lyric scrim">Up above the world so high</span><span class="eq" aria-hidden="true"><i style="height:6px"></i><i style="height:12px"></i><i style="height:9px"></i><i style="height:14px"></i><i style="height:7px"></i></span></div>';
+    if (kind === 'notice') return '<div class="in" style="--pad:16px"><div class="ntile">' + icon('clipboard') + '</div><div class="ntext scrim" style="padding:5px 10px"><b>Tersalin</b><span>cargo test --locked</span></div>' + m('happy', 34) + '</div>';
+    if (kind === 'music') return '<div class="in" style="--pad:26px"><div class="phead"><span class="ttl scrim">' + icon('music', 16) + 'Musik</span>' + dots(1) + '</div>' +
+      '<div class="music"><div class="cover">' + STAR + '</div><div><div class="minfo scrim"><div class="mtitle">Twinkle, Twinkle, Little Star</div><div class="martist">Lagu tradisional</div>' +
+      '<div class="prog"><i></i></div><div class="times"><span>0.48</span><span>2.06</span></div></div>' +
+      '<div class="ctl"><span class="c">' + PREV + '</span><span class="c play">' + PAUSE + '</span><span class="c">' + NEXT + '</span><span class="chip">Lirik</span></div></div></div></div>';
+    return '<div class="in" style="--pad:26px"><div class="phead"><span class="ttl scrim">' + icon('clipboard', 16) + 'Clipboard</span>' + dots(3) + '<span class="btn">Hapus semua</span></div>' +
+      '<div class="clips"><div class="row"><b>cargo test --locked</b><span class="pin">Disemat</span><span>Baru saja</span></div>' +
+      '<div class="row"><b>Rapat pindah ke ruang 2, jam 3 sore</b><span></span><span>2 menit lalu</span></div>' +
+      '<div class="row img"><span class="thumb"></span><b>Tangkapan layar</b><span></span><span>1280 × 720 · 14 menit lalu</span></div>' +
+      '<div class="row"><b>docs/design/notch-kaca.html</b><span></span><span>1 jam lalu</span></div></div></div>';
+  }
+
+  function scene(bgClass, h, el, caption) {
+    var fit = document.createElement('div'); fit.className = 'fit';
+    var sc = document.createElement('div'); sc.className = 'scene ' + bgClass;
+    sc.dataset.w = 720; sc.style.width = '720px'; sc.style.height = h + 'px';
+    sc.appendChild(el);
+    if (caption) { var c = document.createElement('span'); c.className = 'cap'; c.textContent = caption; sc.appendChild(c); }
+    fit.appendChild(sc);
+    return fit;
+  }
+
+  var BG = { 'wall-color': 'bg-wall-color', 'wall-light': 'bg-wall-light', 'wall-dark': 'bg-wall-dark', 'win': 'bg-win' };
+  var BGNAME = { 'wall-color': 'Wallpaper warna', 'wall-light': 'Wallpaper terang', 'wall-dark': 'Wallpaper gelap', 'win': 'Jendela putih' };
+
+  function build() {
+    document.querySelectorAll('[data-strip]').forEach(function (s) {
+      s.innerHTML = '';
+      ['wall-color', 'wall-light', 'wall-dark', 'win'].forEach(function (k) {
+        s.appendChild(scene(BG[k], 92, island('idle', s.dataset.strip), BGNAME[k]));
+      });
+    });
+    document.querySelectorAll('[data-views]').forEach(function (v) {
+      var modes = v.dataset.views.split(','); v.innerHTML = '';
+      var bg = BG[state.bg];
+      v.appendChild(scene(bg, 120, island('lyric', modes[0]), 'Musik + lirik'));
+      v.appendChild(scene(bg, 120, island('notice', modes[1]), 'Notifikasi'));
+      v.appendChild(scene(bg, 330, island('music', modes[2]), 'Panel: Musik'));
+      v.appendChild(scene(bg, 330, island('clip', modes[2]), 'Panel: Clipboard'));
+    });
+    buildPreview();
+    fit();
+  }
+
+  // Settings preview
+  var sset = { fill: 'glass', part: 'panel', tint: 38, blur: 30 };
+  function buildPreview() {
+    var p = document.getElementById('sprev'); p.innerHTML = '';
+    var notchMode = sset.fill === 'solid' ? 'solid' : sset.fill === 'see' ? 'see' : (sset.part === 'all' ? 'dark' : 'solid');
+    var noticeMode = sset.fill === 'glass' ? 'dark' : notchMode;
+    var a = island('idle', notchMode); a.style.left = '30%';
+    var b = island('notice', noticeMode); b.style.left = '70%';
+    [a, b].forEach(function (e) { e.style.setProperty(e.classList.contains('small') ? '--a0' : '--a', sset.tint / 100); e.style.setProperty('--ad', sset.tint / 100); e.style.setProperty('--blur', sset.blur + 'px'); });
+    p.appendChild(a); p.appendChild(b);
+    var desc = { solid: 'Warna dasar penuh, kayak sekarang.', see: 'Notch dan notifikasi tembus pandang tanpa blur.',
+      glass: sset.part === 'all' ? 'Notch, notifikasi, dan panel jadi kaca.' : 'Panel dan notifikasi jadi kaca. Notch tertutup tetap solid.' }[sset.fill];
+    document.getElementById('s-fill-desc').textContent = desc;
+    document.querySelectorAll('.srow[data-only="glass"]').forEach(function (r) { r.hidden = sset.fill !== 'glass'; });
+    var op = document.getElementById('row-opacity'); op.classList.toggle('faded', sset.fill !== 'see');
+    document.getElementById('s-op').disabled = sset.fill !== 'see';
+  }
+
+  function fit() {
+    document.querySelectorAll('.scene[data-w]').forEach(function (sc) {
+      var k = Math.min(1, sc.parentNode.clientWidth / +sc.dataset.w);
+      sc.style.zoom = k;
+    });
+  }
+
+  function press(group, btn) {
+    group.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'); });
+  }
+  document.querySelectorAll('.seg').forEach(function (g) {
+    g.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      press(g, b); state[g.dataset.key] = b.dataset.v;
+      if (g.dataset.key === 'mascot') {
+        document.querySelectorAll('use[data-mood]').forEach(function (u) { u.setAttribute('href', '#' + state.mascot + '-' + u.dataset.mood); });
+      } else if (g.dataset.key === 'tint') {
+        document.body.dataset.tint = state.tint;
+      } else { build(); }
+    });
+  });
+  document.querySelectorAll('.sw').forEach(function (g) {
+    g.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      press(g, b); sset[g.dataset.skey] = b.dataset.v; buildPreview(); fit();
+    });
+  });
+  document.getElementById('s-tint').addEventListener('input', function (e) { sset.tint = +e.target.value; document.getElementById('o-tint').textContent = sset.tint + ' %'; buildPreview(); fit(); });
+  document.getElementById('s-blur').addEventListener('input', function (e) { sset.blur = +e.target.value; document.getElementById('o-blur').textContent = sset.blur; buildPreview(); fit(); });
+
+  document.body.dataset.tint = 'fixed';
+  build();
+  window.addEventListener('resize', fit);
+})();
+</script>

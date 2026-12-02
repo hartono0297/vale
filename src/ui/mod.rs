@@ -17,6 +17,8 @@ mod font_coverage;
 pub mod fonts;
 pub mod frame_clock;
 pub mod geometry;
+pub mod glass;
+pub mod glass_policy;
 pub mod hotkey_rec;
 #[cfg(test)]
 mod icon_frames;

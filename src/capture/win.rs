@@ -314,6 +314,127 @@ pub fn grab_virtual_screen() -> Option<Frozen> {
     ))
 }
 
+/// The affinity to put back after a region grab: exactly what the window had
+/// (it may already be excluded during a screen recording).
+fn affinity_after(before: u32) -> u32 {
+    before
+}
+
+/// A window with the affinity `before` must be excluded for a region grab:
+/// one already excluded (Vale's own screen recording sets it) is left as it
+/// is, with no extra DWM frame to wait for and nothing to put back.
+fn must_exclude(before: u32) -> bool {
+    before != WDA_EXCLUDEFROMCAPTURE.0
+}
+
+/// Copies `rect` (clipped to the virtual screen; the glass clips it to the
+/// island's monitor first) with `hide` left out of the shot, for the glass
+/// backdrop. `hide`'s display affinity is restored to what it was. `None`
+/// when the affinity cannot be read or set (the window is never hidden
+/// instead: it would flash) or GDI fails.
+pub fn grab_region(rect: Rect, hide: HWND) -> Option<Frozen> {
+    let area = rect.intersect(&virtual_screen());
+    if area.is_empty() {
+        return None;
+    }
+    let (w, h) = (area.w as usize, area.h as usize);
+    let mut bgra = vec![0u8; w * h * 4];
+    let mut before = 0u32;
+    let mut excluded = false;
+    unsafe {
+        if !hide.is_invalid() {
+            // An unreadable affinity cannot be put back; leave the window alone.
+            if GetWindowDisplayAffinity(hide, &mut before).is_err() {
+                return None;
+            }
+            if must_exclude(before) {
+                if SetWindowDisplayAffinity(hide, WDA_EXCLUDEFROMCAPTURE).is_err() {
+                    return None;
+                }
+                excluded = true;
+                let _ = DwmFlush();
+            }
+        }
+        let ok = blit_region(area, &mut bgra);
+        if excluded {
+            let _ = SetWindowDisplayAffinity(hide, WINDOW_DISPLAY_AFFINITY(affinity_after(before)));
+        }
+        if !ok {
+            return None;
+        }
+    }
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    Some(Frozen::new(
+        area.w as u32,
+        area.h as u32,
+        (area.x, area.y),
+        bgra,
+    ))
+}
+
+/// `BitBlt` of `area` into `bgra` (top-down, 32-bit).
+unsafe fn blit_region(area: Rect, bgra: &mut [u8]) -> bool {
+    unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return false;
+        }
+        let mem = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, area.w, area.h);
+        let mut ok = !mem.is_invalid() && !bitmap.is_invalid();
+        if ok {
+            let old = SelectObject(mem, HGDIOBJ(bitmap.0));
+            ok = BitBlt(
+                mem,
+                0,
+                0,
+                area.w,
+                area.h,
+                Some(screen),
+                area.x,
+                area.y,
+                SRCCOPY | CAPTUREBLT,
+            )
+            .is_ok();
+            SelectObject(mem, old);
+            if ok {
+                let mut info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: area.w,
+                        biHeight: -area.h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let lines = GetDIBits(
+                    mem,
+                    bitmap,
+                    0,
+                    area.h as u32,
+                    Some(bgra.as_mut_ptr().cast::<c_void>()),
+                    &mut info,
+                    DIB_RGB_COLORS,
+                );
+                ok = lines == area.h;
+            }
+        }
+        if !bitmap.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        }
+        if !mem.is_invalid() {
+            let _ = DeleteDC(mem);
+        }
+        ReleaseDC(None, screen);
+        ok
+    }
+}
+
 /// A top-level window worth snapping to.
 #[derive(Clone, Copy, Debug)]
 pub struct TopWindow {
@@ -433,6 +554,30 @@ fn is_desktop_class(class: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::WDA_NONE;
+
+    #[test]
+    fn restores_the_affinity_it_found() {
+        assert_eq!(
+            affinity_after(WDA_EXCLUDEFROMCAPTURE.0),
+            WDA_EXCLUDEFROMCAPTURE.0
+        );
+        assert_eq!(affinity_after(WDA_NONE.0), WDA_NONE.0);
+    }
+
+    #[test]
+    fn an_excluded_window_is_left_as_it_is() {
+        assert!(!must_exclude(WDA_EXCLUDEFROMCAPTURE.0));
+        assert!(must_exclude(WDA_NONE.0));
+    }
+
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn grabs_a_small_region_opaque() {
+        let f = grab_region(Rect::new(0, 0, 64, 32), HWND::default()).expect("grab");
+        assert_eq!((f.w(), f.h()), (64, 32));
+        assert!(f.bgra().chunks(4).all(|p| p[3] == 255));
+    }
 
     #[test]
     fn the_desktop_is_not_something_to_snap_to() {
