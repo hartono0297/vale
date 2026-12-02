@@ -1164,8 +1164,9 @@ struct App {
     /// borderline backdrop does not flicker; `None` until the first one and
     /// after a fill, glass part, display or DPI change.
     glass_polarity: Option<Polarity>,
-    /// The (generation, rect) the polarity was last decided on.
-    glass_decided: Option<(u64, ScreenRect)>,
+    /// The backdrop generation the polarity was last decided on
+    /// (`glass_decides`).
+    glass_decided: Option<u64>,
     under: glass_env::Under,
     last_capture: Option<Instant>,
     /// What makes Kaca draw as Solid (transparency off, high contrast,
@@ -8173,16 +8174,20 @@ impl App {
         if !self.anim.running && self.glass == (0.0, 0.0) {
             self.drop_backdrop();
         }
-        self.sync_glass_extremes();
+        // The morph's last frame (t = 1) counts as settled: the clock stops
+        // right after it, and the next frame may be a long way off.
+        let settled = !self.anim.running || self.anim.progress(now) >= 1.0;
+        self.sync_glass_extremes(settled);
     }
 
     /// The backdrop extremes the tints are made for, and the polarity they
     /// decide, under the rects `glass_rects` picks. The blur's margin round
     /// either does not count. Each is read only when the backdrop or its rect
-    /// changed, and the polarity is decided again only when the extremes it
-    /// rests on did. Without a backdrop the held rects stay, so a panel that
-    /// gets its first backdrop while open still knows the small state's.
-    fn sync_glass_extremes(&mut self) {
+    /// changed, and the polarity is decided again only for a new backdrop on
+    /// a settled island (`glass_decides`). Without a backdrop the held rects
+    /// stay, so a panel that gets its first backdrop while open still knows
+    /// the small state's.
+    fn sync_glass_extremes(&mut self, settled: bool) {
         let (Some(b), Some(win)) = (self.backdrop.as_deref(), self.win.as_ref()) else {
             return;
         };
@@ -8205,11 +8210,11 @@ impl App {
         let small = read(self.glass_small, rects.small);
         let panel = rects.panel.map(|rect| read(self.glass_panel, rect));
         let on = if rects.decide_on == small.1 { small } else { panel.unwrap_or(small) };
-        let (generation, rect, extremes) = on;
-        if self.glass_decided != Some((generation, rect)) {
+        let (generation, _, extremes) = on;
+        if glass_decides(self.glass_polarity, self.glass_decided, generation, settled) {
             let smoke = theme::island_palette(&self.config).surface;
             self.glass_polarity = Some(glass::decide(extremes, smoke, self.glass_polarity));
-            self.glass_decided = Some((generation, rect));
+            self.glass_decided = Some(generation);
         }
         self.glass_small = Some(small);
         self.glass_panel = panel;
@@ -9570,6 +9575,16 @@ fn glass_rects(scene: GlassScene, held: (Option<ScreenRect>, Option<ScreenRect>)
         _ => small,
     };
     GlassRects { small, panel, decide_on }
+}
+
+/// Whether the glass decides its polarity on this frame. The first decision
+/// comes as soon as there are extremes to decide on. After that a held
+/// polarity is decided again only for a backdrop generation it has not seen,
+/// and only once the island is `settled`: a new small rect alone (idle to
+/// media to a toast) never swaps smoke and frost, since holding costs no more
+/// than a thicker tint.
+fn glass_decides(held: Option<Polarity>, decided: Option<u64>, generation: u64, settled: bool) -> bool {
+    held.is_none() || (settled && decided != Some(generation))
 }
 
 /// The screen rect a backdrop for `shape` (logical px in `win`) covers:
@@ -14574,6 +14589,39 @@ mod tests {
     }
 
     #[test]
+    fn small_to_small_morphs_keep_the_glass_polarity() {
+        let held = Some(Polarity::Frost);
+        // Idle to media to a toast: the small rect moves, the backdrop does
+        // not, so nothing is decided again, mid-morph or settled.
+        assert!(!glass_decides(held, Some(3), 3, false));
+        assert!(!glass_decides(held, Some(3), 3, true));
+        // A new backdrop mid-morph waits for the island to settle.
+        assert!(!glass_decides(held, Some(3), 4, false));
+        assert!(glass_decides(held, Some(3), 4, true));
+        // Nothing held yet: decided at once, even mid-morph.
+        assert!(glass_decides(None, None, 3, false));
+        assert!(glass_decides(None, Some(3), 3, false));
+    }
+
+    #[test]
+    fn a_new_backdrop_at_rest_flips_only_past_the_gap() {
+        let smoke = theme::island_palette(&Config::default()).surface;
+        let grey = |l: u32| glass::Extremes { darkest: l * 0x010101, lightest: l * 0x010101 };
+        let held = Some(Polarity::Frost);
+        assert!(glass_decides(held, Some(1), 2, true));
+        assert_eq!(glass::decide(grey(0), smoke, held), Polarity::Smoke);
+        assert_eq!(glass::decide(grey(255), smoke, held), Polarity::Frost);
+        // A grey that costs about the same either way keeps the held one,
+        // even when the other is the cheaper pick from scratch.
+        let close = (0..=255).find(|&l| {
+            let fresh = glass::decide(grey(l), smoke, None);
+            let other = if fresh == Polarity::Smoke { Polarity::Frost } else { Polarity::Smoke };
+            glass::decide(grey(l), smoke, Some(other)) == other
+        });
+        assert!(close.is_some(), "no grey inside the flip gap");
+    }
+
+    #[test]
     fn a_panel_to_panel_morph_keeps_the_small_rect_and_the_polarity() {
         let idle: ScreenRect = (900, 0, 1100, 40);
         let mid: ScreenRect = (850, 0, 1150, 120);
@@ -14597,16 +14645,11 @@ mod tests {
         // the small rect and so the decision key stay, and nothing re-decides.
         let paged = glass_rects(scene(GlassPart::All, true, true, false, p1, p2), (Some(idle), Some(p1)));
         assert_eq!(paged, GlassRects { small: idle, panel: Some(p2), decide_on: idle });
+        // The page change brings no new backdrop, so the held polarity stays
+        // through the morph and once it settles.
         let held = Some(Polarity::Smoke);
-        let mut decided = Some((7u64, opening.decide_on));
-        let mut polarity = held;
-        // A key that does not move leaves the held polarity alone, whatever
-        // the panel's area would ask for.
-        if decided != Some((7, paged.decide_on)) {
-            polarity = Some(Polarity::Frost);
-            decided = Some((7, paged.decide_on));
-        }
-        assert_eq!((polarity, decided), (held, Some((7, idle))));
+        assert!(!glass_decides(held, Some(7), 7, false));
+        assert!(!glass_decides(held, Some(7), 7, true));
         // No small rect held yet (the first backdrop came with the panel
         // open): where the morph started.
         let fresh = glass_rects(scene(GlassPart::All, true, true, false, mid, p1), (None, None));
