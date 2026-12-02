@@ -97,6 +97,8 @@ pub struct Config {
     /// The cat's greeting by time of day: once per period per day, with a
     /// summary of the events and reminders that fit the period.
     pub morning_greeting: bool,
+    /// The mascot nudges the owner to bed at 01:00 to 04:00 (a notice).
+    pub sleep_reminder: bool,
     /// The day and period the greeting last showed, "2026-10-31 evening". A
     /// plain old "2026-10-27" reads as that day's Morning; an unreadable
     /// value reads as none.
@@ -843,6 +845,7 @@ impl Default for Config {
             robot_animation: Motion::Full,
             robot_sleep_minutes: 10,
             morning_greeting: true,
+            sleep_reminder: true,
             last_greeting: None,
             media_log: false,
             disk_warn_gb: 10,
@@ -1003,6 +1006,7 @@ pub fn merge_owned(disk: Config, mem: &Config) -> Config {
         robot_animation: mem.robot_animation,
         robot_sleep_minutes: mem.robot_sleep_minutes,
         morning_greeting: mem.morning_greeting,
+        sleep_reminder: mem.sleep_reminder,
         last_greeting: mem.last_greeting,
         clean_mode: mem.clean_mode,
         mole_protect_defaults: mem.mole_protect_defaults,
@@ -1150,13 +1154,18 @@ fn load_at(path: &Path) -> Config {
 }
 
 impl Config {
-    /// The first run's layout: a Notch with the new page and tile lists;
-    /// everything else is `Config::default()`.
+    /// The first run's layout: a Notch with the new page and tile lists, and
+    /// screenshots drawn on the screen after capture; everything else is
+    /// `Config::default()`.
     pub fn fresh() -> Config {
         Config {
             style: Style::Notch,
             panel_pages: PanelPages::fresh().to_saved(),
             shortcut_tiles: ShortcutTiles::fresh().to_saved(),
+            screenshot: ScreenshotSettings {
+                after_capture: AfterCapture::Inline,
+                ..ScreenshotSettings::default()
+            },
             ..Config::default()
         }
     }
@@ -1239,6 +1248,18 @@ mod tests {
         assert_eq!(c.robot_sleep_minutes, 10);
         assert!(c.morning_greeting);
         assert_eq!(c.last_greeting, None);
+    }
+
+    #[test]
+    fn sleep_reminder_defaults_on_and_survives_merge_owned() {
+        assert!(Config::default().sleep_reminder);
+        let c: Config = serde_json::from_str("{}").unwrap();
+        assert!(c.sleep_reminder);
+        let mem = Config {
+            sleep_reminder: false,
+            ..Config::default()
+        };
+        assert!(!merge_owned(Config::default(), &mem).sleep_reminder);
     }
 
     #[test]
@@ -1397,6 +1418,7 @@ mod tests {
             robot_animation: Motion::Off,
             robot_sleep_minutes: 5,
             morning_greeting: false,
+            sleep_reminder: false,
             last_greeting: mark(2026, 1, 2, DayPeriod::Night),
             media_log: true,
             disk_warn_gb: 25,
@@ -2777,6 +2799,7 @@ mod tests {
     fn fresh_is_a_notch_with_the_new_layout() {
         let c = Config::fresh();
         assert_eq!(c.style, Style::Notch);
+        assert_eq!(c.screenshot.after_capture, AfterCapture::Inline);
         assert_eq!(
             PanelPages::from_saved(&c.panel_pages).visible(),
             PanelPages::fresh().visible()
@@ -2789,6 +2812,10 @@ mod tests {
             style: Style::Pill,
             panel_pages: vec![],
             shortcut_tiles: vec![],
+            screenshot: ScreenshotSettings {
+                after_capture: AfterCapture::Editor,
+                ..Config::fresh().screenshot
+            },
             ..Config::fresh()
         };
         assert_eq!(rest, Config::default(), "nothing else differs");
@@ -2799,6 +2826,11 @@ mod tests {
         let tmp = TempDir::new("fresh-load");
         let path = tmp.file("config.json");
         assert_eq!(load_at(&path), Config::fresh(), "no file");
+        assert_eq!(
+            load_at(&path).screenshot.after_capture,
+            AfterCapture::Inline,
+            "first run draws on screen"
+        );
         std::fs::write(&path, "  \n").unwrap();
         assert_eq!(load_at(&path), Config::fresh(), "whitespace only");
         std::fs::write(&path, "\u{feff}").unwrap();

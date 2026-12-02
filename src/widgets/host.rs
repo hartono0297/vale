@@ -39,7 +39,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_USERDATA, GetCaretBlinkTime, GetCursorPos, GetForegroundWindow,
-    GetShellWindow, GetWindowLongPtrW, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENWSE,
+    GetShellWindow, GetWindowLongPtrW, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
     IsWindowVisible, KillTimer, LoadCursorW, MA_ACTIVATE, MA_NOACTIVATE, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
     MF_GRAYED, MF_STRING, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
@@ -57,13 +57,14 @@ use crate::config::UiFont;
 use crate::i18n::{self, Key, Lang, text};
 use crate::notch_monitor::Display;
 use crate::notes::Note;
-use crate::theme::{self, CatColor};
+use crate::theme;
 use crate::widgets::art;
 use crate::widgets::checklist::{self, Edit};
 use crate::widgets::drop;
 use crate::widgets::mood::{self, Mood};
 use crate::widgets::edit::{self, EditEvent};
 use crate::widgets::clip_io;
+use crate::ui::cat_style::CatLook;
 use crate::ui::tooltip;
 use crate::widgets::fmt_pop;
 use crate::widgets::tips;
@@ -83,7 +84,7 @@ use crate::widgets::tuck::{self, Edge};
 use crate::widgets::remind::{self, Preset};
 use crate::widgets::remind_pop;
 use crate::widgets::prefs::{FullscreenRule, WidgetLayer, WidgetPrefs};
-use crate::widgets::snap::{Axis, Snapped, snap_move_for, snap_resize};
+use crate::widgets::snap::{Axis, Edges, Snapped, snap_move_for, snap_resize_edges};
 use crate::widgets::sticky::{
     self, Deco, DipRect, NoteFont, Paper, Pattern, Stamp, Sticky, TextSize,
 };
@@ -171,7 +172,8 @@ pub struct Ctx<'a> {
     pub displays: &'a [Display],
     pub lang: Lang,
     pub font: UiFont,
-    pub coat: CatColor,
+    /// The chosen mascot and its coat, for the peek.
+    pub look: CatLook,
     /// Fades and the highlight move (Motion Full, Windows animations on);
     /// otherwise they are instant.
     pub animate: bool,
@@ -234,7 +236,7 @@ struct PopDrawn {
 #[derive(Clone, Copy, PartialEq)]
 enum DragKind {
     Move,
-    Resize,
+    Resize(Edges),
 }
 
 struct Drag {
@@ -704,7 +706,7 @@ struct State {
     res: Option<Res>,
     font: UiFont,
     lang: Lang,
-    coat: CatColor,
+    look: CatLook,
     animate: bool,
     prefs: WidgetPrefs,
     displays: Vec<Display>,
@@ -822,7 +824,7 @@ impl WidgetHost {
                 res: None,
                 font: UiFont::Sans,
                 lang: Lang::Id,
-                coat: CatColor::Terracotta,
+                look: CatLook::default(),
                 animate: true,
                 prefs: WidgetPrefs::default(),
                 displays: Vec::new(),
@@ -1395,7 +1397,7 @@ fn sync(ctx: &Ctx) {
     let _ = with(|s| {
         s.displays = ctx.displays.to_vec();
         s.lang = ctx.lang;
-        s.coat = ctx.coat;
+        s.look = ctx.look;
         s.animate = ctx.animate;
         let prefs_changed = s.prefs != ctx.prefs;
         s.prefs = ctx.prefs;
@@ -1865,7 +1867,7 @@ fn draw(s: &mut State, i: usize) {
         wins,
         prefs,
         lang,
-        coat,
+        look,
         peek,
         images_dir,
         last_hl,
@@ -2056,7 +2058,7 @@ fn draw(s: &mut State, i: usize) {
         highlight,
         drop_hover: w.drop_hover,
         peek: peek_on.then(|| mood::expr(cat_mood)),
-        cat: paint::peek_look(*coat),
+        cat: paint::peek_look(*look),
         frame_accent: tones.accent,
         stack,
         tuck: tuck_scene,
@@ -2434,6 +2436,16 @@ fn client_to_dip(w: &Win, x: i32, y: i32) -> (f32, f32) {
     )
 }
 
+/// The resize cursor for the edges a drag moves.
+fn resize_cursor(e: Edges) -> PCWSTR {
+    match (e.left || e.right, e.top || e.bottom) {
+        (true, false) => IDC_SIZEWE,
+        (false, true) => IDC_SIZENS,
+        _ if e.left == e.top => IDC_SIZENWSE,
+        _ => IDC_SIZENESW,
+    }
+}
+
 fn set_cursor(hwnd: HWND) -> bool {
     let mut pt = POINT::default();
     unsafe {
@@ -2443,10 +2455,9 @@ fn set_cursor(hwnd: HWND) -> bool {
         let i = idx_of(s, hwnd)?;
         let w = &s.wins[i];
         if let Some(d) = &w.drag {
-            return Some(if d.kind == DragKind::Move {
-                IDC_SIZEALL
-            } else {
-                IDC_SIZENWSE
+            return Some(match d.kind {
+                DragKind::Move => IDC_SIZEALL,
+                DragKind::Resize(e) => resize_cursor(e),
             });
         }
         if w.on_tab(pt.x, pt.y, Instant::now()) {
@@ -2458,7 +2469,7 @@ fn set_cursor(hwnd: HWND) -> bool {
             Target::Bar(BarHit::Bar) => Some(IDC_ARROW),
             Target::Bar(_) | Target::Image(_) | Target::ImageRemove(_) => Some(IDC_HAND),
             Target::Header if !s.prefs.lock => Some(IDC_SIZEALL),
-            Target::Grip if !s.prefs.lock => Some(IDC_SIZENWSE),
+            Target::Resize(e) if !s.prefs.lock => Some(resize_cursor(e)),
             _ => Some(IDC_ARROW),
         }
     })
@@ -2821,13 +2832,13 @@ fn left_down(hwnd: HWND, x: i32, y: i32) {
                 s.wins[i].image_press = Some((n, remove, (pt.x, pt.y)));
                 Some(Down::Capture)
             }
-            Target::Header | Target::Grip if lock => Some(Down::Nothing),
+            Target::Header | Target::Resize(_) if lock => Some(Down::Nothing),
             Target::Header => {
                 start_move(s, i, (pt.x, pt.y));
                 Some(Down::Capture)
             }
-            Target::Grip => {
-                begin_drag(s, i, DragKind::Resize, (pt.x, pt.y));
+            Target::Resize(e) => {
+                begin_drag(s, i, DragKind::Resize(e), (pt.x, pt.y));
                 Some(Down::Capture)
             }
             Target::Body | Target::Footer => {
@@ -4761,19 +4772,6 @@ fn moved_view(
     (snapped, view)
 }
 
-/// A note shown as `start` (when the grip was taken) resized to `size`: its
-/// top-left stays where it is shown, which for a note on a fallback monitor
-/// is not its saved place.
-fn resized(
-    start: &DipRect,
-    size: (f32, f32),
-    area: &DipRect,
-    others: &[DipRect],
-    alt: bool,
-) -> Snapped {
-    snap_resize(DipRect::new(start.x, start.y, size.0, size.1), area, others, alt)
-}
-
 /// The pointer moved at `cursor` (px) while a note is dragged or resized.
 fn drag_move(s: &mut State, i: usize, cursor: (i32, i32), alt: bool, shift: bool) {
     let (kind, start_cursor, start_note, start_dip, moved) = {
@@ -4798,10 +4796,7 @@ fn drag_move(s: &mut State, i: usize, cursor: (i32, i32), alt: bool, shift: bool
             };
             (di, desired)
         }
-        DragKind::Resize => (
-            s.wins[i].display,
-            Rect::new(start_note.x, start_note.y, start_note.w + dx, start_note.h + dy),
-        ),
+        DragKind::Resize(_) => (s.wins[i].display, start_note),
     };
     let Some(disp) = s.displays.get(di).cloned() else {
         return;
@@ -4832,13 +4827,26 @@ fn drag_move(s: &mut State, i: usize, cursor: (i32, i32), alt: bool, shift: bool
             &others,
             alt,
         ),
-        DragKind::Resize => {
-            let mut snapped = resized(&start_dip, (rel.w, rel.h), &area, &others, alt);
+        DragKind::Resize(edges) => {
+            let delta = (dx as f32 / scale, dy as f32 / scale);
+            let mut snapped =
+                snap_resize_edges(start_dip, delta, edges, &area, &others, alt, rolled);
             // A stack is never narrower than its counter and arrows need.
             if s.wins[i].stack.is_some() && snapped.rect.w < stack::MIN_W {
-                snapped.rect.w = stack::MIN_W.min((area.right() - snapped.rect.x).max(0.0));
+                let r = &mut snapped.rect;
+                if edges.left {
+                    r.x = (start_dip.right() - stack::MIN_W).max(area.x);
+                    r.w = start_dip.right() - r.x;
+                } else {
+                    r.w = stack::MIN_W.min((area.right() - r.x).max(0.0));
+                }
             }
-            let view = snapped.rect;
+            // A rolled note keeps the height it unrolls to.
+            let view = if rolled {
+                DipRect { h: s.wins[i].view.h, ..snapped.rect }
+            } else {
+                snapped.rect
+            };
             (snapped, view)
         }
     };
@@ -4849,9 +4857,14 @@ fn drag_move(s: &mut State, i: usize, cursor: (i32, i32), alt: bool, shift: bool
     // shows the note smaller there and keeps the size it was given.
     w.sticky.rect.x = rect.x;
     w.sticky.rect.y = rect.y;
-    if kind == DragKind::Resize {
-        w.sticky.rect.w = rect.w;
-        w.sticky.rect.h = rect.h;
+    // and only the sides that moved: the other size stays as saved.
+    if let DragKind::Resize(edges) = kind {
+        if edges.left || edges.right {
+            w.sticky.rect.w = rect.w;
+        }
+        if (edges.top || edges.bottom) && !rolled {
+            w.sticky.rect.h = rect.h;
+        }
     }
     let px = place::to_px(
         &DipRect {
@@ -5290,7 +5303,7 @@ mod tests {
             displays,
             lang: Lang::Id,
             font: UiFont::Sans,
-            coat: CatColor::Terracotta,
+            look: CatLook::default(),
             animate: false,
         }
     }
@@ -5614,12 +5627,12 @@ mod tests {
         // Where the grip's corner and the strip's end are drawn, the targets are
         // still the grip and the strip.
         let (gx, gy) = client_of(236.0, 204.0);
-        let (sx, sy) = client_of(6.0, 8.0);
+        let (sx, sy) = client_of(14.0, 16.0);
         let at = |x: i32, y: i32| {
             let pt = screen_point(hwnd, x, y);
             with(|s| target_at(&s.wins[0], pt.x, pt.y)).unwrap()
         };
-        assert_eq!(at(gx, gy), Target::Grip);
+        assert_eq!(at(gx, gy), Target::Resize(Edges::BOTTOM_RIGHT));
         assert_eq!(at(sx, sy), Target::Header);
         // The window is bigger than a straight note's by the overhang.
         let (straight, leaning) = with(|s| {
@@ -5633,7 +5646,7 @@ mod tests {
         assert_eq!(with(|s| s.wins[0].lean()).unwrap(), 0.0);
         assert_eq!(with(|s| s.wins[0].margins()).unwrap(), leaning, "the window keeps its size");
         let (gx, gy) = client_of(236.0, 204.0);
-        assert_eq!(at(gx, gy), Target::Grip);
+        assert_eq!(at(gx, gy), Target::Resize(Edges::BOTTOM_RIGHT));
         // Tilt off: straight, the usual margin.
         let mut off = ctx(&notes, &displays);
         off.prefs.tilt = false;
@@ -5839,7 +5852,7 @@ mod tests {
         assert!(note_bottom >= area.bottom() - 1, "fills the area");
         // The grip is where the shown note ends, inside the area.
         let grip = paint::target(p.view.w - 4.0, p.view.h - 4.0, p.view.w, p.view.h, false, None, 0.0, true);
-        assert_eq!(grip, Target::Grip);
+        assert_eq!(grip, Target::Resize(Edges::BOTTOM_RIGHT));
         let grip_y = p.rect.y + ((p.view.h - 4.0) * k).round() as i32;
         assert!(grip_y < area.bottom());
         // The text area is the shown one.
@@ -5877,7 +5890,7 @@ mod tests {
         assert!(p.fallback);
         assert_eq!(p.view.x, 1680.0);
         let area = place::snap_area(&d[0]);
-        let r = resized(&p.view, (200.0, 240.0), &area, &[], true).rect;
+        let r = snap_resize_edges(p.view, (-40.0, 32.0), Edges::BOTTOM_RIGHT, &area, &[], true, false).rect;
         assert_eq!((r.x, r.y), (p.view.x, p.view.y), "no jump to the old offset");
         assert_eq!((r.w, r.h), (200.0, 240.0));
     }
@@ -7346,7 +7359,7 @@ mod tests {
         };
         assert_eq!(t((100.0, 100.0)), Target::Body);
         assert_eq!(t((20.0, 10.0)), Target::Header);
-        assert_eq!(t((237.0, 205.0)), Target::Grip);
+        assert_eq!(t((237.0, 205.0)), Target::Resize(Edges::BOTTOM_RIGHT));
         // Left of where the scaled note reaches: not the note.
         let (x, y) = drawn_px(0, (240.0, 100.0), at);
         let left = with(|s| target_at_in(&s.wins[0], x - 150, y, at)).unwrap();
@@ -8353,7 +8366,7 @@ mod tests {
         );
         // Press the grip and drag wider and taller in 24 small moves.
         let (x0, y0) = (1000, 500);
-        with(|s| begin_drag(s, 0, DragKind::Resize, (x0, y0)));
+        with(|s| begin_drag(s, 0, DragKind::Resize(Edges::BOTTOM_RIGHT), (x0, y0)));
         let w0 = with(|s| s.wins[0].view.w).unwrap();
         let mut sizes = std::collections::HashSet::new();
         for step in 1..=24 {
@@ -8385,6 +8398,129 @@ mod tests {
         assert_eq!(decodes(), first + 3);
         host.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One note in a window (hidden), shown on a 96 dpi display.
+    fn resize_fixture(f: impl FnOnce(&mut Sticky)) -> WidgetHost {
+        resize_fixture_of(vec![note_with("n1", "x", f)])
+    }
+
+    fn resize_fixture_of(notes: Vec<Note>) -> WidgetHost {
+        let displays = vec![display("A", 0, true, 96)];
+        let mut host = WidgetHost::new(HWND::default());
+        host.sync(&ctx(&notes, &displays));
+        host
+    }
+
+    fn resize_by(edges: Edges, by: (i32, i32)) {
+        let (x0, y0) = (1000, 500);
+        with(|s| begin_drag(s, 0, DragKind::Resize(edges), (x0, y0)));
+        with(|s| drag_move(s, 0, (x0 + by.0, y0 + by.1), true, false));
+        with(|s| finish_drag(s, 0, true));
+    }
+
+    #[test]
+    fn a_note_resized_from_the_left_keeps_its_right_edge() {
+        let _focus = keyboard_lock();
+        let mut host = resize_fixture(|_| {});
+        let (right, w) = with(|s| (s.wins[0].view.right(), s.wins[0].view.w)).unwrap();
+        resize_by(Edges { left: true, ..Edges::default() }, (-80, 0));
+        let v = with(|s| s.wins[0].view).unwrap();
+        assert_eq!(v.right(), right);
+        assert_eq!(v.w, w + 80.0);
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_note_resized_from_the_top_keeps_its_bottom_edge() {
+        let _focus = keyboard_lock();
+        let mut host = resize_fixture(|_| {});
+        let (bottom, h) = with(|s| (s.wins[0].view.bottom(), s.wins[0].view.h)).unwrap();
+        resize_by(Edges { top: true, ..Edges::default() }, (0, -60));
+        let v = with(|s| s.wins[0].view).unwrap();
+        assert_eq!(v.bottom(), bottom);
+        assert_eq!(v.h, h + 60.0);
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_rolled_note_resizes_its_width_only() {
+        let _focus = keyboard_lock();
+        let mut host = resize_fixture(|s| s.rolled = true);
+        let (h, saved_h, w) = with(|s| (s.wins[0].view.h, s.wins[0].sticky.rect.h, s.wins[0].sticky.rect.w)).unwrap();
+        resize_by(Edges { right: true, bottom: true, ..Edges::default() }, (60, 90));
+        let (vh, rh, rw) = with(|s| (s.wins[0].view.h, s.wins[0].sticky.rect.h, s.wins[0].sticky.rect.w)).unwrap();
+        assert_eq!(vh, h, "the unrolled height stays");
+        assert_eq!(rh, saved_h);
+        assert_eq!(rw, w + 60.0);
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_side_drag_on_a_clamped_note_keeps_the_saved_height() {
+        let _focus = keyboard_lock();
+        // 192 dpi: the area is 520 dip tall, so the 800 dip note is shown smaller.
+        let displays = vec![display("A", 0, true, 192)];
+        let mut host = WidgetHost::new(HWND::default());
+        let note = note_with("n1", "x", |s| s.rect = DipRect::new(100.0, 10.0, 640.0, 800.0));
+        host.sync(&ctx(&[note], &displays));
+        let (vh, saved_h) = with(|s| (s.wins[0].view.h, s.wins[0].sticky.rect.h)).unwrap();
+        assert!(vh < saved_h, "shown smaller than saved: {vh} < {saved_h}");
+        let w = with(|s| s.wins[0].view.w).unwrap();
+        resize_by(Edges { right: true, ..Edges::default() }, (-80, 0));
+        let (vw, rw, rh) = with(|s| (s.wins[0].view.w, s.wins[0].sticky.rect.w, s.wins[0].sticky.rect.h)).unwrap();
+        assert_eq!(vw, w - 40.0);
+        assert_eq!(rw, vw);
+        assert_eq!(rh, saved_h, "the untouched height is not overwritten");
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_rolled_note_resized_from_the_left_keeps_its_height() {
+        let _focus = keyboard_lock();
+        let mut host = resize_fixture(|s| s.rolled = true);
+        let (v0, saved_h) = with(|s| (s.wins[0].view, s.wins[0].sticky.rect.h)).unwrap();
+        resize_by(Edges { left: true, ..Edges::default() }, (-80, 0));
+        let (v, rh) = with(|s| (s.wins[0].view, s.wins[0].sticky.rect.h)).unwrap();
+        assert!(v.x < v0.x);
+        assert_eq!(v.right(), v0.right());
+        assert_eq!(v.h, v0.h);
+        assert_eq!(rh, saved_h);
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_stack_resized_from_the_left_keeps_its_right_edge_at_min_width() {
+        let _focus = keyboard_lock();
+        let sheet = |id: &str, order: u32| {
+            note_with(id, "x", |s| {
+                s.stack = Some("stk".into());
+                s.stack_order = order;
+                s.stack_top = order == 0;
+                s.rect.w = 300.0;
+            })
+        };
+        let mut host = resize_fixture_of(vec![sheet("a", 0), sheet("b", 1)]);
+        assert!(with(|s| s.wins[0].stack.is_some()).unwrap());
+        let right = with(|s| s.wins[0].view.right()).unwrap();
+        resize_by(Edges { left: true, ..Edges::default() }, (200, 0));
+        let v = with(|s| s.wins[0].view).unwrap();
+        assert_eq!(v.w, stack::MIN_W);
+        assert_eq!(v.right(), right);
+        host.shutdown();
+    }
+
+    #[test]
+    fn resize_cursor_matches_the_edges() {
+        let e = |l, t, r, b| Edges { left: l, top: t, right: r, bottom: b };
+        assert_eq!(resize_cursor(e(true, false, false, false)), IDC_SIZEWE);
+        assert_eq!(resize_cursor(e(false, false, true, false)), IDC_SIZEWE);
+        assert_eq!(resize_cursor(e(false, true, false, false)), IDC_SIZENS);
+        assert_eq!(resize_cursor(e(false, false, false, true)), IDC_SIZENS);
+        assert_eq!(resize_cursor(e(true, true, false, false)), IDC_SIZENWSE);
+        assert_eq!(resize_cursor(Edges::BOTTOM_RIGHT), IDC_SIZENWSE);
+        assert_eq!(resize_cursor(e(false, true, true, false)), IDC_SIZENESW);
+        assert_eq!(resize_cursor(e(true, false, false, true)), IDC_SIZENESW);
     }
 
     #[test]

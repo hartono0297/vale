@@ -424,6 +424,8 @@ pub fn hit_tip(hit: &Hit) -> Option<Tip> {
             crate::i18n::reset_to(crate::i18n::lang(), id.default().map(|h| h.to_string())),
         )),
         Hit::WidgetAdd => Some(Tip::named(Key::StickyNew).key(KeyHint::Hotkey(HotkeyId::StickyNote))),
+        Hit::WidgetCard => Some(Tip::named(Key::StickySettingsTip)),
+        Hit::WidgetBack => Some(Tip::named(Key::SecWidgets)),
         Hit::Repo => Some(Tip::named(Key::TipOpenBrowser)),
         Hit::Surface(v) => Some(Tip::named(surface_key(*v))),
         Hit::CatColor(v) => Some(Tip::named(cat_color_key(*v))),
@@ -501,8 +503,10 @@ pub enum Hit {
     WidgetsClipFill,
     /// The (+) of a gallery card: one new empty sticky note.
     WidgetAdd,
-    /// The gallery's active card: the notes flash on the desktop.
+    /// The gallery's card: opens the Catatan tempel page.
     WidgetCard,
+    /// The back button of the Catatan tempel page.
+    WidgetBack,
     /// Settings -> Tombol pintas: a row's field (click to record, again to
     /// cancel), its reset button, and "Kembalikan semua".
     HotkeyField(HotkeyId),
@@ -576,6 +580,8 @@ pub enum Hit {
     MascotHours(u8),
     /// "Sapaan".
     Greeting,
+    /// "Pengingat tidur", the second row of the Sapaan card.
+    SleepReminder,
     /// Settings → Clipboard: "Riwayat clipboard", "Jumlah item" (−1 / +1),
     /// "Simpan setelah restart", "Hapus saat layar dikunci",
     /// "Notifikasi salinan", "Disalin" for every copy, and "Hapus riwayat".
@@ -1309,13 +1315,12 @@ pub struct TranscriptView {
     pub problem: Option<String>,
 }
 
-/// One card of the widget gallery: its plate, the still picture in it, and
-/// whether one is on the desktop (a click then makes them flash).
+/// One card of the widget gallery: its plate and the still picture in it (a
+/// click opens its settings page).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WidgetTile {
     pub rect: Rect,
     pub preview: Rect,
-    pub active: bool,
 }
 
 /// A list the owner reorders: by dragging a handle or with the buttons.
@@ -1541,6 +1546,7 @@ pub struct State<'a> {
     /// "Tiap jam": every N hours, 0 for off.
     pub mascot_hours: u8,
     pub greeting: bool,
+    pub sleep_reminder: bool,
     /// The cat's coat and accessory, "Ikuti kursor" and "Mengecil jadi mata".
     pub cat_color: CatColor,
     pub mascot: Mascot,
@@ -1576,6 +1582,8 @@ pub struct State<'a> {
     /// are on the desktop.
     pub widgets: WidgetPrefs,
     pub sticky_count: usize,
+    /// Settings -> Widget shows the Catatan tempel page instead of the gallery.
+    pub sticky_page: bool,
     /// The row being recorded, and why the last combo typed was refused
     /// (window state, not saved).
     pub hotkey_recording: Option<HotkeyId>,
@@ -3889,7 +3897,8 @@ fn cat_page(b: &mut Builder, s: &State) {
     titled(b, Key::GroupGreeting);
     let line = crate::i18n::greeting_periods_line(b.lang);
     let periods = b.wrap(&line, Font::Desc, b.g.content_w - 2.0 * INSET);
-    let card = b.card(ROW_H + note_h(periods.len()));
+    let n_lines = periods.len();
+    let card = b.card(2.0 * ROW_H + note_h(n_lines));
     let x = b.toggle_if(Hit::Greeting, b.g.right, cy(card.y), s.greeting, on);
     let desc = Some((b.t(Key::MorningGreetingDesc), Tone::Secondary));
     b.row_text(card, card.y, b.t(Key::CatGreeting), desc, false, x);
@@ -3903,6 +3912,11 @@ fn cat_page(b: &mut Builder, s: &State) {
         };
         b.text(rect, line, Font::Desc, Tone::Secondary, Align::Left);
     }
+    let y = card.y + ROW_H + note_h(n_lines);
+    b.divider(card, y);
+    let x = b.toggle_if(Hit::SleepReminder, b.g.right, cy(y), s.sleep_reminder, on);
+    let desc = Some((b.t(Key::SleepReminderDesc), Tone::Secondary));
+    b.row_text(card, y, b.t(Key::SleepReminder), desc, false, x);
 }
 
 /// "Otomatis": "Animasi maskot otomatis" with an info button at its right,
@@ -4264,14 +4278,66 @@ fn panel_page(b: &mut Builder, s: &State) {
 
 /// The gallery's tile: its picture, and the room under it for the title and
 /// the description (two lines at most) beside the (+).
-const TILE_PREVIEW_H: f32 = 104.0;
+const TILE_PREVIEW_H: f32 = 92.0;
 const TILE_H: f32 = 190.0;
 const TILE_PAD: f32 = 12.0;
 
-/// Widget: "Di desktop" (seven settings), then "Galeri" with the card of the
-/// one widget there is, the sticky notes.
+/// Widget: the gallery, or the Catatan tempel page once its card is opened.
 fn widgets_page(b: &mut Builder, s: &State) {
+    if s.sticky_page {
+        sticky_settings_page(b, s);
+    } else {
+        widgets_gallery_page(b, s);
+    }
+}
+
+/// The gallery: the "Tampilkan widget" switch, then "Galeri" with the card
+/// of the one widget there is, the sticky notes.
+fn widgets_gallery_page(b: &mut Builder, s: &State) {
+    let card = b.card(ROW_H);
+    let x = b.toggle(Hit::WidgetsShow, b.g.right, card.y + ROW_H / 2.0, s.widgets.show);
+    let desc = Some((b.t(Key::WidgetsShowDesc), Tone::Secondary));
+    b.row_text(card, card.y, b.t(Key::WidgetsShow), desc, false, x);
+
+    // The gallery: its eyebrow with how many are on the desktop at the right.
+    let eyebrow_y = b.eyebrow(Key::GroupWidgetsGallery, b.g.content_w - 4.0);
+    let count = crate::widgets::sticky::on_desktop_label(b.lang, s.sticky_count);
+    let count_w = b.w(&count, Font::Desc);
+    let count_rect = Rect {
+        x: b.g.content_x + b.g.content_w - 2.0 - count_w,
+        y: eyebrow_y,
+        w: count_w,
+        h: EYEBROW_H,
+    };
+    b.text(count_rect, count, Font::Desc, Tone::Secondary, Align::Left);
+    let grid = b.card(TILE_H + 2.0 * TILE_PAD);
+    widget_tile(b, grid, s);
+}
+
+/// Catatan tempel: a header with the back button and the (+), then "Posisi",
+/// "Tampilan" and "Catatan baru".
+fn sticky_settings_page(b: &mut Builder, s: &State) {
     let p = s.widgets;
+    let n = s.sticky_count;
+
+    let head = b.card(ROW_H);
+    let cy = head.y + ROW_H / 2.0;
+    let back_right = head.x + INSET + STEP_BUTTON;
+    b.icon_button(back_right, cy, Hit::WidgetBack, Icon::Back, true);
+    let can = can_add(n);
+    let plus_x = b.icon_button(head.right() - INSET, cy, Hit::WidgetAdd, Icon::Plus, can);
+    let desc = if can {
+        (crate::widgets::sticky::on_desktop_label(b.lang, n), Tone::Secondary)
+    } else {
+        (b.t(Key::StickyMax), Tone::Warn)
+    };
+    let text_card = Rect {
+        x: head.x + STEP_BUTTON + 10.0,
+        w: head.w - STEP_BUTTON - 10.0,
+        ..head
+    };
+    b.row_text(text_card, head.y, b.t(Key::StickyName), Some(desc), false, plus_x);
+
     let layer_items = vec![
         (Hit::WidgetsLayer(WidgetLayer::Desktop), b.t(Key::WidgetsLayerDesktop)),
         (Hit::WidgetsLayer(WidgetLayer::Top), b.t(Key::WidgetsLayerTop)),
@@ -4293,71 +4359,43 @@ fn widgets_page(b: &mut Builder, s: &State) {
     };
     let layer_desc = wrapped(b, &layer_items, Key::WidgetsLayerDesc);
     let full_desc = wrapped(b, &full_items, Key::WidgetsFullscreenDesc);
-    let heights = [
-        ROW_H,
-        wrapped_row_h(layer_desc.len()),
-        wrapped_row_h(full_desc.len()),
-        ROW_H,
-        ROW_H,
-        ROW_H,
-        ROW_H,
-    ];
+    let layer_h = wrapped_row_h(layer_desc.len());
+    let full_h = wrapped_row_h(full_desc.len());
 
-    titled(b, Key::GroupWidgetsDesktop);
-    let card = b.card(heights.iter().sum());
-    let mut rows = [card.y; 7];
-    for i in 1..7 {
-        rows[i] = rows[i - 1] + heights[i - 1];
-    }
-    let cy = |i: usize| rows[i] + heights[i] / 2.0;
-
-    let x = b.toggle(Hit::WidgetsShow, b.g.right, cy(0), p.show);
-    let desc = Some((b.t(Key::WidgetsShowDesc), Tone::Secondary));
-    b.row_text(card, rows[0], b.t(Key::WidgetsShow), desc, false, x);
+    titled(b, Key::GroupStickyPlace);
+    let card = b.card(layer_h + full_h + ROW_H);
+    let (y1, y2, y3) = (card.y, card.y + layer_h, card.y + layer_h + full_h);
 
     let selected = index_of(&WidgetLayer::ALL, &p.layer);
-    let x = b.segmented(Group::WidgetLayer, b.g.right, cy(1), layer_items, selected);
-    b.row_text_lines(card, rows[1], b.t(Key::WidgetsLayer), layer_desc, Tone::Secondary, x);
-    b.divider(card, rows[1]);
+    let x = b.segmented(Group::WidgetLayer, b.g.right, y1 + layer_h / 2.0, layer_items, selected);
+    b.row_text_lines(card, y1, b.t(Key::WidgetsLayer), layer_desc, Tone::Secondary, x);
 
     let selected = index_of(&FullscreenRule::ALL, &p.fullscreen);
-    let x = b.segmented(Group::WidgetFullscreen, b.g.right, cy(2), full_items, selected);
-    b.row_text_lines(card, rows[2], b.t(Key::WidgetsFullscreen), full_desc, Tone::Secondary, x);
-    b.divider(card, rows[2]);
+    let x = b.segmented(Group::WidgetFullscreen, b.g.right, y2 + full_h / 2.0, full_items, selected);
+    b.divider(card, y2);
+    b.row_text_lines(card, y2, b.t(Key::WidgetsFullscreen), full_desc, Tone::Secondary, x);
 
-    let x = b.toggle(Hit::WidgetsLock, b.g.right, cy(3), p.lock);
+    b.divider(card, y3);
+    let x = b.toggle(Hit::WidgetsLock, b.g.right, y3 + ROW_H / 2.0, p.lock);
     let desc = Some((b.t(Key::WidgetsLockDesc), Tone::Secondary));
-    b.row_text(card, rows[3], b.t(Key::WidgetsLock), desc, false, x);
-    b.divider(card, rows[3]);
+    b.row_text(card, y3, b.t(Key::WidgetsLock), desc, false, x);
 
-    let x = b.toggle(Hit::WidgetsPeek, b.g.right, cy(4), p.cat_peek);
-    let desc = Some((b.t(Key::WidgetsPeekDesc), Tone::Secondary));
-    b.row_text(card, rows[4], b.t(Key::WidgetsPeek), desc, false, x);
-    b.divider(card, rows[4]);
-
-    let x = b.toggle(Hit::WidgetsTilt, b.g.right, cy(5), p.tilt);
+    titled(b, Key::GroupStickyLook);
+    let card = b.card(2.0 * ROW_H);
+    let x = b.toggle(Hit::WidgetsTilt, b.g.right, card.y + ROW_H / 2.0, p.tilt);
     let desc = Some((b.t(Key::WidgetsTiltDesc), Tone::Secondary));
-    b.row_text(card, rows[5], b.t(Key::WidgetsTilt), desc, false, x);
-    b.divider(card, rows[5]);
+    b.row_text(card, card.y, b.t(Key::WidgetsTilt), desc, false, x);
+    let y = card.y + ROW_H;
+    b.divider(card, y);
+    let x = b.toggle(Hit::WidgetsPeek, b.g.right, y + ROW_H / 2.0, p.cat_peek);
+    let desc = Some((b.t(Key::WidgetsPeekDesc), Tone::Secondary));
+    b.row_text(card, y, b.t(Key::WidgetsPeek), desc, false, x);
 
-    let x = b.toggle(Hit::WidgetsClipFill, b.g.right, cy(6), p.clip_fill);
+    titled(b, Key::GroupStickyNew);
+    let card = b.card(ROW_H);
+    let x = b.toggle(Hit::WidgetsClipFill, b.g.right, card.y + ROW_H / 2.0, p.clip_fill);
     let desc = Some((b.t(Key::WidgetsClipFillDesc), Tone::Secondary));
-    b.row_text(card, rows[6], b.t(Key::WidgetsClipFill), desc, false, x);
-    b.divider(card, rows[6]);
-
-    // The gallery: its eyebrow with how many are on the desktop at the right.
-    let eyebrow_y = b.eyebrow(Key::GroupWidgetsGallery, b.g.content_w - 4.0);
-    let count = crate::widgets::sticky::on_desktop_label(b.lang, s.sticky_count);
-    let count_w = b.w(&count, Font::Desc);
-    let count_rect = Rect {
-        x: b.g.content_x + b.g.content_w - 2.0 - count_w,
-        y: eyebrow_y,
-        w: count_w,
-        h: EYEBROW_H,
-    };
-    b.text(count_rect, count, Font::Desc, Tone::Secondary, Align::Left);
-    let grid = b.card(TILE_H + 2.0 * TILE_PAD);
-    widget_tile(b, grid, s);
+    b.row_text(card, card.y, b.t(Key::WidgetsClipFill), desc, false, x);
 }
 
 /// The sticky notes' card: the first cell of the two-column grid.
@@ -4375,8 +4413,7 @@ fn widget_tile(b: &mut Builder, grid: Rect, s: &State) {
         w: rect.w - 16.0,
         h: TILE_PREVIEW_H,
     };
-    let active = s.sticky_count > 0;
-    b.l.tiles.push(WidgetTile { rect, preview, active });
+    b.l.tiles.push(WidgetTile { rect, preview });
     let room_right = rect.right() - 12.0 - STEP_BUTTON - 8.0;
     let title_y = preview.bottom() + 8.0;
     let title = Rect {
@@ -4402,8 +4439,16 @@ fn widget_tile(b: &mut Builder, grid: Rect, s: &State) {
         };
         b.text(r, line, Font::Desc, tone, Align::Left);
     }
+    // What a click on the card does, under the description.
+    let link = Rect {
+        x: title.x,
+        y: title_y + 22.0 + 2.0 * DESC_LINE_H + 2.0,
+        w: title.w,
+        h: 16.0,
+    };
+    b.text(link, b.t(Key::StickySettingsLink), Font::Desc, Tone::Secondary, Align::Left);
     // The count on the picture, when there is one.
-    if active {
+    if s.sticky_count > 0 {
         let label = s.sticky_count.to_string();
         let cx = preview.right() - 8.0;
         let chip_w = 2.0 * CHIP_PAD + DOT + DOT_GAP + b.w(&label, Font::Desc);
@@ -4412,12 +4457,10 @@ fn widget_tile(b: &mut Builder, grid: Rect, s: &State) {
     // The (+), above the card's own click area so it wins.
     let plus_cy = rect.bottom() - 12.0 - STEP_BUTTON / 2.0;
     b.icon_button(rect.right() - 12.0, plus_cy, Hit::WidgetAdd, Icon::Plus, can);
-    if active {
-        b.l.controls.push(Control::Area {
-            hit: Hit::WidgetCard,
-            rect,
-        });
-    }
+    b.l.controls.push(Control::Area {
+        hit: Hit::WidgetCard,
+        rect,
+    });
 }
 
 /// Fitur: "Pomodoro" (its four steppers and the running note), "Musik",
@@ -6660,6 +6703,7 @@ mod tests {
                         play_info_open: false,
                         mascot_hours: if locked { 0 } else { 1 },
                         greeting: locked,
+                        sleep_reminder: locked,
                         mascot,
                         falk_color: if locked {
                             FalkColor::WhiteFace
@@ -6732,6 +6776,7 @@ mod tests {
                             WidgetPrefs::default()
                         },
                         sticky_count: if locked { 20 } else { 0 },
+                        sticky_page: false,
                         hotkey_recording: locked.then_some(HotkeyId::Devices),
                         hotkey_error: locked.then_some((
                             HotkeyId::Clipboard,
@@ -7108,6 +7153,10 @@ mod tests {
             let hits = l.hits();
             for (i, (ha, a)) in hits.iter().enumerate() {
                 for (hb, b) in &hits[i + 1..] {
+                    // The gallery card holds its own (+), which wins the click.
+                    if matches!((ha, hb), (Hit::WidgetAdd, Hit::WidgetCard) | (Hit::WidgetCard, Hit::WidgetAdd)) {
+                        continue;
+                    }
                     assert!(
                         !overlaps(*a, *b),
                         "{section:?} {lang:?}: {ha:?} overlaps {hb:?}"
@@ -7278,13 +7327,10 @@ mod tests {
     /// and eight rows, past the margin at the minimum size) and Fitur
     /// (five cards), and Tentang (the logo, "Tautan" and "Pindah ke PC lain":
     /// 50 px past the margin at the minimum size).
-    // Widget holds the seven settings and the gallery's card: 460 px of
-    // content in a 400 px high viewport at the minimum size, so it scrolls.
-    const SCROLLING: [Section; 8] = [
+    const SCROLLING: [Section; 7] = [
         Section::Appearance,
         Section::Cat,
         Section::Panel,
-        Section::Widgets,
         Section::Clipboard,
         Section::Hotkeys,
         Section::Features,
@@ -8593,11 +8639,23 @@ mod tests {
                 Hit::Motion(_)
                     | Hit::RobotSleep(_)
                     | Hit::Greeting
+                    | Hit::SleepReminder
                     | Hit::CatFollow
                     | Hit::CatDance
             )));
             assert!(hits.contains(&Hit::NotchPeek));
-            // With it on they all take clicks.
+            // With it on they all take clicks (Gerak's row one row above the
+            // end, the rest scrolled to the end).
+            let l = layout(Section::Cat, &on, &Estimate);
+            let l = layout(
+                Section::Cat,
+                &State {
+                    scroll: l.scroll_max - ROW_H,
+                    ..on.clone()
+                },
+                &Estimate,
+            );
+            assert!(hit_list(&l).contains(&Hit::Motion(Motion::Full)));
             let l = layout(
                 Section::Cat,
                 &State {
@@ -8608,8 +8666,8 @@ mod tests {
             );
             let hits = hit_list(&l);
             for hit in [
-                Hit::Motion(Motion::Full),
                 Hit::Greeting,
+                Hit::SleepReminder,
                 Hit::CatFollow,
                 Hit::CatDance,
             ] {
@@ -12317,41 +12375,47 @@ mod tests {
             lang,
             widgets: WidgetPrefs::default(),
             sticky_count: count,
+            sticky_page: false,
             scroll: 0.0,
             ..states()[0].clone()
         }
     }
 
+    fn sticky_page(lang: Lang, count: usize) -> State<'static> {
+        State {
+            sticky_page: true,
+            ..widgets_state(lang, count)
+        }
+    }
+
+    fn plus_of(l: &Layout) -> (Rect, bool) {
+        l.controls
+            .iter()
+            .find_map(|c| match c {
+                Control::IconButton { hit: Hit::WidgetAdd, rect, enabled, .. } => Some((*rect, *enabled)),
+                _ => None,
+            })
+            .expect("the +")
+    }
+
     #[test]
-    fn widget_has_its_settings_and_a_gallery_with_one_card() {
+    fn widget_page_has_the_show_switch_and_the_gallery_only() {
         for lang in [Lang::Id, Lang::En] {
             let l = layout_in(Section::Widgets, &widgets_state(lang, 0), &Estimate, TALL);
-            // The seven settings, then the gallery's grid, each under its eyebrow.
             assert_eq!(l.cards.len(), 2, "{lang:?}");
             let has = |t: &str| l.texts.iter().any(|x| x.text == t);
-            assert!(has(&text(lang, Key::GroupWidgetsDesktop).to_uppercase()));
+            assert!(has(text(lang, Key::WidgetsShow)) && has(text(lang, Key::StickyName)));
             assert!(has(&text(lang, Key::GroupWidgetsGallery).to_uppercase()));
-            for key in [Key::WidgetsShow, Key::WidgetsLayer, Key::WidgetsFullscreen, Key::WidgetsLock, Key::WidgetsPeek, Key::WidgetsTilt, Key::WidgetsClipFill, Key::StickyName] {
-                assert!(has(text(lang, key)), "{lang:?} {key:?}");
+            for key in [Key::WidgetsLayer, Key::WidgetsFullscreen, Key::WidgetsLock, Key::WidgetsPeek, Key::WidgetsTilt, Key::WidgetsClipFill] {
+                assert!(!has(text(lang, key)), "{lang:?} {key:?} moved to the sticky page");
             }
             assert_eq!(l.title.as_ref().unwrap().text, text(lang, Key::SecWidgets));
-            // The two segmented controls and their choices.
-            let (_, layer, sel) = l.segmented(Group::WidgetLayer).expect("Lapisan");
-            assert_eq!(layer.len(), 2);
-            assert_eq!(layer[sel].hit, Hit::WidgetsLayer(WidgetLayer::Desktop));
-            assert_eq!(layer[1].hit, Hit::WidgetsLayer(WidgetLayer::Top));
-            let (_, full, sel) = l.segmented(Group::WidgetFullscreen).expect("Layar penuh");
-            assert_eq!(full[sel].hit, Hit::WidgetsFullscreen(FullscreenRule::Hide));
-            assert_eq!(full[1].hit, Hit::WidgetsFullscreen(FullscreenRule::Keep));
-            // The five toggles and the gallery's (+).
             let hits: Vec<Hit> = l.hits().into_iter().map(|(h, _)| h).collect();
-            for h in [Hit::WidgetsShow, Hit::WidgetsLock, Hit::WidgetsPeek, Hit::WidgetsTilt, Hit::WidgetsClipFill, Hit::WidgetAdd] {
-                assert!(hits.contains(&h), "{lang:?} {h:?}");
-            }
-            // The gallery has exactly one card, with its picture; none is on
-            // the desktop yet, so a click on it does nothing and there is no badge.
+            assert!(hits.contains(&Hit::WidgetsShow) && hits.contains(&Hit::WidgetAdd));
+            // The card opens the page at any count, 0 included.
             assert_eq!(l.tiles.len(), 1);
-            assert!(!l.tiles[0].active && !hits.contains(&Hit::WidgetCard));
+            let tile = l.tiles[0].rect;
+            assert_eq!(l.hit(tile.x + 20.0, tile.y + 20.0), Some(Hit::WidgetCard));
             assert!(l.chips.is_empty());
             // "0 di desktop" at the gallery's right.
             let count = crate::widgets::sticky::on_desktop_label(lang, 0);
@@ -12366,44 +12430,115 @@ mod tests {
     }
 
     #[test]
-    fn the_gallery_card_is_clickable_once_a_note_is_on_the_desktop() {
+    fn gallery_tile_says_it_opens_the_settings() {
         for lang in [Lang::Id, Lang::En] {
-            let l = layout_in(Section::Widgets, &widgets_state(lang, 3), &Estimate, TALL);
-            assert!(l.tiles[0].active);
-            let tile = l.tiles[0].rect;
-            // A click on the card flashes the notes; one on its (+) adds a note.
-            assert_eq!(l.hit(tile.x + 20.0, tile.y + 20.0), Some(Hit::WidgetCard));
-            let plus = l
-                .controls
-                .iter()
-                .find_map(|c| match c {
-                    Control::IconButton { hit: Hit::WidgetAdd, rect, enabled, .. } => Some((*rect, *enabled)),
-                    _ => None,
-                })
-                .expect("the +");
-            assert!(plus.1, "enabled below the cap");
-            assert_eq!(l.hit(plus.0.x + 4.0, plus.0.y + 4.0), Some(Hit::WidgetAdd));
-            // The count badge shows "3".
-            assert!(l.chips.iter().any(|c| c.label.text == "3"), "{lang:?}");
-            let count = crate::widgets::sticky::on_desktop_label(lang, 3);
-            assert!(l.texts.iter().any(|t| t.text == count));
+            for count in [0, 20] {
+                let l = layout_in(Section::Widgets, &widgets_state(lang, count), &Estimate, TALL);
+                let tile = l.tiles[0].rect;
+                let link = l
+                    .texts
+                    .iter()
+                    .find(|t| t.text == text(lang, Key::StickySettingsLink))
+                    .unwrap_or_else(|| panic!("{lang:?} the link"));
+                assert!(inside(link.rect, tile), "{lang:?} {:?} in {tile:?}", link.rect);
+                let (plus, _) = plus_of(&l);
+                assert!(!overlaps(link.rect, plus), "{lang:?} {:?} vs {plus:?}", link.rect);
+                // The description (the cap's reason too) stays whole above it.
+                for t in l.texts.iter().filter(|t| t.rect.x >= tile.x && t.rect.right() <= tile.right() && t.rect.y > tile.y + 100.0 && t.text != link.text) {
+                    assert!(t.rect.bottom() <= link.rect.y + 0.5 || t.rect.right() <= link.rect.x || t.rect.x >= link.rect.right(), "{lang:?} {:?} over {:?}", t.rect, link.rect);
+                    assert!(t.rect.bottom() <= tile.bottom(), "{lang:?} {:?}", t.rect);
+                }
+            }
         }
     }
 
     #[test]
-    fn the_plus_is_off_at_the_cap_and_the_description_says_why() {
+    fn gallery_tile_shows_the_count_and_its_plus_adds() {
         for lang in [Lang::Id, Lang::En] {
-            let l = layout_in(Section::Widgets, &widgets_state(lang, 20), &Estimate, TALL);
-            let plus = l.controls.iter().find_map(|c| match c {
-                Control::IconButton { hit: Hit::WidgetAdd, rect, enabled, .. } => Some((*rect, *enabled)),
-                _ => None,
-            });
-            let (rect, enabled) = plus.expect("the + is still drawn");
+            let l = layout_in(Section::Widgets, &widgets_state(lang, 3), &Estimate, TALL);
+            let (plus, enabled) = plus_of(&l);
+            assert!(enabled, "enabled below the cap");
+            assert_eq!(l.hit(plus.x + 4.0, plus.y + 4.0), Some(Hit::WidgetAdd));
+            assert!(l.chips.iter().any(|c| c.label.text == "3"), "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn sticky_page_has_back_add_and_three_groups() {
+        for lang in [Lang::Id, Lang::En] {
+            let l = layout_in(Section::Widgets, &sticky_page(lang, 3), &Estimate, TALL);
+            assert_eq!(l.cards.len(), 4, "{lang:?}");
+            let has = |t: &str| l.texts.iter().any(|x| x.text == t);
+            for key in [Key::GroupStickyPlace, Key::GroupStickyLook, Key::GroupStickyNew] {
+                assert!(has(&text(lang, key).to_uppercase()), "{lang:?} {key:?}");
+            }
+            for key in [Key::StickyName, Key::WidgetsLayer, Key::WidgetsFullscreen, Key::WidgetsLock, Key::WidgetsPeek, Key::WidgetsTilt, Key::WidgetsClipFill] {
+                assert!(has(text(lang, key)), "{lang:?} {key:?}");
+            }
+            assert!(has(&crate::widgets::sticky::on_desktop_label(lang, 3)));
+            assert!(!has(text(lang, Key::WidgetsShow)) && l.tiles.is_empty());
+            let hits: Vec<Hit> = l.hits().into_iter().map(|(h, _)| h).collect();
+            for h in [Hit::WidgetBack, Hit::WidgetAdd, Hit::WidgetsLock, Hit::WidgetsPeek, Hit::WidgetsTilt, Hit::WidgetsClipFill] {
+                assert!(hits.contains(&h), "{lang:?} {h:?}");
+            }
+            assert_eq!(hits.iter().filter(|h| **h == Hit::WidgetAdd).count(), 1, "one (+) for the template menu");
+            // Back left of the title, (+) at the right edge of the header card.
+            let back = l
+                .controls
+                .iter()
+                .find_map(|c| match c {
+                    Control::IconButton { hit: Hit::WidgetBack, rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .unwrap();
+            let name = l.texts.iter().find(|t| t.text == text(lang, Key::StickyName)).unwrap();
+            assert!(back.right() <= name.rect.x, "{back:?} {:?}", name.rect);
+            let (plus, _) = plus_of(&l);
+            assert!(plus.right() <= l.cards[0].right() && plus.right() > l.cards[0].right() - 20.0);
+            // Posisi above Tampilan above Catatan baru.
+            let y = |key: Key| {
+                l.texts
+                    .iter()
+                    .find(|t| t.text == text(lang, key).to_uppercase())
+                    .unwrap()
+                    .rect
+                    .y
+            };
+            assert!(y(Key::GroupStickyPlace) < y(Key::GroupStickyLook) && y(Key::GroupStickyLook) < y(Key::GroupStickyNew));
+        }
+    }
+
+    #[test]
+    fn sticky_page_fits_or_scrolls_at_the_minimum_and_never_overlaps() {
+        for lang in [Lang::Id, Lang::En] {
+            let s = sticky_page(lang, 3);
+            let min = layout(Section::Widgets, &s, &Estimate);
+            // Too tall for the minimum window, so it scrolls there (not at TALL).
+            assert!(min.viewport.is_some() && min.scroll_max > 0.0, "{lang:?} fits at the minimum");
+            let l = layout_in(Section::Widgets, &s, &Estimate, TALL);
+            assert!(l.viewport.is_none() && l.scroll_max == 0.0, "{lang:?} scrolls at TALL");
+            let last = l.cards.last().unwrap();
+            assert!(last.bottom() <= 900.0 - PAD + 0.01, "{lang:?} {last:?}");
+            let hits = l.hits();
+            for (i, (ha, a)) in hits.iter().enumerate() {
+                for (hb, b) in &hits[i + 1..] {
+                    if matches!((ha, hb), (Hit::WidgetAdd, Hit::WidgetCard) | (Hit::WidgetCard, Hit::WidgetAdd)) {
+                        continue;
+                    }
+                    assert!(!overlaps(*a, *b), "{lang:?}: {ha:?} overlaps {hb:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sticky_page_plus_is_off_at_the_cap_with_the_reason() {
+        for lang in [Lang::Id, Lang::En] {
+            let l = layout_in(Section::Widgets, &sticky_page(lang, 20), &Estimate, TALL);
+            let (rect, enabled) = plus_of(&l);
             assert!(!enabled);
             assert_ne!(l.hit(rect.x + 4.0, rect.y + 4.0), Some(Hit::WidgetAdd), "no click");
             let reason = text(lang, Key::StickyMax);
-            let words: Vec<&str> = reason.split(' ').collect();
-            // The reason may be wrapped: every word is there, in the warning tone.
             let said: String = l
                 .texts
                 .iter()
@@ -12411,14 +12546,14 @@ mod tests {
                 .map(|t| t.text.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            for w in words {
+            for w in reason.split(' ') {
                 assert!(said.contains(w), "{lang:?}: {said:?} lacks {w:?}");
             }
         }
     }
 
     #[test]
-    fn the_widget_controls_show_the_saved_choices() {
+    fn sticky_page_controls_show_the_saved_choices() {
         let prefs = WidgetPrefs {
             show: false,
             layer: WidgetLayer::Top,
@@ -12428,39 +12563,39 @@ mod tests {
             tilt: true,
             clip_fill: true,
         };
-        let s = State {
-            widgets: prefs,
-            ..widgets_state(Lang::En, 1)
-        };
-        let l = layout_in(Section::Widgets, &s, &Estimate, TALL);
-        let (_, layer, sel) = l.segmented(Group::WidgetLayer).unwrap();
-        assert_eq!(layer[sel].hit, Hit::WidgetsLayer(WidgetLayer::Top));
-        let (_, full, sel) = l.segmented(Group::WidgetFullscreen).unwrap();
-        assert_eq!(full[sel].hit, Hit::WidgetsFullscreen(FullscreenRule::Keep));
-        let on = |hit: Hit| {
+        let on = |l: &Layout, hit: Hit| {
             l.controls.iter().find_map(|c| match c {
                 Control::Toggle { hit: h, on, .. } if *h == hit => Some(*on),
                 _ => None,
             })
         };
-        assert_eq!(on(Hit::WidgetsShow), Some(false));
-        assert_eq!(on(Hit::WidgetsLock), Some(true));
-        assert_eq!(on(Hit::WidgetsPeek), Some(false));
-        assert_eq!(on(Hit::WidgetsTilt), Some(true));
-        assert_eq!(on(Hit::WidgetsClipFill), Some(true));
+        let gallery = State {
+            widgets: prefs,
+            ..widgets_state(Lang::En, 1)
+        };
+        let l = layout_in(Section::Widgets, &gallery, &Estimate, TALL);
+        assert_eq!(on(&l, Hit::WidgetsShow), Some(false));
+        let s = State {
+            sticky_page: true,
+            ..gallery
+        };
+        let l = layout_in(Section::Widgets, &s, &Estimate, TALL);
+        let (_, layer, sel) = l.segmented(Group::WidgetLayer).unwrap();
+        assert_eq!(layer[sel].hit, Hit::WidgetsLayer(WidgetLayer::Top));
+        assert_eq!(layer[0].hit, Hit::WidgetsLayer(WidgetLayer::Desktop));
+        let (_, full, sel) = l.segmented(Group::WidgetFullscreen).unwrap();
+        assert_eq!(full[sel].hit, Hit::WidgetsFullscreen(FullscreenRule::Keep));
+        assert_eq!(full[0].hit, Hit::WidgetsFullscreen(FullscreenRule::Hide));
+        assert_eq!(on(&l, Hit::WidgetsLock), Some(true));
+        assert_eq!(on(&l, Hit::WidgetsPeek), Some(false));
+        assert_eq!(on(&l, Hit::WidgetsTilt), Some(true));
+        assert_eq!(on(&l, Hit::WidgetsClipFill), Some(true));
     }
 
     #[test]
-    fn the_widget_section_scrolls_at_the_minimum_size_and_not_in_a_tall_window() {
-        // At 720 x 520 the seven settings and the gallery are taller than the
-        // viewport (see SCROLLING); a tall window shows them whole.
-        let s = widgets_state(Lang::Id, 2);
-        let small = layout(Section::Widgets, &s, &Estimate);
-        assert!(small.viewport.is_some() && small.scroll_max > 0.0);
-        let tall = layout_in(Section::Widgets, &s, &Estimate, TALL);
-        assert!(tall.viewport.is_none() && tall.scroll_max == 0.0);
-        let last = tall.cards.last().unwrap();
-        assert!(last.bottom() <= 900.0 - PAD + 0.01, "{last:?}");
+    fn widget_gallery_page_fits_at_the_minimum_size() {
+        let l = layout(Section::Widgets, &widgets_state(Lang::Id, 2), &Estimate);
+        assert!(l.viewport.is_none() && l.scroll_max == 0.0);
     }
 
     #[test]
@@ -12796,6 +12931,7 @@ mod tests {
                     notch_peek: peek,
                     stay_behind: behind,
                     greeting: true,
+                    sleep_reminder: true,
                     scroll: 1e6,
                     ..states()[0].clone()
                 };
@@ -12822,14 +12958,28 @@ mod tests {
                 // Sapaan: the toggle, then the five periods as one wrapped
                 // static line under it, inside the last card.
                 assert_eq!(toggle(Hit::Greeting), Some((true, true)));
+                // "Pengingat tidur": a second toggle row under the periods
+                // note, with its own description.
                 let card = *l.cards.last().unwrap();
+                assert_eq!(toggle(Hit::SleepReminder), Some((true, true)));
+                let label = text(lang, Key::SleepReminder);
+                let row = l.texts.iter().find(|t| t.text == label).unwrap();
+                assert!(inside(row.rect, card));
+                assert!(row.rect.y >= card.y + ROW_H);
+                assert!(says(Key::SleepReminderDesc), "{lang:?}");
                 let periods = crate::i18n::greeting_periods_line(lang);
                 let lines: Vec<&Text> = l
                     .texts
                     .iter()
-                    .filter(|t| inside(t.rect, card) && t.rect.y >= card.y + ROW_H)
+                    .filter(|t| {
+                        inside(t.rect, card)
+                            && t.rect.y >= card.y + ROW_H
+                            && t.rect.y < row.rect.y
+                            && periods.contains(t.text.as_str())
+                    })
                     .collect();
                 assert!(!lines.is_empty());
+                assert!(lines.iter().all(|t| t.rect.bottom() <= row.rect.y));
                 assert_eq!(
                     lines
                         .iter()
@@ -12952,6 +13102,10 @@ mod tests {
                     l.texts.iter().filter(|t| t.font == Font::Eyebrow).collect();
                 for card in &l.cards {
                     if l.preview == Some(*card) || l.cat_preview == Some(*card) {
+                        continue;
+                    }
+                    // The Widget gallery opens with the "Tampilkan widget" card, no eyebrow.
+                    if section == Section::Widgets && *card == l.cards[0] {
                         continue;
                     }
                     // A card's title is the eyebrow just above it, or (a list
@@ -13831,18 +13985,25 @@ mod tests {
                 monitors: three(),
                 ..states()[0].clone()
             };
-            // Kucing: the Sapaan periods line, then the accessory tiles.
+            // Kucing: the Sapaan periods line under its toggle, then the
+            // sleep row, then the accessory tiles.
             let l = layout(Section::Cat, &s, &Estimate);
             let card = *l.cards.last().unwrap();
+            let periods = crate::i18n::greeting_periods_line(lang);
             let lines: Vec<&Text> = l
                 .texts
                 .iter()
-                .filter(|t| inside(t.rect, card) && t.rect.y >= card.y + ROW_H)
+                .filter(|t| {
+                    inside(t.rect, card)
+                        && t.rect.y >= card.y + ROW_H
+                        && periods.contains(t.text.as_str())
+                })
                 .collect();
             assert!(divider_at(&l, card.y + ROW_H), "{lang:?}");
             assert_eq!(lines[0].rect.y, card.y + ROW_H + NOTE_PAD, "{lang:?}");
             let last = lines.last().unwrap().rect;
-            assert_eq!(card.bottom(), last.bottom() + NOTE_PAD, "{lang:?}");
+            assert!(divider_at(&l, last.bottom() + NOTE_PAD), "{lang:?}");
+            assert_eq!(card.bottom(), last.bottom() + NOTE_PAD + ROW_H, "{lang:?}");
             let tiles = l
                 .controls
                 .iter()
@@ -13925,6 +14086,8 @@ mod tests {
                 Hit::TileGrip(0),
                 Hit::HotkeyReset(HotkeyId::Search),
                 Hit::WidgetAdd,
+                Hit::WidgetCard,
+                Hit::WidgetBack,
                 Hit::Repo,
                 Hit::Surface(Surface::Plum),
                 Hit::CatColor(CatColor::Calico),

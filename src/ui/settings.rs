@@ -183,6 +183,7 @@ pub enum Action {
     MascotPlay(MascotPlay),
     MascotHours(u8),
     Greeting(bool),
+    SleepReminder(bool),
     /// Settings → Maskot: the mascot, each mascot's own coat, the accessory
     /// (shared by all three), "Ikuti kursor" and "Mengecil jadi mata".
     Mascot(Mascot),
@@ -313,6 +314,15 @@ pub enum Action {
     UpdateAuto(bool),
     /// The window closed.
     Closed,
+}
+
+/// The gallery card opens the notes page; it flashes the notes only if there are some.
+fn widget_card_after(sticky_count: usize) -> Vec<After> {
+    if sticky_count > 0 {
+        vec![After::Post(Action::WidgetHighlight)]
+    } else {
+        Vec::new()
+    }
 }
 
 /// "Halaman panel": the pages after a click on a page's "Sembunyikan" /
@@ -603,6 +613,7 @@ pub struct Model {
     pub mascot_play: MascotPlay,
     pub mascot_hours: u8,
     pub greeting: bool,
+    pub sleep_reminder: bool,
     pub cat_color: CatColor,
     /// Which mascot, and the falk's and octopus's coats.
     pub mascot: Mascot,
@@ -704,6 +715,7 @@ impl Model {
             mascot_play: cfg.mascot_play,
             mascot_hours: cfg.mascot_hours,
             greeting: cfg.morning_greeting,
+            sleep_reminder: cfg.sleep_reminder,
             cat_color: cfg.cat_color,
             mascot: cfg.mascot,
             falk_color: cfg.falk_color,
@@ -996,6 +1008,8 @@ struct Settings {
     drag: Option<Drag>,
     /// The template editor (or the rename field) while it is open.
     arrange_edit: Option<ArrangeEdit>,
+    /// Widget shows the Catatan tempel page (window state, not saved; reset on leaving the section).
+    sticky_page: bool,
     /// What the Rekaman card's device rows show (`rec_device_labels`), read
     /// when the window opens and when a choice or the language changes.
     rec_devices: [String; 2],
@@ -1480,6 +1494,7 @@ pub fn open(owner: HWND, model: Model, section: Option<Section>) -> Result<HWND>
         tile_note: None,
         drag: None,
         arrange_edit: None,
+        sticky_page: false,
         rec_devices,
         transcript_choose: false,
         transcript_confirm: None,
@@ -1852,6 +1867,7 @@ impl Settings {
             play_info_open: self.play_info_open,
             mascot_hours: m.mascot_hours,
             greeting: m.greeting,
+            sleep_reminder: m.sleep_reminder,
             cat_color: m.cat_color,
             mascot: m.mascot,
             falk_color: m.falk_color,
@@ -1873,6 +1889,7 @@ impl Settings {
             hotkey_failed: m.hotkey_failed,
             widgets: m.widgets,
             sticky_count: m.sticky_count,
+            sticky_page: self.sticky_page,
             hotkey_recording: self.recording,
             hotkey_error: self.hotkey_error,
             arrange: m.arrange.clone(),
@@ -2187,6 +2204,14 @@ impl Settings {
         if old.greeting != new.greeting {
             self.anims
                 .slide_toggle(Hit::Greeting, old.greeting, new.greeting, now);
+        }
+        if old.sleep_reminder != new.sleep_reminder {
+            self.anims.slide_toggle(
+                Hit::SleepReminder,
+                old.sleep_reminder,
+                new.sleep_reminder,
+                now,
+            );
         }
         if old.mole_protect != new.mole_protect {
             self.anims
@@ -2769,7 +2794,18 @@ impl Settings {
             // It opens the template menu under the button (`After::TemplateMenu`),
             // which posts `WidgetAdd` with the choice.
             Hit::WidgetAdd => self.template_menu_after(),
-            Hit::WidgetCard => post(Action::WidgetHighlight),
+            Hit::WidgetCard => {
+                self.sticky_page = true;
+                self.scroll = 0.0;
+                self.hover = None;
+                widget_card_after(m.sticky_count)
+            }
+            Hit::WidgetBack => {
+                self.sticky_page = false;
+                self.scroll = 0.0;
+                self.hover = None;
+                Vec::new()
+            }
             Hit::Robot => post(Action::Robot(!m.robot)),
             Hit::Motion(v) if v != m.robot_motion => post(Action::RobotMotion(v)),
             Hit::RobotSleep(dir) => {
@@ -2792,6 +2828,7 @@ impl Settings {
                 after
             }
             Hit::Greeting => post(Action::Greeting(!m.greeting)),
+            Hit::SleepReminder => post(Action::SleepReminder(!m.sleep_reminder)),
             Hit::Mascot(v) if v != m.mascot => post(Action::Mascot(v)),
             Hit::CatColor(v) if v != m.cat_color => post(Action::CatColor(v)),
             Hit::FalkColor(v) if v != m.falk_color => post(Action::FalkColor(v)),
@@ -3339,6 +3376,9 @@ impl Settings {
         // form's Nama field: leaving Fitur closes it, as Batal would.
         if self.section == Section::Features {
             self.arrange_edit = None;
+        }
+        if self.section == Section::Widgets {
+            self.sticky_page = false;
         }
         // A checked import file does not wait on another section.
         if let Some(cancel) =
@@ -5005,6 +5045,7 @@ pub fn run_demo(args: &[String]) {
             Action::MascotPlay(v) => m.mascot_play = v,
             Action::MascotHours(v) => m.mascot_hours = v,
             Action::Greeting(v) => m.greeting = v,
+            Action::SleepReminder(v) => m.sleep_reminder = v,
             Action::Mascot(_)
             | Action::CatColor(_)
             | Action::FalkColor(_)
@@ -5389,6 +5430,12 @@ pub fn run_demo(args: &[String]) {
 mod tests {
     use super::*;
     use crate::model::Page;
+
+    #[test]
+    fn the_card_flashes_the_notes_only_when_there_are_some() {
+        assert!(widget_card_after(0).is_empty());
+        assert!(matches!(widget_card_after(3).as_slice(), [After::Post(Action::WidgetHighlight)]));
+    }
 
     #[test]
     fn picking_a_mascot_keeps_each_coat() {
