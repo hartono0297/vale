@@ -1394,8 +1394,8 @@ impl RobotPainter {
     /// `look` is the mascot, its coat and accessory. The cat's order is one
     /// silhouette (see `cat_style`): the Black cat's rim, the ears and head in
     /// one colour, the calico patches, the face marks, the accessory. The
-    /// falk and the octopus paint their own body in place of the first three
-    /// (`mascot`). A caller that fades the mascot does it with a layer round
+    /// falk, the octopus and the corgi paint their own body in place of the
+    /// first three (`mascot`). A caller that fades the mascot does it with a layer round
     /// this call, as the renderer does, so the passes do not show through
     /// one another.
     pub fn paint(
@@ -1483,6 +1483,11 @@ impl RobotPainter {
             } else {
                 Matrix3x2::translation(slide, face.eye_shift.1 + pose.glance_y + eye_lift) * world
             };
+            // The corgi's face group (white, blush, nose, mouth) slides less
+            // than the eyes, so it stays on the head.
+            let (mx, my) = crate::ui::mascot::CORGI_MUZZLE_SLIDE;
+            let muzzle =
+                Matrix3x2::translation(mx * slide, my * (face.eye_shift.1 + pose.glance_y)) * world;
             match look.mascot {
                 Mascot::Cat => {
                     // 1. The Black cat's rim, under everything: the ears
@@ -1546,7 +1551,7 @@ impl RobotPainter {
                     self.paint_octopus_body(rt, brush, look.octopus, expr, &pose, &world, alpha);
                 }
                 Mascot::Corgi => {
-                    self.paint_corgi_body(rt, brush, look.corgi, &world, alpha);
+                    self.paint_corgi_body(rt, brush, look.corgi, expr, &pose, (&world, &muzzle), alpha);
                 }
             }
             // 4. The face marks.
@@ -1600,6 +1605,11 @@ impl RobotPainter {
                     Part::Mouth { cx, cy, r } => {
                         let open = pose.yawn.unwrap_or(1.0);
                         if look.mascot != Mascot::Falk && open > 0.0 {
+                            // The corgi's sits below its nose and moves with it.
+                            if look.mascot == Mascot::Corgi {
+                                let dy = crate::ui::mascot::CORGI_YAWN_DY;
+                                rt.SetTransform(&(Matrix3x2::translation(0.0, dy) * muzzle));
+                            }
                             brush.SetColor(&color(look.eye_rgb(), 1.0));
                             rt.FillEllipse(
                                 &D2D1_ELLIPSE {
@@ -1617,12 +1627,23 @@ impl RobotPainter {
             if look.mascot == Mascot::Falk {
                 self.paint_falk_beak(rt, brush, expr, &pose, &eyes, alpha);
             }
+            // So are the corgi's tongue, mouth and nose; the Wave face
+            // raises its paw, swinging or not.
+            if look.mascot == Mascot::Corgi {
+                self.paint_corgi_face(rt, brush, look.corgi, expr, &pose, &muzzle, alpha);
+                if expr == Expr::Wave {
+                    self.paint_corgi_paw(rt, brush, look.corgi, &pose, &world, alpha);
+                }
+            }
             // 5. The accessory, on top of everything.
             self.paint_accessory(rt, brush, look, face.ears, (&world, &eyes), alpha);
             // 6. The typing cat's paws, over the laptop and the head; the
             // falk's feather tips; the octopus types with its arms.
             if typing && look.mascot == Mascot::Falk {
                 self.paint_falk_tips(rt, brush, look.falk, pose.paw_lift, &fixed, alpha);
+            }
+            if typing && look.mascot == Mascot::Corgi {
+                self.paint_corgi_paws(rt, brush, look.corgi, pose.paw_lift, &fixed, alpha);
             }
             if typing && look.mascot == Mascot::Cat {
                 rt.SetTransform(&fixed);
@@ -2641,8 +2662,8 @@ const LAPTOP_LOGO_ALPHA: f32 = 0.85;
 /// The two paws (left, right) at rest, and their size. The Black coat's paws
 /// get a thin outline in its rim colour.
 pub(super) const PAWS: [(f32, f32); 2] = [(1.0, 52.6), (9.5, 52.6)];
-const PAW_RX: f32 = 3.8;
-const PAW_RY: f32 = 2.4;
+pub(super) const PAW_RX: f32 = 3.8;
+pub(super) const PAW_RY: f32 = 2.4;
 const PAW_OUTLINE: f32 = 1.0;
 
 /// The laptop's box in dip for a cat drawn in `area`: grid x -27 to 9, y
