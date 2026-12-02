@@ -376,26 +376,217 @@ mod tests {
         (buf, p.len())
     }
 
-    fn tar(args: &[&std::ffi::OsStr]) -> bool {
-        std::process::Command::new("tar")
-            .args(args)
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .output()
-            .is_ok_and(|o| o.status.success())
+    /// One entry read back from an archive.
+    struct Item {
+        name: String,
+        /// `None` for a folder.
+        data: Option<Vec<u8>>,
+        /// Written with ZIP64 records.
+        zip64: bool,
     }
 
-    fn assert_extracts_like(root: &Path, buf: &[u8], name: &str) {
-        let work = temp_dir(name);
-        let zip = work.join("x.zip");
-        fs::write(&zip, buf).unwrap();
-        let out = work.join("out");
-        fs::create_dir_all(&out).unwrap();
-        assert!(tar(&["-xf".as_ref(), zip.as_os_str(), "-C".as_ref(), out.as_os_str()]));
-        for rel in ["a.txt", "sub/b.bin", UNI] {
-            assert_eq!(fs::read(root.join(rel)).unwrap(), fs::read(out.join(rel)).unwrap(), "{rel}");
+    /// Little-endian reads that panic past the end of the archive.
+    struct At<'a>(&'a [u8]);
+
+    impl At<'_> {
+        fn bytes(&self, at: u64, n: u64) -> &[u8] {
+            let (a, n) = (usize::try_from(at).unwrap(), usize::try_from(n).unwrap());
+            self.0.get(a..a.checked_add(n).unwrap()).unwrap_or_else(|| panic!("read past the end at {at}"))
         }
-        assert!(out.join("sub").join("empty").is_dir());
-        assert!(!out.join(root.file_name().unwrap()).exists());
+        fn u16(&self, at: u64) -> u16 {
+            u16::from_le_bytes(self.bytes(at, 2).try_into().unwrap())
+        }
+        fn u32(&self, at: u64) -> u32 {
+            u32::from_le_bytes(self.bytes(at, 4).try_into().unwrap())
+        }
+        fn u64(&self, at: u64) -> u64 {
+            u64::from_le_bytes(self.bytes(at, 8).try_into().unwrap())
+        }
+    }
+
+    /// Reads an archive the way an extractor does (end record, ZIP64 end
+    /// record, central directory, then each local entry) and checks every
+    /// field this writer sets, strictly, from the zip spec (APPNOTE 6.3).
+    /// Returns the entries in archive order. Panics on anything off. Written
+    /// so the tests do not depend on the machine's `tar`, whose bsdtar 3.8.9
+    /// skips Unicode names in any zip.
+    fn read_zip(buf: &[u8]) -> Vec<Item> {
+        let z = At(buf);
+        let len = buf.len() as u64;
+        // The end record has no comment, so it is the last 22 bytes.
+        let eocd = len.checked_sub(22).expect("too short for an end record");
+        assert_eq!(z.u32(eocd), 0x0605_4b50, "end record signature");
+        assert_eq!((z.u16(eocd + 4), z.u16(eocd + 6)), (0, 0), "disk numbers");
+        assert_eq!(z.u16(eocd + 20), 0, "comment length");
+        let (n16, cd_size32, cd_off32) = (z.u16(eocd + 10), z.u32(eocd + 12), z.u32(eocd + 16));
+        assert_eq!(z.u16(eocd + 8), n16, "entries on this disk");
+        let has64 = eocd >= 20 && z.u32(eocd - 20) == 0x0706_4b50;
+        let (count, cd_size, cd_off, cd_end) = if has64 {
+            let loc = eocd - 20;
+            assert_eq!(z.u32(loc + 4), 0, "locator disk");
+            assert_eq!(z.u32(loc + 16), 1, "locator disk count");
+            let e64 = z.u64(loc + 8);
+            assert_eq!(e64 + 56, loc, "ZIP64 end record sits right before the locator");
+            assert_eq!(z.u32(e64), 0x0606_4b50, "ZIP64 end record signature");
+            assert_eq!(z.u64(e64 + 4), 44, "ZIP64 end record size");
+            assert_eq!((z.u16(e64 + 12), z.u16(e64 + 14)), (45, 45), "ZIP64 end record versions");
+            assert_eq!((z.u32(e64 + 16), z.u32(e64 + 20)), (0, 0), "ZIP64 end record disks");
+            assert_eq!(z.u64(e64 + 24), z.u64(e64 + 32), "ZIP64 entry counts");
+            assert_eq!((n16, cd_size32, cd_off32), (0xFFFF, 0xFFFF_FFFF, 0xFFFF_FFFF), "end record defers to ZIP64");
+            (z.u64(e64 + 32), z.u64(e64 + 40), z.u64(e64 + 48), e64)
+        } else {
+            (u64::from(n16), u64::from(cd_size32), u64::from(cd_off32), eocd)
+        };
+        assert_eq!(cd_off + cd_size, cd_end, "central directory ends where the end records start");
+
+        let mut out = Vec::new();
+        let (mut c, mut next_local) = (cd_off, 0u64);
+        for _ in 0..count {
+            assert_eq!(z.u32(c), 0x0201_4b50, "central header signature at {c}");
+            let name_len = u64::from(z.u16(c + 28));
+            let name = String::from_utf8(z.bytes(c + 46, name_len).to_vec()).expect("UTF-8 name");
+            let dir = name.ends_with('/');
+            let flags = z.u16(c + 8);
+            assert_eq!(flags, if dir { FLAGS_DIR } else { FLAGS_FILE }, "{name}: flags (bit 11 UTF-8, bit 3 on files)");
+            assert_eq!(z.u16(c + 10), 0, "{name}: stored");
+            let (crc, small_c, small_u) = (z.u32(c + 16), z.u32(c + 20), z.u32(c + 24));
+            let extra_len = u64::from(z.u16(c + 30));
+            assert_eq!((z.u16(c + 32), z.u16(c + 34), z.u16(c + 36)), (0, 0, 0), "{name}: comment, disk, internal attrs");
+            assert_eq!(z.u32(c + 38), if dir { 0x10 } else { 0 }, "{name}: external attrs");
+            let small_off = z.u32(c + 42);
+            let zip64 = small_c == 0xFFFF_FFFF;
+            assert_eq!(z.u16(c + 4), 45, "{name}: version made by");
+            assert_eq!(z.u16(c + 6), if zip64 { 45 } else { 20 }, "{name}: version needed");
+            let (size, offset) = if zip64 {
+                assert_eq!((small_u, small_off), (0xFFFF_FFFF, 0xFFFF_FFFF), "{name}: all ZIP64 fields deferred");
+                assert_eq!(extra_len, 28, "{name}: central extra length");
+                let x = c + 46 + name_len;
+                assert_eq!((z.u16(x), z.u16(x + 2)), (1, 24), "{name}: central ZIP64 extra header");
+                assert_eq!(z.u64(x + 4), z.u64(x + 12), "{name}: ZIP64 sizes");
+                (z.u64(x + 4), z.u64(x + 20))
+            } else {
+                assert_eq!(extra_len, 0, "{name}: no central extra");
+                assert_eq!(small_c, small_u, "{name}: sizes");
+                (u64::from(small_c), u64::from(small_off))
+            };
+            assert_eq!(offset, next_local, "{name}: entries are back to back");
+
+            // The local header must agree with the central one.
+            let l = offset;
+            assert_eq!(z.u32(l), 0x0403_4b50, "{name}: local header signature");
+            assert_eq!(z.u16(l + 4), z.u16(c + 6), "{name}: local version needed");
+            assert_eq!(z.u16(l + 6), flags, "{name}: local flags");
+            assert_eq!(z.u16(l + 8), 0, "{name}: local method");
+            assert_eq!(z.bytes(l + 10, 4), z.bytes(c + 12, 4), "{name}: local time and date");
+            let (time, date) = (z.u16(c + 12), z.u16(c + 14));
+            assert!(time >> 11 < 24 && (time >> 5) & 0x3F < 60 && time & 0x1F < 30, "{name}: DOS time {time:#x}");
+            assert!((1..=12).contains(&((date >> 5) & 0xF)) && (1..=31).contains(&(date & 0x1F)), "{name}: DOS date {date:#x}");
+            assert_eq!(z.u32(l + 14), 0, "{name}: local CRC waits for the descriptor");
+            let small = if zip64 { 0xFFFF_FFFF } else { size as u32 };
+            assert_eq!((z.u32(l + 18), z.u32(l + 22)), (small, small), "{name}: local sizes");
+            assert_eq!(u64::from(z.u16(l + 26)), name_len, "{name}: local name length");
+            let local_extra = u64::from(z.u16(l + 28));
+            assert_eq!(z.bytes(l + 30, name_len), name.as_bytes(), "{name}: local name");
+            let mut p = l + 30 + name_len;
+            if zip64 {
+                assert_eq!(local_extra, 20, "{name}: local extra length");
+                assert_eq!((z.u16(p), z.u16(p + 2)), (1, 16), "{name}: local ZIP64 extra header");
+                assert_eq!((z.u64(p + 4), z.u64(p + 12)), (size, size), "{name}: local ZIP64 sizes");
+            } else {
+                assert_eq!(local_extra, 0, "{name}: no local extra");
+            }
+            p += local_extra;
+            let data = z.bytes(p, size).to_vec();
+            p += size;
+            assert_eq!(crc32(0, &data), crc, "{name}: CRC");
+            if dir {
+                assert_eq!(size, 0, "{name}: a folder holds no data");
+                out.push(Item { name, data: None, zip64 });
+            } else {
+                assert_eq!(z.u32(p), 0x0807_4b50, "{name}: descriptor signature");
+                assert_eq!(z.u32(p + 4), crc, "{name}: descriptor CRC");
+                if zip64 {
+                    assert_eq!((z.u64(p + 8), z.u64(p + 16)), (size, size), "{name}: descriptor sizes");
+                    p += 24;
+                } else {
+                    assert_eq!((u64::from(z.u32(p + 8)), u64::from(z.u32(p + 12))), (size, size), "{name}: descriptor sizes");
+                    p += 16;
+                }
+                out.push(Item { name, data: Some(data), zip64 });
+            }
+            next_local = p;
+            c += 46 + name_len + extra_len;
+        }
+        assert_eq!(next_local, cd_off, "the last entry ends where the central directory starts");
+        assert_eq!(c, cd_end, "central directory size");
+        assert!(has64 || out.iter().all(|i| !i.zip64), "a ZIP64 entry needs the ZIP64 end record");
+        out
+    }
+
+    /// The archive holds exactly the `make_tree` tree, byte for byte, with
+    /// no folder for the root itself. Returns the names written as ZIP64.
+    fn assert_extracts_like(root: &Path, buf: &[u8]) -> Vec<String> {
+        let entries = read_zip(buf);
+        let mut names: Vec<&str> = entries.iter().map(|i| i.name.as_str()).collect();
+        names.sort_unstable();
+        let mut want = vec!["a.txt", "sub/", "sub/b.bin", "sub/empty/", UNI];
+        want.sort_unstable();
+        assert_eq!(names, want);
+        for Item { name, data, .. } in &entries {
+            match data {
+                Some(d) => assert_eq!(&fs::read(root.join(name)).unwrap(), d, "{name}"),
+                None => assert!(root.join(name).is_dir(), "{name}"),
+            }
+        }
+        let mut zip64: Vec<String> = entries.into_iter().filter(|i| i.zip64).map(|i| i.name).collect();
+        zip64.sort_unstable();
+        zip64
+    }
+
+    #[test]
+    fn the_reader_rejects_a_broken_archive() {
+        let root = temp_dir("zip-broken");
+        make_tree(&root);
+        let (buf, _) = zip_of(&root, |_| {});
+        assert_eq!(read_zip(&buf).len(), 5);
+        let find = |sig: u32, name: &str| -> usize {
+            let pat = sig.to_le_bytes();
+            (0..buf.len() - 4)
+                .find(|&i| {
+                    buf[i..i + 4] == pat && {
+                        let skip = if sig == 0x0201_4b50 { 46 } else { 30 };
+                        buf.get(i + skip..i + skip + name.len()) == Some(name.as_bytes())
+                    }
+                })
+                .expect("header")
+        };
+        let central = find(0x0201_4b50, "a.txt");
+        let local = find(0x0403_4b50, "a.txt");
+        let broken = |at: usize, bit: u8| {
+            let mut bad = buf.clone();
+            bad[at] ^= bit;
+            std::panic::catch_unwind(|| read_zip(&bad)).is_err()
+        };
+        assert!(broken(central + 16, 1), "central CRC");
+        assert!(broken(local + 30, 1), "local name");
+        assert!(broken(central + 42, 1), "central offset");
+        // Bit 11 of the flags is bit 3 of their high byte.
+        assert!(broken(central + 9, 0x08), "UTF-8 flag");
+        // a.txt holds 5 bytes, so its descriptor starts 5 bytes past the name.
+        assert!(broken(local + 30 + 5 + 5 + 8, 1), "descriptor size");
+        let mut longer = buf.clone();
+        longer.push(0);
+        assert!(std::panic::catch_unwind(|| read_zip(&longer)).is_err(), "a trailing byte");
+
+        let (buf64, _) = zip_of(&root, |p| p.zip64_at = 1);
+        assert_eq!(read_zip(&buf64).len(), 5);
+        let e64 = buf64.len() - 22 - 20 - 56;
+        assert_eq!(buf64[e64..e64 + 4], 0x0606_4b50u32.to_le_bytes());
+        for (at, what) in [(e64 + 32, "ZIP64 entry count"), (e64 + 40, "ZIP64 central size"), (e64 + 48, "ZIP64 central offset")] {
+            let mut bad = buf64.clone();
+            bad[at] ^= 1;
+            assert!(std::panic::catch_unwind(|| read_zip(&bad)).is_err(), "{what}");
+        }
     }
 
     #[test]
@@ -410,7 +601,7 @@ mod tests {
         make_tree(&root);
         let (buf, len) = zip_of(&root, |_| {});
         assert_eq!(buf.len() as u64, len);
-        assert_extracts_like(&root, &buf, "zip-tree-out");
+        assert!(assert_extracts_like(&root, &buf).is_empty(), "no ZIP64 in a small archive");
     }
 
     #[test]
@@ -418,9 +609,7 @@ mod tests {
         let root = temp_dir("zip-empty");
         let (buf, len) = zip_of(&root, |_| {});
         assert_eq!(buf.len() as u64, len);
-        let zip = temp_dir("zip-empty-out").join("x.zip");
-        fs::write(&zip, &buf).unwrap();
-        assert!(tar(&["-tf".as_ref(), zip.as_os_str()]));
+        assert!(read_zip(&buf).is_empty());
     }
 
     #[test]
@@ -429,17 +618,20 @@ mod tests {
         make_tree(&root);
         let (buf, len) = zip_of(&root, |p| p.zip64_at = 1);
         assert_eq!(buf.len() as u64, len);
-        assert_extracts_like(&root, &buf, "zip-64-out");
+        // The first entry, a file, sits at offset 0 but its size reaches 1;
+        // every later one starts past offset 1.
+        assert_eq!(assert_extracts_like(&root, &buf).len(), 5);
     }
 
     #[test]
     fn zip64_and_plain_entries_mix_in_one_archive() {
         let root = temp_dir("zip-mixed");
         make_tree(&root);
-        // b.bin (100 KiB) crosses the threshold, the small files do not.
+        // b.bin (100 KiB) crosses the threshold by its size, and sub/empty/,
+        // written after it, by its offset; the entries before it do not.
         let (buf, len) = zip_of(&root, |p| p.zip64_at = 50 * 1024);
         assert_eq!(buf.len() as u64, len);
-        assert_extracts_like(&root, &buf, "zip-mixed-out");
+        assert_eq!(assert_extracts_like(&root, &buf), ["sub/b.bin", "sub/empty/"]);
     }
 
     #[test]
