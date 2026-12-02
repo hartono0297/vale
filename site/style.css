@@ -407,10 +407,11 @@ html:not(.js) #notch { display: none; }
 .nc { flex: none; overflow: visible; }
 /* One <use> per mascot in every notch svg and in the typing card; html[data-mascot]
    picks which one shows (no attribute, no script: the cat). */
-.u-falk, .u-octo { display: none; }
-html[data-mascot="falk"] .u-cat, html[data-mascot="falk"] .u-octo,
-html[data-mascot="octo"] .u-cat, html[data-mascot="octo"] .u-falk { display: none; }
-html[data-mascot="falk"] .u-falk, html[data-mascot="octo"] .u-octo { display: inline; }
+.u-falk, .u-octo, .u-corgi { display: none; }
+html[data-mascot="falk"] .u-cat, html[data-mascot="falk"] .u-octo, html[data-mascot="falk"] .u-corgi,
+html[data-mascot="octo"] .u-cat, html[data-mascot="octo"] .u-falk, html[data-mascot="octo"] .u-corgi,
+html[data-mascot="corgi"] .u-cat, html[data-mascot="corgi"] .u-falk, html[data-mascot="corgi"] .u-octo { display: none; }
+html[data-mascot="falk"] .u-falk, html[data-mascot="octo"] .u-octo, html[data-mascot="corgi"] .u-corgi { display: inline; }
 /* Notch colour (the hero picks set html[data-notch-style]; site.js writes
    --n-bottom, --n-face and --n-ink from the mascot's coat, ported from the
    app's notch_colour.rs). Gradient: the surface down to 28 %, then the coat's
@@ -863,6 +864,7 @@ html[data-theme="light"] .screen { box-shadow: 0 30px 80px -30px rgba(40, 24, 16
 .paw { fill: var(--coat); transform-box: fill-box; animation: paw .18s ease-in-out infinite alternate; }
 html[data-mascot="falk"] .paw { fill: var(--fk-body); }
 html[data-mascot="octo"] .paw { fill: var(--oc-body); }
+html[data-mascot="corgi"] .paw { fill: var(--cg-white); }
 .paw2 { animation-delay: -.09s; }
 @keyframes paw { to { transform: translateY(-3px); } }
 .dots { white-space: nowrap; }
