@@ -1081,10 +1081,16 @@ pub struct Renderer {
     /// The closed island's content is being painted: the mascot's halo
     /// checks `notch_grad` (never the panel's mascot).
     notch_halo: std::cell::Cell<bool>,
-    /// What the island's glass shows under the mascot on this frame (the
-    /// tinted backdrop of a small state, the worst plate on the panel);
-    /// `None` off glass. A pale coat gets a thin dark edge there, not the halo.
+    /// What the island's glass shows under the mascot on this frame: the
+    /// tint over the worst backdrop pixel, the small state's or the panel's;
+    /// `None` off glass. A coat that does not read on it gets a thin edge in
+    /// the polarity's ink there, not the halo.
     glass_behind: std::cell::Cell<Option<u32>>,
+    /// A raised fill over `glass_behind`, what text on a tile reads against.
+    glass_tile: std::cell::Cell<Option<u32>>,
+    /// The polarity of the glass content is drawn on this frame; `None` off
+    /// glass.
+    glass_polarity: std::cell::Cell<Option<glass::Polarity>>,
     /// A story's share of the mascot's halo (`paint_story_mascot`), 1
     /// otherwise; Gradasi's halo is scaled by it like the see-through one.
     halo_scale: std::cell::Cell<f32>,
@@ -1424,6 +1430,8 @@ impl Renderer {
                 notch_grad: std::cell::Cell::new(None),
                 notch_halo: std::cell::Cell::new(false),
                 glass_behind: std::cell::Cell::new(None),
+                glass_tile: std::cell::Cell::new(None),
+                glass_polarity: std::cell::Cell::new(None),
                 halo_scale: std::cell::Cell::new(1.0),
                 bottoms: std::cell::Cell::new(None),
                 cat: std::cell::Cell::new(CatLook::default()),
@@ -2690,25 +2698,34 @@ impl Renderer {
         Ok(())
     }
 
-    /// Light glass content: while panel content is drawn, the panel's
-    /// palette on its frosted plates (the worst plate under the mascot);
-    /// otherwise the small states' palette, checked against the tint as
-    /// drawn over the darkest pixel under the shape. Returns the palette
-    /// for the caller to put in place.
+    /// Glass content: frost draws on the light glass palette and smoke on
+    /// the island's own (the palette on entry). While panel content is drawn
+    /// that palette goes on the panel as it is; otherwise the small states
+    /// get it checked against the tint as drawn over the worst pixel under
+    /// their shape. Returns the palette for the caller to put in place.
     fn light_glass(&self, g: GlassFrame, panel: bool) -> Palette {
-        let light = theme::glass_palette(g.accent);
-        let behind = mix(g.darkest, notch_colour::CREAM, g.tint);
+        let p = g.polarity;
+        let rgb = p.tint_rgb(g.smoke);
+        let own = match p {
+            glass::Polarity::Frost => theme::glass_palette(g.accent),
+            glass::Polarity::Smoke => self.palette,
+        };
+        let behind = mix(g.small_worst, rgb, g.tint);
+        let under = if panel { mix(g.panel_worst, rgb, g.panel_tint) } else { behind };
+        let (raised, raised_alpha) = p.raised();
         self.plates_on.set(panel);
-        self.glass_behind.set(Some(if panel { glass::worst_plate() } else { behind }));
-        if panel { light } else { glass::small_palette(light, behind) }
+        self.glass_polarity.set(Some(p));
+        self.glass_behind.set(Some(under));
+        self.glass_tile.set(Some(mix(under, raised, raised_alpha)));
+        if panel { own } else { glass::small_palette(own, behind, p.ink()) }
     }
 
     /// Kaca's layers over the (fading) solid fill, every one filled or
     /// stroked through `island`, the island's own anti-aliased geometry,
-    /// never a rectangle, so nothing shows past a rounded corner: the cream
-    /// tint, the rim (fading out toward a Notch's top edge, all round on a
-    /// Pill), the bottom sheen and the pink and cyan fringes, each by
-    /// `share`. No shadow outside the shape.
+    /// never a rectangle, so nothing shows past a rounded corner: the tint
+    /// in the polarity's colour, the white rim (fading out toward a Notch's
+    /// top edge, all round on a Pill) and the bottom sheen, each by `share`.
+    /// No shadow outside the shape.
     fn paint_glass(
         &self,
         style: Style,
@@ -2719,10 +2736,10 @@ impl Renderer {
         let target = self.target.as_ref().expect("target ensured by paint");
         let r = shape_rect(shape);
         let share = g.share;
-        let rim = glass::RIM_ALPHA * share;
+        let rim = g.polarity.rim() * share;
         let at = |x: f32, y: f32| Vector2::new(x, y);
         unsafe {
-            target.brush.SetColor(&color(notch_colour::CREAM, g.tint * share));
+            target.brush.SetColor(&color(g.polarity.tint_rgb(g.smoke), g.tint * share));
             target.rt.FillGeometry(island, &target.brush, None);
             // The rim: twice as wide under the island's mask, so 1 dip of it
             // is left inside.
@@ -2746,25 +2763,9 @@ impl Renderer {
                 at(0.0, sheen_top),
                 at(0.0, r.bottom()),
                 0xFFFFFF,
-                &[(0.0, 0.0), (1.0, rim)],
+                &[(0.0, 0.0), (1.0, g.polarity.sheen() * share)],
             )?;
             target.rt.FillGeometry(island, &sheen, None);
-            let (pink, pink_alpha) = glass::FRINGE_LEFT;
-            let left = self.glass_gradient(
-                at(r.x, 0.0),
-                at(r.x + glass::FRINGE_W, 0.0),
-                pink,
-                &[(0.0, pink_alpha * share), (1.0, 0.0)],
-            )?;
-            target.rt.FillGeometry(island, &left, None);
-            let (cyan, cyan_alpha) = glass::FRINGE_RIGHT;
-            let right = self.glass_gradient(
-                at(r.right() - glass::FRINGE_W, 0.0),
-                at(r.right(), 0.0),
-                cyan,
-                &[(0.0, 0.0), (1.0, cyan_alpha * share)],
-            )?;
-            target.rt.FillGeometry(island, &right, None);
         }
         Ok(())
     }
@@ -2944,6 +2945,8 @@ impl Renderer {
         self.notch_grad.set(None);
         self.notch_halo.set(false);
         self.glass_behind.set(None);
+        self.glass_tile.set(None);
+        self.glass_polarity.set(None);
         self.halo_scale.set(1.0);
         painted
     }
@@ -4228,13 +4231,13 @@ impl Renderer {
                 }
             }
         }
-        // On light glass a coat under 3:1 on what is behind gets a thin
-        // ink edge round its silhouette (the painters stroke it).
+        // On glass a coat under 3:1 on what is behind gets a thin edge in the
+        // polarity's ink round its silhouette (the painters stroke it).
         let look = self.cat.get();
-        let edge = self
-            .glass_behind
-            .get()
-            .is_some_and(|behind| notch_colour::needs_glass_edge(look.head_rgb(), behind));
+        let edge = match (self.glass_behind.get(), self.glass_polarity.get()) {
+            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.head_rgb(), behind) => Some(p.ink()),
+            _ => None,
+        };
         self.robot.set_edge(edge);
         self.robot.paint(
             &target.rt,
@@ -4245,7 +4248,7 @@ impl Renderer {
             alpha,
             look,
         );
-        self.robot.set_edge(false);
+        self.robot.set_edge(None);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8272,18 +8275,45 @@ mod tests {
         }
     }
 
-    /// The frame on glass: `share` of the way, tinted `tint` both closed and
-    /// open, over a black darkest pixel.
+    /// The Espresso surface, the smoke tint the glass test frames carry.
+    const TEST_SMOKE: u32 = 0x17120F;
+
+    /// The frame on frost glass: `share` of the way, tinted `tint` both
+    /// closed and open, over a black worst pixel.
     fn on_glass(share: f32, tint: f32) -> GlassFrame {
-        GlassFrame { share, tint, panel_tint: tint, darkest: 0x000000, accent: Accent::Terracotta }
+        GlassFrame {
+            share,
+            polarity: glass::Polarity::Frost,
+            tint,
+            panel_tint: tint,
+            small_worst: 0x000000,
+            panel_worst: 0x000000,
+            smoke: TEST_SMOKE,
+            accent: Accent::Terracotta,
+        }
+    }
+
+    /// `on_glass` on smoke glass, over a white worst pixel.
+    fn on_smoke(share: f32, tint: f32) -> GlassFrame {
+        GlassFrame {
+            polarity: glass::Polarity::Smoke,
+            small_worst: 0xFFFFFF,
+            panel_worst: 0xFFFFFF,
+            ..on_glass(share, tint)
+        }
     }
 
     /// The island in `style` over `s` (no content: `View::Hidden`) on a red
     /// backdrop at `scale`, with `glass`.
     fn glass_painted(style: Style, s: ShapeRect, scale: f32, glass: Option<GlassFrame>) -> Px {
+        glass_painted_on(0xFF0000, style, s, scale, glass)
+    }
+
+    /// `glass_painted` over a backdrop of `rgb`.
+    fn glass_painted_on(rgb: u32, style: Style, s: ShapeRect, scale: f32, glass: Option<GlassFrame>) -> Px {
         let mut r = renderer();
         r.scale = scale;
-        r.set_backdrop(Some(Arc::new(flat_backdrop(0xFF0000, 8, 1))));
+        r.set_backdrop(Some(Arc::new(flat_backdrop(rgb, 8, 1))));
         let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
         with_frame_tweaked(None, None, None, 1.0, |f| {
             f.view = leak(View::Hidden);
@@ -8346,7 +8376,7 @@ mod tests {
     fn glass_panel_shows_the_backdrop_through_the_tint() {
         let s = shape_for(Style::Notch, ShapeKind::Panel);
         let px = glass_painted(Style::Notch, s, 1.0, Some(on_glass(1.0, 0.2)));
-        let want = mix(0xFF0000, notch_colour::CREAM, 0.2);
+        let want = mix(0xFF0000, glass::FROST_RGB, 0.2);
         let got = rgb_at(&px, 1.0, s.x + s.w / 2.0, s.y + s.h / 2.0);
         assert!(near_rgb(got, want, 12), "{got:06X} vs {want:06X}");
         // Half way: the solid fill and the glass share the pixel.
@@ -8376,7 +8406,7 @@ mod tests {
         let mut r = renderer();
         r.set_backdrop(Some(Arc::new(flat_backdrop(0x000000, 8, 1))));
         let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
-        let glass = GlassFrame { share: 1.0, tint: 0.55, panel_tint: 0.15, darkest: 0x000000, accent: Accent::Terracotta };
+        let glass = GlassFrame { tint: 0.55, panel_tint: 0.15, ..on_glass(1.0, 0.15) };
         let px = with_frame_tweaked(None, None, None, 1.0, |f| {
             f.view = leak(View::Panel(page));
             f.page = page;
@@ -8794,21 +8824,53 @@ mod tests {
     fn glass_rim_fades_toward_the_top_and_the_sheen_lifts_the_bottom() {
         let s = shape_for(Style::Notch, ShapeKind::Panel);
         let px = glass_painted(Style::Notch, s, 1.0, Some(on_glass(1.0, 0.2)));
-        let body = mix(0xFF0000, notch_colour::CREAM, 0.2);
+        let body = mix(0xFF0000, glass::FROST_RGB, 0.2);
         let green = |c: u32| (c >> 8) & 0xFF;
-        let blue = |c: u32| c & 0xFF;
-        // The rim along the right side: white low down, none near the top
-        // (where only the cyan fringe lightens it).
+        // The rim along the right side: white low down, none near the top.
         let side = |y: f32| rgb_at(&px, 1.0, s.x + s.w - 0.5, y);
         let (low_side, top_side) = (side(s.y + s.h * 0.6), side(s.y + 2.0));
         assert!(green(low_side) > green(top_side) + 50, "{low_side:06X} vs {top_side:06X}");
-        assert!(blue(top_side) > blue(body) + 40, "the cyan fringe: {top_side:06X}");
-        // The pink fringe inside the left edge.
-        let left = rgb_at(&px, 1.0, s.x + 0.5, s.y + 2.0);
-        assert!(blue(left) > blue(body) + 40 && green(left) < green(top_side), "{left:06X}");
-        // The sheen: lighter just above the bottom edge than mid-panel.
+        // The sheen: lighter just above the bottom edge than mid-panel, if
+        // only a little.
         let low = rgb_at(&px, 1.0, s.x + s.w / 2.0, s.y + s.h - 3.0);
-        assert!(green(low) > green(body) + 40, "{low:06X}");
+        assert!(green(low) >= green(body) + 8, "{low:06X} vs {body:06X}");
+    }
+
+    #[test]
+    fn glass_has_no_coloured_fringes() {
+        // Over a neutral grey nothing tints the side edges pink or cyan:
+        // every pixel within 3 dip of either side keeps red and blue together.
+        let s = shape_for(Style::Notch, ShapeKind::Panel);
+        for g in [on_glass(1.0, 0.2), on_smoke(1.0, 0.2)] {
+            let px = glass_painted_on(0x808080, Style::Notch, s, 1.0, Some(g));
+            let mut seen = 0;
+            for i in 0..6 {
+                let dx = 0.25 + i as f32 * 0.5;
+                for x in [s.x + dx, s.x + s.w - dx] {
+                    let mut y = s.y + 1.0;
+                    while y < s.y + s.h - 1.0 {
+                        let c = rgb_at(&px, 1.0, x, y);
+                        let (red, blue) = ((c >> 16 & 0xFF) as i32, (c & 0xFF) as i32);
+                        assert!((red - blue).abs() <= 12, "{:?}: {c:06X} at ({x}, {y})", g.polarity);
+                        seen += 1;
+                        y += 2.0;
+                    }
+                }
+            }
+            assert!(seen > 100, "{seen} looked at");
+        }
+    }
+
+    #[test]
+    fn smoke_tints_with_the_surface_and_frost_with_white() {
+        let s = shape_for(Style::Notch, ShapeKind::Panel);
+        let t = 0.3;
+        for (g, rgb) in [(on_smoke(1.0, t), TEST_SMOKE), (on_glass(1.0, t), 0xFFFBF5)] {
+            let px = glass_painted_on(0x808080, Style::Notch, s, 1.0, Some(g));
+            let got = rgb_at(&px, 1.0, s.x + s.w / 2.0, s.y + s.h / 2.0);
+            let want = mix(0x808080, rgb, t);
+            assert!(near_rgb(got, want, 6), "{:?}: {got:06X} vs {want:06X}", g.polarity);
+        }
     }
 
     #[test]
@@ -8836,7 +8898,7 @@ mod tests {
     }
 
     #[test]
-    fn glass_turns_the_palette_light() {
+    fn glass_turns_the_palette_by_polarity() {
         let palette_on_view = |view: View, glass: Option<GlassFrame>| {
             let kind = if matches!(view, View::Panel(_)) { ShapeKind::Panel } else { ShapeKind::Idle };
             let s = shape_for(Style::Notch, kind);
@@ -8854,11 +8916,19 @@ mod tests {
         };
         let palette_on = |glass: Option<GlassFrame>| palette_on_view(View::Idle, glass);
         let panel = theme::glass_palette(Accent::Terracotta);
-        assert_eq!(palette_on_view(View::Panel(Page::Clipboard), Some(on_glass(1.0, 0.2))), panel);
-        let small = palette_on(Some(on_glass(0.8, 0.55)));
-        assert_eq!(small, glass::small_palette(panel, mix(0x000000, notch_colour::CREAM, 0.55)));
-        // Up to half way the island is still the dark one.
         let dark = theme::island(Accent::default(), theme::Surface::Espresso);
+        let clipboard = View::Panel(Page::Clipboard);
+        // Frost: the light glass palette; smoke keeps the island's own.
+        assert_eq!(palette_on_view(clipboard.clone(), Some(on_glass(1.0, 0.2))), panel);
+        assert_eq!(palette_on_view(clipboard, Some(on_smoke(1.0, 0.2))), dark);
+        // Small states fall back to the polarity's ink over the tinted worst pixel.
+        let small = palette_on(Some(on_glass(0.8, 0.55)));
+        let behind = mix(0x000000, glass::FROST_RGB, 0.55);
+        assert_eq!(small, glass::small_palette(panel, behind, notch_colour::INK));
+        let small = palette_on(Some(on_smoke(0.8, 0.55)));
+        let behind = mix(0xFFFFFF, TEST_SMOKE, 0.55);
+        assert_eq!(small, glass::small_palette(dark, behind, notch_colour::CREAM));
+        // Up to half way the island is still the dark one.
         assert_eq!(palette_on(Some(on_glass(0.5, 0.2))), dark);
         assert_eq!(palette_on(None), dark);
     }
@@ -8870,7 +8940,7 @@ mod tests {
         let page = Page::Clipboard;
         let s = shape_for(Style::Notch, panel_kind(page, false, false));
         let idle = shape_for(Style::Notch, ShapeKind::Idle);
-        let g = GlassFrame { share: 1.0, tint: 0.55, panel_tint: 0.15, darkest: 0x000000, accent: Accent::Terracotta };
+        let g = GlassFrame { tint: 0.55, panel_tint: 0.15, ..on_glass(1.0, 0.15) };
         // The island `h` tall with the panel open (`View::Panel`) or closing
         // (`leaving`, the idle view under it not yet faded in): the colour
         // 6 dip in from its left edge half way down, and the plates drawn.
@@ -8897,7 +8967,8 @@ mod tests {
             })
         };
         let red = 0xFF0000;
-        let (panel, small) = (mix(red, notch_colour::CREAM, 0.15), mix(red, notch_colour::CREAM, 0.55));
+        let frost = glass::FROST_RGB;
+        let (panel, small) = (mix(red, frost, 0.15), mix(red, frost, 0.55));
         let (open, open_plates) = paint(false, s.h);
         assert!(near_rgb(open, panel, 12), "open: {open:06X} vs {panel:06X}");
         assert!(open_plates > 0, "the open panel sits on plates");
@@ -8908,7 +8979,7 @@ mod tests {
         // Half way the tint is between the two.
         let mid_h = idle.h + (s.h - idle.h) / 2.0;
         let (half, _) = paint(true, mid_h);
-        let between = mix(red, notch_colour::CREAM, 0.35);
+        let between = mix(red, frost, 0.35);
         assert!(near_rgb(half, between, 12), "half: {half:06X} vs {between:06X}");
         // The close's end and the open's start: the small states' tint.
         let (end, _) = paint(true, idle.h);
@@ -8917,17 +8988,18 @@ mod tests {
         assert!(near_rgb(start, small, 12), "open start: {start:06X} vs {small:06X}");
     }
 
-    /// A mascot of `look` in a 40 dip square at (20, 4) over white, painted
-    /// with `behind` as the glass colour under it; the darkest pixel along a
-    /// row through the head's left half (the eyes are right of it), from 8 dip
-    /// left of the square.
-    fn darkest_on_the_head_row(look: CatLook, behind: Option<u32>) -> u32 {
+    /// A mascot of `look` in a 40 dip square at (20, 4) over `bg`, painted
+    /// with `glass` as the (glass colour, polarity) under it; the grey level of
+    /// each dip along a row through the head's left half (the eyes are right
+    /// of it), from 8 dip left of the square.
+    fn head_row(look: CatLook, glass: Option<(u32, glass::Polarity)>, bg: u32) -> Vec<u32> {
         let mut r = renderer();
         r.cat.set(look);
-        r.glass_behind.set(behind);
+        r.glass_behind.set(glass.map(|(behind, _)| behind));
+        r.glass_polarity.set(glass.map(|(_, p)| p));
         let area = Rect { x: 20.0, y: 4.0, w: 40.0, h: 40.0 };
         let px = painted(&mut r, (80.0, 48.0), |r| {
-            r.set_color(0xFFFFFF, 1.0);
+            r.set_color(bg, 1.0);
             let target = r.target.as_ref().unwrap();
             unsafe { target.rt.FillRectangle(&d2d_rect(Rect { x: 0.0, y: 0.0, w: 80.0, h: 48.0 }), &target.brush) };
             let robot = RobotFrame { expr: Expr::Idle, pose: Pose::default() };
@@ -8936,21 +9008,36 @@ mod tests {
         let y = area.y + area.h * 0.62;
         (0..20)
             .map(|i| rgb_at(&px, r.scale, area.x - 8.0 + i as f32, y))
-            .map(|c| (c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF))
-            .min()
-            .unwrap()
-            / 3
+            .map(|c| ((c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF)) / 3)
+            .collect()
     }
 
     #[test]
     fn a_pale_corgi_gets_a_dark_edge_on_light_glass_only() {
         use crate::theme::{CorgiColor, Mascot};
         let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Krem, ..CatLook::default() };
-        let behind = mix(0xFFFFFF, notch_colour::CREAM, 0.25);
-        let edged = darkest_on_the_head_row(look, Some(behind));
-        let bare = darkest_on_the_head_row(look, None);
+        let behind = mix(0xFFFFFF, glass::FROST_RGB, 0.25);
+        let darkest = |glass| head_row(look, glass, 0xFFFFFF).into_iter().min().unwrap();
+        let edged = darkest(Some((behind, glass::Polarity::Frost)));
+        let bare = darkest(None);
         assert!(edged < 0x98, "an ink edge darker than the glass: {edged:02X}");
         assert!(bare > 0xB8, "no edge off glass: {bare:02X}");
+    }
+
+    #[test]
+    fn a_dark_coat_gets_a_cream_edge_on_smoke() {
+        // The darkest coat that takes the glass edge: the Black cat draws its
+        // own rim instead, and no corgi is black. Jeruk is under 3:1 on a
+        // mid-grey smoke, where cream reads.
+        use crate::theme::{CorgiColor, Mascot};
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Jeruk, ..CatLook::default() };
+        let behind = 0x606060;
+        assert!(notch_colour::needs_glass_edge(look.head_rgb(), behind));
+        let edged = head_row(look, Some((behind, glass::Polarity::Smoke)), behind);
+        let bare = head_row(look, None, behind);
+        // Somewhere left of the head the edge lifts the smoke toward cream.
+        let lift = edged.iter().zip(&bare).map(|(&e, &b)| e as i32 - b as i32).max().unwrap();
+        assert!(lift > 0x30, "a light edge round the coat: {lift} over {edged:02X?} vs {bare:02X?}");
     }
 
     #[test]

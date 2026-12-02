@@ -2027,7 +2027,7 @@ impl Painter<'_> {
         let tint = glass::small_tint(sample.backdrop.darkest, tint);
         let behind = mix(sample.backdrop.darkest, super::notch_colour::CREAM, tint);
         Some(GlassPaint {
-            palette: glass::small_palette(theme::glass_palette(accent), behind),
+            palette: glass::small_palette(theme::glass_palette(accent), behind, super::notch_colour::INK),
             tint,
             bitmap: sample.bitmap.clone(),
             // One backdrop pixel is `step` physical px, so `step / scale` dip.

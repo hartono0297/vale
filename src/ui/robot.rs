@@ -1356,8 +1356,8 @@ fn polygon(points: &[(f32, f32)]) -> Vec<Seg> {
     segs
 }
 
-/// The thin edge a pale coat gets on light glass: its width in dip and the
-/// alpha of its `INK` stroke.
+/// The thin edge a coat gets on glass where it does not read: its width in
+/// dip and the alpha of its stroke in the polarity's ink.
 pub const GLASS_EDGE_DIP: f32 = 1.0;
 pub const GLASS_EDGE_ALPHA: f32 = 0.55;
 
@@ -1377,8 +1377,9 @@ pub struct RobotPainter {
     /// built once per notch size and kept, a few at most.
     pub(super) face_paths: RefCell<Vec<(Vec<Seg>, ID2D1PathGeometry)>>,
     pub(super) round: ID2D1StrokeStyle,
-    /// The next `paint` outlines the mascot with the glass edge (`GLASS_EDGE`).
-    edge: Cell<bool>,
+    /// The colour the next `paint` outlines the mascot with (`GLASS_EDGE`),
+    /// or `None` for no edge.
+    edge: Cell<Option<u32>>,
 }
 
 impl RobotPainter {
@@ -1405,24 +1406,23 @@ impl RobotPainter {
             mascot_paths: RefCell::new(Vec::new()),
             face_paths: RefCell::new(Vec::new()),
             round,
-            edge: Cell::new(false),
+            edge: Cell::new(None),
         })
     }
 
-    /// Whether the next `paint` draws the glass edge round the mascot.
-    pub fn set_edge(&self, on: bool) {
-        self.edge.set(on);
+    /// The colour of the glass edge the next `paint` draws round the
+    /// mascot, or `None` for none.
+    pub fn set_edge(&self, rgb: Option<u32>) {
+        self.edge.set(rgb);
     }
 
     /// The glass edge as (colour, alpha, width in grid units) for a grid
-    /// scaled by `world`: 1 dip of `INK` at 0.55, drawn under the coat and
-    /// stroked twice as wide so that much shows outside it.
+    /// scaled by `world`: 1 dip of the edge colour at 0.55, drawn under the
+    /// coat and stroked twice as wide so that much shows outside it.
     pub(super) fn glass_edge(&self, world: &Matrix3x2) -> Option<(u32, f32, f32)> {
-        if !self.edge.get() {
-            return None;
-        }
+        let rgb = self.edge.get()?;
         let k = world.M11.hypot(world.M12).max(1e-3);
-        Some((crate::ui::notch_colour::INK, GLASS_EDGE_ALPHA, GLASS_EDGE_DIP / k))
+        Some((rgb, GLASS_EDGE_ALPHA, GLASS_EDGE_DIP / k))
     }
 
     /// `shape`'s path, built the first time it is asked for.

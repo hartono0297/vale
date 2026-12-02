@@ -187,32 +187,59 @@ pub struct GlassFrame {
     /// fill fades by `1 - share`, the glass layers come in by `share`, and
     /// the Notch's shoulders shrink to 0 (`geometry::glass_shoulder`).
     pub share: f32,
-    /// The small states' tint: `small_tint` over `darkest` (the slider's
-    /// until a backdrop exists).
+    /// Smoke or frost, one for the small states and the panel alike, so
+    /// nothing jumps while the panel opens or closes.
+    pub polarity: Polarity,
+    /// The small states' tint (`tint` over the small shape's extremes).
     pub tint: f32,
-    /// The open panel's tint, the slider's. The renderer blends the two by
-    /// how far the panel is open (`blend_tint`).
+    /// The open panel's tint, made with the raised tile in mind. The
+    /// renderer blends the two by how far the panel is open (`blend_tint`).
     pub panel_tint: f32,
-    /// The darkest backdrop pixel under the small state's shape
-    /// (`darkest_within`), the one `tint` was made for.
-    pub darkest: u32,
+    /// The backdrop pixel under the small shape that is hardest on the ink
+    /// (`worst`), the one `tint` was made for.
+    pub small_worst: u32,
+    /// The same under the panel's shape; `small_worst` while no panel is known.
+    pub panel_worst: u32,
+    /// The island's surface colour, which smoke tints with.
+    pub smoke: u32,
     /// The accent the light palette is made for (`theme::glass_palette`).
     pub accent: Accent,
 }
 
 /// What a frame asks of the renderer for Kaca: nothing at share 0 or for
-/// Jadi muka; otherwise the panel tint is the slider's and the small states'
-/// is `small_tint` over `darkest` (the slider's until a backdrop exists).
-pub fn frame(share: f32, face: bool, glass_tint: u8, darkest: Option<u32>, accent: Accent) -> Option<GlassFrame> {
+/// Jadi muka. The tints come from the small shape's and the panel's backdrop
+/// extremes; the panel falls back to the small ones, and with no backdrop
+/// yet both are the polarity's floor or the slider, made for the worst pixel
+/// the polarity could meet (black under frost, white under smoke).
+#[allow(clippy::too_many_arguments)]
+pub fn frame(
+    share: f32,
+    face: bool,
+    glass_tint: u8,
+    polarity: Polarity,
+    small: Option<Extremes>,
+    panel: Option<Extremes>,
+    smoke: u32,
+    accent: Accent,
+) -> Option<GlassFrame> {
     if share <= 0.0 || face {
         return None;
     }
-    let slider = f32::from(glass_tint) / 100.0;
+    let bare = polarity.floor().max(f32::from(glass_tint) / 100.0);
+    let unknown = match polarity {
+        Polarity::Smoke => 0xFFFFFF,
+        Polarity::Frost => 0x000000,
+    };
+    let small_worst = small.map_or(unknown, |e| worst(polarity, e));
+    let panel = panel.or(small);
     Some(GlassFrame {
         share,
-        tint: darkest.map_or(slider, |d| small_tint(d, glass_tint)),
-        panel_tint: slider,
-        darkest: darkest.unwrap_or(0x000000),
+        polarity,
+        tint: small.map_or(bare, |e| tint(polarity, e, smoke, false, glass_tint)),
+        panel_tint: panel.map_or(bare, |e| tint(polarity, e, smoke, true, glass_tint)),
+        small_worst,
+        panel_worst: panel.map_or(small_worst, |e| worst(polarity, e)),
+        smoke,
         accent,
     })
 }
@@ -273,30 +300,9 @@ pub fn shape_union(a: ShapeRect, b: ShapeRect) -> ShapeRect {
     }
 }
 
-/// The darkest pixel of `b` inside `rect` (screen px), the shape the small
-/// state's tint is for: the blur's margin round it does not count. The
-/// whole capture's `darkest` when `rect` misses the backdrop.
-pub fn darkest_within(b: &Backdrop, rect: ScreenRect) -> u32 {
-    let step = if b.step > 0.0 { b.step } else { 1.0 };
-    let span = |lo: i32, hi: i32, origin: i32, n: u32| {
-        let a = (((lo - origin) as f32 / step).floor().max(0.0) as u32).min(n);
-        let z = (((hi - origin) as f32 / step).ceil().max(0.0) as u32).min(n);
-        (a, z)
-    };
-    let (x0, x1) = span(rect.0, rect.2, b.origin.0, b.w);
-    let (y0, y1) = span(rect.1, rect.3, b.origin.1, b.h);
-    if x0 >= x1 || y0 >= y1 || b.bgra.len() < (b.w * b.h * 4) as usize {
-        return b.darkest;
-    }
-    darkest_of((y0..y1).flat_map(|y| {
-        let row = ((y * b.w + x0) * 4) as usize..((y * b.w + x1) * 4) as usize;
-        b.bgra[row].chunks_exact(4)
-    }))
-}
-
-/// The darkest and lightest pixels of `b` inside `rect` (screen px), with the
-/// same span and fallback rules as `darkest_within`: the whole capture's
-/// extremes when `rect` misses the backdrop.
+/// The darkest and lightest pixels of `b` inside `rect` (screen px), the
+/// shape a tint is for: the blur's margin round it does not count. The
+/// whole capture's extremes when `rect` misses the backdrop.
 pub fn extremes_within(b: &Backdrop, rect: ScreenRect) -> Extremes {
     let step = if b.step > 0.0 { b.step } else { 1.0 };
     let span = |lo: i32, hi: i32, origin: i32, n: u32| {
@@ -454,10 +460,11 @@ pub fn worst_plate() -> u32 {
 }
 
 /// The panel palette for a small glass state over `behind` (the tinted
-/// backdrop): colours that fail against it fall back to INK.
-pub fn small_palette(panel: Palette, behind: u32) -> Palette {
-    let text = |c: u32| if contrast(c, behind) >= 4.5 { c } else { INK };
-    let mark = |c: u32| if contrast(c, behind) >= 3.0 { c } else { INK };
+/// backdrop): colours that fail against it fall back to `ink`, the
+/// polarity's own.
+pub fn small_palette(panel: Palette, behind: u32, ink: u32) -> Palette {
+    let text = |c: u32| if contrast(c, behind) >= 4.5 { c } else { ink };
+    let mark = |c: u32| if contrast(c, behind) >= 3.0 { c } else { ink };
     Palette {
         surface: behind,
         raised: behind,
@@ -627,23 +634,6 @@ mod tests {
     }
 
     #[test]
-    fn darkest_looks_only_inside_the_shape() {
-        // 16 x 16 backdrop px from (100, 0), 4 physical px each; a black
-        // block in the top-left 4 x 4 backdrop px, the rest light grey.
-        let mut bgra = [200u8, 200, 200, 255].repeat(16 * 16);
-        for y in 0..4 { for x in 0..4 { let o = (y * 16 + x) * 4; bgra[o..o + 3].copy_from_slice(&[0, 0, 0]); } }
-        bgra[(10 * 16 + 10) * 4..][..3].copy_from_slice(&[90, 90, 90]);
-        let b = Backdrop { w: 16, h: 16, bgra, origin: (100, 0), step: 4.0, darkest: 0x123456, lightest: 0xFEDCBA, generation: 1 };
-        // The shape sits right of and below the black block, over the grey
-        // pixel at backdrop (10, 10): the black in the blur's margin does not count.
-        assert_eq!(darkest_within(&b, (100 + 32, 32, 100 + 60, 60)), 0x5A5A5A);
-        // A shape over the block finds it.
-        assert_eq!(darkest_within(&b, (100, 0, 100 + 8, 8)), 0x000000);
-        // A shape off the backdrop falls back to the whole capture's darkest.
-        assert_eq!(darkest_within(&b, (0, 0, 50, 50)), b.darkest);
-    }
-
-    #[test]
     fn the_tint_blends_across_the_panel_morph_both_ways() {
         let (small, panel) = (0.55, 0.20);
         // Opening: the panel's share goes 0, 0.5, 1 with the morph.
@@ -659,27 +649,43 @@ mod tests {
 
     #[test]
     fn glass_frame_follows_the_share() {
+        use Polarity::{Frost, Smoke};
         let acc = crate::theme::Accent::Sage;
-        assert_eq!(frame(0.0, false, 20, Some(0), acc), None);
+        let small = Extremes { darkest: 0x000000, lightest: 0x404040 };
+        assert_eq!(frame(0.0, false, 20, Frost, Some(small), None, SMOKE_RGB, acc), None);
         // Jadi muka never gets glass.
-        assert_eq!(frame(1.0, true, 20, Some(0), acc), None);
-        let g = frame(0.4, false, 20, Some(0x000000), acc).unwrap();
-        assert_eq!((g.share, g.panel_tint, g.darkest, g.accent), (0.4, 0.20, 0x000000, acc));
-        // Small states take the adaptive tint over the darkest backdrop pixel.
-        assert_eq!(g.tint, small_tint(0x000000, 20));
-        assert!(g.tint > 0.20);
-        // Without a backdrop yet: the slider's tint.
-        assert_eq!(frame(1.0, false, 20, None, acc).unwrap().tint, 0.20);
+        assert_eq!(frame(1.0, true, 20, Frost, Some(small), None, SMOKE_RGB, acc), None);
+        let g = frame(0.4, false, 20, Frost, Some(small), None, SMOKE_RGB, acc).unwrap();
+        assert_eq!((g.share, g.polarity, g.smoke, g.accent), (0.4, Frost, SMOKE_RGB, acc));
+        assert_eq!((g.tint, g.small_worst), (tint(Frost, small, SMOKE_RGB, false, 20), 0x000000));
+        // No panel known: the panel reads the small extremes, with the tile.
+        assert_eq!((g.panel_tint, g.panel_worst), (tint(Frost, small, SMOKE_RGB, true, 20), 0x000000));
+        // A panel known: its own extremes, on the same polarity.
+        let panel = Extremes { darkest: 0x808080, lightest: 0xFFFFFF };
+        let g = frame(1.0, false, 0, Smoke, Some(small), Some(panel), SMOKE_RGB, acc).unwrap();
+        assert_eq!((g.tint, g.small_worst), (tint(Smoke, small, SMOKE_RGB, false, 0), 0x404040));
+        assert_eq!((g.panel_tint, g.panel_worst), (tint(Smoke, panel, SMOKE_RGB, true, 0), 0xFFFFFF));
+        // Without a backdrop yet: the floor or the slider, over the worst
+        // pixel each polarity could meet.
+        let g = frame(1.0, false, 0, Frost, None, None, SMOKE_RGB, acc).unwrap();
+        assert_eq!((g.tint, g.panel_tint, g.small_worst, g.panel_worst), (0.15, 0.15, 0x000000, 0x000000));
+        let g = frame(1.0, false, 30, Smoke, None, None, SMOKE_RGB, acc).unwrap();
+        assert_eq!((g.tint, g.panel_tint, g.small_worst, g.panel_worst), (0.30, 0.30, 0xFFFFFF, 0xFFFFFF));
     }
 
-    #[test] fn small_palette_falls_back_to_ink_over_black_and_keeps_colour_over_light() {
+    #[test] fn small_palette_falls_back_to_the_ink_it_is_given() {
         let panel = crate::theme::glass_palette(crate::theme::Accent::Terracotta);
-        let dark = mix(0x000000, CREAM, 0.55);
-        let p = small_palette(panel, dark);
+        let dark = mix(0x000000, FROST_RGB, 0.55);
+        let p = small_palette(panel, dark, INK);
         assert_eq!((p.text, p.secondary, p.accent), (INK, INK, INK));
-        let light = mix(0xFFFFFF, CREAM, 0.25);
-        let p = small_palette(panel, light);
+        let light = mix(0xFFFFFF, FROST_RGB, 0.25);
+        let p = small_palette(panel, light, INK);
         assert_eq!((p.secondary, p.accent), (panel.secondary, panel.accent));
+        // On smoke a colour that fails falls back to cream, not INK.
+        let island = crate::theme::island(crate::theme::Accent::Terracotta, crate::theme::Surface::Espresso);
+        let pale = mix(0xFFFFFF, SMOKE_RGB, 0.15);
+        let p = small_palette(island, pale, CREAM);
+        assert_eq!((p.text, p.secondary), (CREAM, CREAM));
     }
 
     const GREYS: [u32; 6] = [0x000000, 0x2B2B2B, 0x756D58, 0xA9BC9F, 0xC6E4FF, 0xFFFFFF];

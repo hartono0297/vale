@@ -67,7 +67,7 @@ use crate::clean::{self, CleanCat, CleanEvent, Cleaner, ScanResult};
 use crate::cli::{self, Builtin, CliEvent, History, HistoryCursor, RunHandle, Session};
 use crate::cli_folders::{self, FolderList, ListKind};
 use crate::cli_panel::{self, Echoes, MAX_SUGGESTIONS, RunClock};
-use crate::config::{self, Config, NotchMonitor, NotchStyle, OnDisk, OpenMode, Repair, Style};
+use crate::config::{self, Config, GlassPart, NotchMonitor, NotchStyle, OnDisk, OpenMode, Repair, Style};
 use crate::data_dir;
 use crate::eq_audio::EqCapture;
 use crate::gestures;
@@ -128,8 +128,8 @@ use crate::ui::motion::{
 use crate::ui::notch_colour;
 use crate::ui::notch_fill;
 use crate::ui::glass::{
-    self, Backdrop, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN, ScreenRect,
-    build_backdrop, shape_union,
+    self, Backdrop, Extremes, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN,
+    Polarity, ScreenRect, build_backdrop, shape_union,
 };
 use crate::ui::glass_policy::{self, Trigger};
 use crate::ui::panel_layout::{CliHead, STRIP_H, cli_layout};
@@ -628,7 +628,10 @@ pub fn run(media_log_flag: bool, start: Start) {
             backdrop: None,
             glass_gen: 0,
             glass_rect: (0, 0, 0, 0),
-            glass_dark: None,
+            glass_small: None,
+            glass_panel: None,
+            glass_polarity: None,
+            glass_decided: None,
             under: glass_env::Under::default(),
             last_capture: None,
             glass_env: glass_policy::Env {
@@ -1150,10 +1153,19 @@ struct App {
     /// The screen rect (left, top, right, bottom, physical px) the last
     /// capture asked for, and what sat under it then.
     glass_rect: ScreenRect,
-    /// The darkest backdrop pixel under the small state's shape
-    /// (`glass::darkest_within`), for the backdrop generation and the
-    /// screen rect it was read for; read again when either changes.
-    glass_dark: Option<(u64, ScreenRect, u32)>,
+    /// The backdrop extremes under the small state's shape
+    /// (`glass::extremes_within`), for the backdrop generation and the
+    /// screen rect they were read for; read again when either changes.
+    glass_small: Option<(u64, ScreenRect, Extremes)>,
+    /// The same under the panel's shape, while a panel is opening, open or
+    /// closing; `None` otherwise.
+    glass_panel: Option<(u64, ScreenRect, Extremes)>,
+    /// Smoke or frost, held between decisions (`glass::decide`) so a
+    /// borderline backdrop does not flicker; `None` until the first one and
+    /// after a fill, glass part, display or DPI change.
+    glass_polarity: Option<Polarity>,
+    /// The (generation, rect) the polarity was last decided on.
+    glass_decided: Option<(u64, ScreenRect)>,
     under: glass_env::Under,
     last_capture: Option<Instant>,
     /// What makes Kaca draw as Solid (transparency off, high contrast,
@@ -7653,12 +7665,14 @@ impl App {
             }
             SettingsAction::NotchFill(fill) => {
                 self.config.notch_fill = fill;
+                self.forget_glass_polarity();
                 self.retry_glass_capture();
                 self.on_fill_changed();
                 self.save_config();
             }
             SettingsAction::GlassPart(part) => {
                 self.config.glass_part = part;
+                self.forget_glass_polarity();
                 self.retry_glass_capture();
                 self.on_fill_changed();
                 self.save_config();
@@ -8159,26 +8173,59 @@ impl App {
         if !self.anim.running && self.glass == (0.0, 0.0) {
             self.drop_backdrop();
         }
-        self.sync_glass_dark();
+        self.sync_glass_extremes();
     }
 
-    /// The darkest backdrop pixel under the small state's shape, which its
-    /// tint is made for: the morph's target, or where it started while it
-    /// opens a panel. The blur's margin round it does not count. Read only
-    /// when the backdrop or that shape changed.
-    fn sync_glass_dark(&mut self) {
-        let dark = match (self.backdrop.as_deref(), self.win.as_ref()) {
-            (Some(b), Some(win)) => {
-                let small = if matches!(self.drawn, View::Panel(_)) { self.anim.from } else { self.anim.to };
-                let rect = glass::on_screen(win.screen_origin(), win.scale(), small);
-                Some(match self.glass_dark {
-                    Some(held @ (generation, at, _)) if generation == b.generation && at == rect => held,
-                    _ => (b.generation, rect, glass::darkest_within(b, rect)),
-                })
-            }
-            _ => None,
+    /// The backdrop extremes the tints are made for, and the polarity they
+    /// decide. The small state's shape is the morph's target, or where it
+    /// started while it opens a panel. The panel's is the morph's target
+    /// while a panel is the drawn or the target view, and the one it last
+    /// had while it closes (`leaving`), so its tint does not jump as the
+    /// close starts. The blur's margin round either does not count. Each is
+    /// read only when the backdrop or its shape changed, and the polarity is
+    /// decided again only when the extremes it rests on did.
+    fn sync_glass_extremes(&mut self) {
+        let (Some(b), Some(win)) = (self.backdrop.as_deref(), self.win.as_ref()) else {
+            self.glass_small = None;
+            self.glass_panel = None;
+            return;
         };
-        self.glass_dark = dark;
+        let on_screen = |shape| glass::on_screen(win.screen_origin(), win.scale(), shape);
+        let read = |held: Option<(u64, ScreenRect, Extremes)>, rect: ScreenRect| match held {
+            Some(held @ (generation, at, _)) if generation == b.generation && at == rect => held,
+            _ => (b.generation, rect, glass::extremes_within(b, rect)),
+        };
+        let small = if matches!(self.drawn, View::Panel(_)) { self.anim.from } else { self.anim.to };
+        let small = read(self.glass_small, on_screen(small));
+        let panel_rect = if matches!(self.drawn, View::Panel(_)) || matches!(self.state.view(), View::Panel(_)) {
+            Some(on_screen(self.anim.to))
+        } else if self.leaving.is_some() {
+            self.glass_panel.map(|(_, rect, _)| rect)
+        } else {
+            None
+        };
+        let panel = panel_rect.map(|rect| read(self.glass_panel, rect));
+        // Everything decides on the small state's shape; glass only on the
+        // panel and notices decides on the panel's while one is known (a
+        // small state there is a notice).
+        let on = match (self.config.glass_part, panel) {
+            (GlassPart::PanelNotices, Some(panel)) => panel,
+            _ => small,
+        };
+        let (generation, rect, extremes) = on;
+        if self.glass_decided != Some((generation, rect)) {
+            let smoke = theme::island_palette(&self.config).surface;
+            self.glass_polarity = Some(glass::decide(extremes, smoke, self.glass_polarity));
+            self.glass_decided = Some((generation, rect));
+        }
+        self.glass_small = Some(small);
+        self.glass_panel = panel;
+    }
+
+    /// The held polarity goes: the next glass frame decides afresh.
+    fn forget_glass_polarity(&mut self) {
+        self.glass_polarity = None;
+        self.glass_decided = None;
     }
 
     fn draw_frame(&mut self, now: Instant, eq_tick: bool) {
@@ -8216,7 +8263,11 @@ impl App {
             self.glass_at(now),
             self.notch_style() == NotchStyle::Face,
             self.config.glass_tint,
-            self.glass_dark.map(|(_, _, darkest)| darkest),
+            // Before the first decision: frost, the shipped look.
+            self.glass_polarity.unwrap_or(Polarity::Frost),
+            self.glass_small.map(|(_, _, e)| e),
+            self.glass_panel.map(|(_, _, e)| e),
+            palette.surface,
             self.config.accent,
         );
         let look = CatLook::of(&self.config);
@@ -10807,8 +10858,10 @@ fn reposition() {
         app.win = Some(win);
         app.placed = target;
         app.displays = displays;
-        // Another screen, DPI or position: all of it is drawn again.
+        // Another screen, DPI or position: all of it is drawn again, and
+        // the glass decides its polarity afresh for what lies behind it there.
         app.renderer.invalidate();
+        app.forget_glass_polarity();
         // Kaca: what lies behind the island is somewhere else now (before
         // `refresh`, whose morph then finds it covered).
         app.glass_trigger(Trigger::Display);
