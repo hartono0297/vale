@@ -32,6 +32,7 @@ site/*.html it checks:
   - the sprite in index.html has the three mood symbols of the cat, the cockatiel,
     the octopus and the corgi, and every svg that draws the picked mascot (each
     notch svg.nc and the typing card's three svgs) holds one <use class=u-*> per mascot;
+  - the mascots card holds one div.ms[data-m] per mascot (cat, falk, octo, corgi), in order;
   - the hero on index.html has div.picks.js-only with a Mascot group (Cat,
     Cockatiel, Octopus, Corgi) and a Notch colour group (Plain, Gradient, Face) of
     button.pick[aria-pressed], one pressed per group, ordered Mascot, Notch
@@ -58,6 +59,7 @@ DOCK_TABS = ["tab-" + n for n in ("calendar", "pomodoro", "record", "reminders",
 MASCOT_SYMBOLS = ["falk-idle", "falk-happy", "falk-sleep", "octo-idle", "octo-happy", "octo-sleep",
                   "corgi-idle", "corgi-happy", "corgi-sleep"]
 MASCOT_USES = ["u-cat", "u-falk", "u-octo", "u-corgi"]
+MASCOT_SLOTS = ["cat", "falk", "octo", "corgi"]  # the mascots card's div.ms[data-m], in order
 STORY_PAGES = [t[len("tab-"):] for t in DOCK_TABS]  # the story's data-page ids are the dock's page ids
 PLAY_CARDS = ["sign", "draw", "captions", "phone", "typing", "susun", "copy", "mascots"]
 PLAY_WIDE = ["sign", "mascots"]  # full-row cards; the rest must fill 1, 2 and 3 columns exactly
@@ -92,6 +94,7 @@ class Page(HTMLParser):
         self.story_pages = []  # data-page of every li inside ol.story-list, in order
         self.play_cards = []  # (data-card, is .play-wide) of every .play-card inside #playground, in order
         self.nc_uses = []  # (line, [class of every <use>]) of every svg.nc inside #notch
+        self.ms_slots = []  # data-m of every div.ms inside article[data-card=mascots], in order
         self.u_sets = []  # (line, [u-* classes of the <use>s]) of every svg, whatever its class
         self.coat_labels = []  # aria-label of every div.coats
         self.details = []  # id of the nearest section around every <details> (None when there is none)
@@ -127,6 +130,9 @@ class Page(HTMLParser):
         if tag == "use" and self.nc_uses and any(
                 t == "svg" and "nc" in (at.get("class") or "").split() for t, at, _ in self.stack):
             self.nc_uses[-1][1].append(" ".join(classes))
+        if tag == "div" and "ms" in classes and any(
+                t == "article" and at.get("data-card") == "mascots" for t, at, _ in self.stack):
+            self.ms_slots.append(a.get("data-m"))
         if tag == "svg":
             a["__uses"] = []
             self.u_sets.append((line, a["__uses"]))
@@ -503,6 +509,8 @@ def main():
         for line, uses in page.u_sets:
             if uses and uses != MASCOT_USES:
                 problem("index.html", f"line {line}: svg has <use> classes {uses}, expected {MASCOT_USES}")
+        if page.ms_slots != MASCOT_SLOTS:
+            problem("index.html", f"the mascots card slots are {page.ms_slots}, expected {MASCOT_SLOTS} (div.ms[data-m], in order)")
         if page.coat_labels != ["Coat"]:
             problem("index.html", f"div.coats aria-labels are {page.coat_labels}, expected ['Coat']")
 

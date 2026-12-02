@@ -1999,15 +1999,15 @@
     });
   }
 
-  /* Mascots: three mini notches. The pointer over one shrinks it to that
+  /* Mascots: four mini notches. The pointer over one shrinks it to that
      mascot's eyes (touch: a tap toggles). "Play a story" acts out one short
-     story per notch, one after another. The coats come from the same custom
+     story per notch, one after another, 3 s each (12 s in all). The coats come from the same custom
      properties as the hero, and the hero's pick is outlined in CSS. */
   function initMascotCard() {
     var card = playCard('mascots');
     var slots = card ? $$('.ms', card) : [];
     var btn = card && $('[data-act="story"]', card);
-    if (slots.length !== 3 || !btn) return;
+    if (slots.length !== 4 || !btn) return;
     var SVGNS = 'http://www.w3.org/2000/svg';
     var running = false;
     var items = slots.map(function (slot) {
@@ -2057,7 +2057,10 @@
 
     /* ----- stories ----- */
     var STORY_MS = 3000;
-    function actor(sym, size, flip) {
+    /* inline: copy the symbol's nodes into the svg instead of a <use>, so parts
+       of it (the corgi's ears) can be animated on their own. The copies hold
+       no id; url(#corgi-clip) points at the sprite's clip. */
+    function actor(sym, size, flip, inline) {
       var svg = doc.createElementNS(SVGNS, 'svg');
       svg.setAttribute('class', 'st-actor');
       svg.setAttribute('viewBox', '0 0 256 256');
@@ -2067,9 +2070,14 @@
       svg.setAttribute('focusable', 'false');
       var g = doc.createElementNS(SVGNS, 'g');
       if (flip) g.setAttribute('transform', 'rotate(180 128 128)');
-      var use = doc.createElementNS(SVGNS, 'use');
-      use.setAttribute('href', '#' + sym);
-      g.appendChild(use);
+      if (inline) {
+        var src = doc.getElementById(sym).childNodes;
+        for (var k = 0; k < src.length; k++) g.appendChild(src[k].cloneNode(true));
+      } else {
+        var use = doc.createElementNS(SVGNS, 'use');
+        use.setAttribute('href', '#' + sym);
+        g.appendChild(use);
+      }
       svg.appendChild(g);
       return svg;
     }
@@ -2121,6 +2129,28 @@
         a.style.transformOrigin = '50% 40%';
         it.slot.appendChild(a);
         if (motion && a.animate) a.animate([{ transform: 'scale(.55)', opacity: 0 }, { transform: 'scale(1)', opacity: 1, offset: 0.15 }, { transform: 'scale(.93)', offset: 0.55 }, { transform: 'scale(1)' }], { duration: 900, iterations: Infinity, easing: 'ease-in-out' });
+        return [a];
+      },
+      /* The corgi sits where the notch's icon was, chin below the notch's
+         edge: a small hop, and its ears flap outward together (three flaps in
+         600 ms, then 400 ms still). 6 deg is the happy symbol's own turn, so
+         frame 0 matches the still pose; 22 deg is the sheet's flap amplitude. */
+      corgi: function (it, motion) {
+        var c = rel(it.slot, $('.pi > svg', it.slot));
+        var size = 32;
+        var a = actor('corgi-happy', size, false, true);
+        put(a, c.l + c.w / 2 - size / 2, c.t + c.h / 2 - size / 2 + 8);
+        it.slot.appendChild(a);
+        if (motion && a.animate) {
+          a.animate([{ transform: 'none' }, { transform: 'translateY(-5px)', offset: 0.15 }, { transform: 'none', offset: 0.3 }, { transform: 'none' }], { duration: 1000, iterations: Infinity, easing: 'ease-in-out' });
+          [['.cg-el', '76px 124px', -1], ['.cg-er', '180px 124px', 1]].forEach(function (e) {
+            var ear = $(e[0], a);
+            var lo = 'rotate(' + 6 * e[2] + 'deg)';
+            var hi = 'rotate(' + 28 * e[2] + 'deg)';
+            ear.style.transformOrigin = e[1];
+            ear.animate([{ transform: lo }, { transform: hi, offset: 0.1 }, { transform: lo, offset: 0.2 }, { transform: hi, offset: 0.3 }, { transform: lo, offset: 0.4 }, { transform: hi, offset: 0.5 }, { transform: lo, offset: 0.6 }, { transform: lo }], { duration: 1000, iterations: Infinity, easing: 'ease-in-out' });
+          });
+        }
         return [a];
       }
     };

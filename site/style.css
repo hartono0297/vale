@@ -931,12 +931,16 @@ html[data-mascot="corgi"] .paw { fill: var(--cg-white); }
 .ph-bar + .ph-row { border-color: #E2683C; }
 .net { display: flex; gap: 4px; padding: 3px; border: 1px solid var(--control); border-radius: 26px; }
 .play-body .net-line { flex: 0 0 100%; margin: 0; font-size: .875rem; color: var(--text-2); }
-/* mascots: the three side by side, each in its own coat on its own mini
-   notch (stacked below 24em). The hero's pick gets a cream ring, so the
-   choice reads by shape, not by colour. Without script html has no
-   data-mascot, which means the cat. */
-.trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; height: 100%; padding: 14px; }
-.ms { position: relative; container-type: inline-size; min-height: 0; border-radius: 12px; background: #1A1414; border: 1px solid rgba(244, 237, 228, .08); }
+/* mascots: the four, each in its own coat on its own mini notch. They sit 2 x 2
+   until four fit in a row: the picture is a container (ms-pic), and from 510 px
+   of it each of the four slots keeps at least 112 px, the width where .ms .mn
+   keeps its full padding. That is phones 552 to 639 px wide and desktops from
+   about 992 px; the side-by-side card in between is narrower and stays 2 x 2.
+   The hero's pick gets a cream ring, so the choice reads by shape, not by
+   colour. Without script html has no data-mascot, which means the cat. */
+.play-card[data-card="mascots"] .play-pic { height: auto; container: ms-pic / inline-size; display: flex; flex-direction: column; justify-content: center; }
+.ms-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 14px; }
+.ms { position: relative; container-type: inline-size; height: 104px; min-height: 0; border-radius: 12px; background: #1A1414; border: 1px solid rgba(244, 237, 228, .08); }
 .ms .mn { --w: 96px; --h: 28px; padding: 0 10px; }
 @container (max-width: 112px) { .ms .mn { gap: 4px; padding: 0 6px; } .ms .clk { font-size: 10px; } }
 /* A story: the mascot leaves the notch's icon slot and acts it out. The actor
@@ -944,14 +948,14 @@ html[data-mascot="corgi"] .paw { fill: var(--cg-white); }
 .ms.is-story .pi > svg { visibility: hidden; }
 .st-actor { position: absolute; z-index: 3; overflow: visible; pointer-events: none; }
 .st-z { position: absolute; z-index: 4; font: 700 11px var(--font); color: #F4EDE4; pointer-events: none; }
-.ms-big { position: absolute; left: 50%; bottom: 10px; width: 76px; height: 76px; translate: -50% 0; overflow: visible; }
-html:not([data-mascot="falk"], [data-mascot="octo"]) .ms[data-m="cat"],
-html[data-mascot="falk"] .ms[data-m="falk"], html[data-mascot="octo"] .ms[data-m="octo"] { outline: 2px solid #F4EDE4; outline-offset: 2px; }
-@media (max-width: 23.99em) {
-  .play-card[data-card="mascots"] .play-pic { height: auto; }
-  .trio { grid-template-columns: minmax(0, 1fr); height: auto; }
-  .ms { height: 104px; }
-  .ms-big { width: 60px; height: 60px; bottom: 8px; }
+.ms-big { position: absolute; left: 50%; bottom: 8px; width: 60px; height: 60px; translate: -50% 0; overflow: visible; }
+html:not([data-mascot="falk"], [data-mascot="octo"], [data-mascot="corgi"]) .ms[data-m="cat"],
+html[data-mascot="falk"] .ms[data-m="falk"], html[data-mascot="octo"] .ms[data-m="octo"],
+html[data-mascot="corgi"] .ms[data-m="corgi"] { outline: 2px solid #F4EDE4; outline-offset: 2px; }
+@container ms-pic (min-width: 510px) {
+  .ms-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ms { height: 162px; }
+  .ms-big { width: 76px; height: 76px; bottom: 10px; }
 }
 /* susun */
 .mn-susun { justify-content: center; font-family: var(--font); font-size: 12px; }
