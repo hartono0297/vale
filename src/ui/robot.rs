@@ -1941,6 +1941,9 @@ impl RobotPainter {
                             rt.FillGeometry(&g, brush, None);
                         }
                     }
+                    PeekMark::CorgiFur { .. }
+                    | PeekMark::CorgiNose { .. }
+                    | PeekMark::CorgiMouth { .. } => self.fill_corgi_mark(rt, brush, alpha, *mark),
                 }
             }
         }

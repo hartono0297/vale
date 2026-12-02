@@ -30,6 +30,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::theme::{CorgiColor, FalkColor, Mascot, OctopusColor};
 use crate::ui::cat_style::solid;
 use crate::ui::geometry::Rect;
+use crate::ui::peek_face::PeekMark;
 use crate::ui::robot::{
     Expr, GRID, HEAD, PAW_RX, PAW_RY, PAWS, Pose, RobotPainter, Seg, head_rect, path,
 };
@@ -1091,6 +1092,58 @@ impl RobotPainter {
             rt.FillEllipse(&ellipse(CORGI_PAW), brush);
             brush.SetColor(&solid(ink.white, alpha));
             rt.FillEllipse(&ellipse(CORGI_SOCK), brush);
+        }
+    }
+
+    /// One of the corgi's mini face marks (`PeekMark::CorgiFur`, `CorgiNose`,
+    /// `CorgiMouth`) in the current (eyes' grid) transform, which it
+    /// restores: the white (the blaze's strip, the blaze, the muzzle moved
+    /// up `CORGI_MINI_DY`, the cheeks and the chin as on the head), the nose
+    /// or the "w" mouth moved up as far as the muzzle. Any other mark draws
+    /// nothing.
+    pub(super) unsafe fn fill_corgi_mark(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        alpha: f32,
+        mark: PeekMark,
+    ) {
+        unsafe {
+            let mut t = Matrix3x2::default();
+            rt.GetTransform(&mut t);
+            let raised = Matrix3x2::translation(0.0, CORGI_MINI_DY) * t;
+            match mark {
+                PeekMark::CorgiFur { rgb } => {
+                    brush.SetColor(&solid(rgb, alpha));
+                    let (x, y, w, h) = CORGI_STRIP;
+                    let strip = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
+                    rt.FillRectangle(&strip, brush);
+                    if let Some(g) = self.mascot_path(MascotShape::CorgiBlaze) {
+                        rt.FillGeometry(&g, brush, None);
+                    }
+                    let (cx, cy, rx, ry) = CORGI_WHITE[0];
+                    rt.FillEllipse(&ellipse((cx, cy + CORGI_MINI_DY, rx, ry)), brush);
+                    for &oval in &CORGI_WHITE[1..] {
+                        rt.FillEllipse(&ellipse(oval), brush);
+                    }
+                }
+                PeekMark::CorgiNose { rgb } => {
+                    if let Some(g) = self.mascot_path(MascotShape::CorgiNose) {
+                        rt.SetTransform(&raised);
+                        brush.SetColor(&solid(rgb, alpha));
+                        rt.FillGeometry(&g, brush, None);
+                    }
+                }
+                PeekMark::CorgiMouth { rgb } => {
+                    if let Some(g) = self.mascot_path(MascotShape::CorgiMouth) {
+                        rt.SetTransform(&raised);
+                        brush.SetColor(&solid(rgb, alpha));
+                        rt.DrawGeometry(&g, brush, CORGI_MOUTH_W, &self.round);
+                    }
+                }
+                PeekMark::Dot { .. } | PeekMark::Beak { .. } => {}
+            }
+            rt.SetTransform(&t);
         }
     }
 

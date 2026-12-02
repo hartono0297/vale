@@ -3528,12 +3528,19 @@ mod tests {
         use crate::ui::peek_face::peek_face;
         use crate::ui::robot::{eyes_boxes_at, eyes_centre, eyes_offset_in};
         // The marks that slide with the eyes: none on the cat, cheeks and a
-        // beak on the Lutino falk, the beak alone on the WhiteFace one.
-        let looks = [
+        // beak on the Lutino falk, the beak alone on the WhiteFace one, the
+        // blush and nose on the corgi.
+        let corgis = crate::theme::CorgiColor::ALL
+            .iter()
+            .map(|&corgi| CatLook { mascot: Mascot::Corgi, corgi, ..CatLook::default() });
+        let looks: Vec<CatLook> = [
             CatLook::default(),
             CatLook { mascot: Mascot::Falk, falk: FalkColor::Lutino, ..CatLook::default() },
             CatLook { mascot: Mascot::Falk, falk: FalkColor::WhiteFace, ..CatLook::default() },
-        ];
+        ]
+        .into_iter()
+        .chain(corgis)
+        .collect();
         let steps = |min: u32, max: u32, step: usize, default: u32| {
             let mut v: Vec<u32> = (min..=max).step_by(step).chain([default, max]).collect();
             v.sort_unstable();
@@ -3666,6 +3673,24 @@ mod tests {
                     assert!(island_contains(style, pill, px, py, 0.0), "{style:?} cheek {k}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_corgi_looks_nearly_as_far_as_the_cat() {
+        use crate::pointer_watch::{EYES_LOOK_DOWN_DIP, EYES_LOOK_X_DIP};
+        use crate::theme::{CorgiColor, Mascot};
+        use crate::ui::cat_style::CatLook;
+        use crate::ui::peek_face::peek_face;
+        use crate::ui::robot::eyes_offset_in;
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Jeruk, ..CatLook::default() };
+        let marks = peek_face(look, 0).face_marks;
+        for style in [Style::Pill, Style::Notch] {
+            let pill = shape_sized(style, NotchSize::DEFAULT, ShapeKind::Eyes);
+            let (x, _) = eyes_offset_in(style, pill, EYES_LOOK_X_DIP, 0.0, &marks);
+            assert!(x >= 3.0 && x <= EYES_LOOK_X_DIP, "{style:?} {x}");
+            let (_, y) = eyes_offset_in(style, pill, 0.0, EYES_LOOK_DOWN_DIP, &marks);
+            assert!(y >= 1.4, "{style:?} {y}");
         }
     }
 

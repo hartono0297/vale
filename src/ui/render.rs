@@ -3557,7 +3557,8 @@ impl Renderer {
             face.edge = None;
         }
         let (cx, cy) = eyes_centre(shape);
-        if !face.coat_marks.is_empty() || face.edge.is_some() {
+        let (dx, dy) = eyes_offset_in(style, shape, pose.dx_dip, pose.dy_dip, &face.face_marks);
+        if !face.coat_marks.is_empty() || !face.fur.is_empty() || face.edge.is_some() {
             if let Ok(outline) = self.shape_geometry(style, shape) {
                 self.push_mask(&outline, 1.0);
                 self.robot.paint_peek_marks(
@@ -3566,6 +3567,15 @@ impl Renderer {
                     eyes_area((cx, cy)),
                     alpha,
                     &face.coat_marks,
+                );
+                // The corgi's white slides with the eyes and runs off the
+                // pill: the outline cuts it.
+                self.robot.paint_peek_marks(
+                    &target.rt,
+                    &target.brush,
+                    eyes_area((cx + dx, cy + dy)),
+                    alpha,
+                    &face.fur,
                 );
                 if let Some(edge) = face.edge {
                     // Twice the line's width, half of it outside the mask:
@@ -3577,15 +3587,15 @@ impl Renderer {
             }
         }
         // Only the eyes and face marks sit under the shape's box: the coat
-        // marks and the edge above run under the outline mask alone, so the
-        // Notch's shoulders (outside the box) keep their line.
+        // marks, the fur (slid with the eyes) and the edge above run under
+        // the outline mask alone, so the Notch's shoulders (outside the box)
+        // keep their line.
         unsafe {
             target.rt.PushAxisAlignedClip(
                 &d2d_rect(shape_rect(shape)),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
         }
-        let (dx, dy) = eyes_offset_in(style, shape, pose.dx_dip, pose.dy_dip, &face.face_marks);
         let area = eyes_area((cx + dx, cy + dy));
         self.robot
             .paint_eyes(&target.rt, &target.brush, area, alpha, pose.blink, &face);
@@ -7330,6 +7340,33 @@ mod tests {
         assert!(r.face_last.get().is_none());
         let pill_alone = paint(&mut fresh, View::Idle, pill, &shrinking(1.0));
         assert_eq!(gap(&there, &pill_alone), (0, 0));
+    }
+
+    #[test]
+    fn the_shrunk_corgi_shows_its_muzzle_inside_the_pill_only() {
+        use crate::theme::{CorgiColor, Mascot};
+        use crate::ui::geometry::{NotchSize, shape_sized};
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Jeruk, ..CatLook::default() };
+        let pill = shape_sized(Style::Notch, NotchSize::DEFAULT, ShapeKind::Eyes);
+        let dip = (crate::ui::geometry::WINDOW_W, pill.y + pill.h + 4.0);
+        let mut r = renderer();
+        let robot = RobotFrame { expr: Expr::Idle, pose: Pose::default() };
+        let px = with_frame_tweaked(None, Some("12:34".into()), Some(robot), 1.0, |f| {
+            f.cat = look;
+            f.eyes = true;
+            f.peek_mix = 1.0;
+            f.transit.content_alpha = 1.0;
+        }, |frame| {
+            r.palette = frame.palette;
+            r.cat.set(frame.cat);
+            painted(&mut r, dip, |r| r.paint_island(Style::Notch, pill, frame).unwrap())
+        });
+        let k = r.scale;
+        let cx = pill.x + pill.w / 2.0;
+        // The muzzle: right of the nose, 1.5 dip above the pill's bottom edge.
+        assert!(near_rgb(rgb_at(&px, k, cx + 3.0, pill.y + 12.5), 0xFFFAF3, 8));
+        // The cheeks run off the bottom: clipped, nothing white under the pill.
+        assert!(!near_rgb(rgb_at(&px, k, cx + 3.0, pill.y + pill.h + 1.5), 0xFFFAF3, 40));
     }
 
     /// Jadi muka's edge pieces (earcups, scarf, hats) move with the face's
