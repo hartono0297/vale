@@ -633,7 +633,7 @@ html[data-mascot="octo"] .cat { --eye-dy: -12px; }
 .pick, .net button { min-height: 44px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; color: var(--text); font: inherit; font-size: .9375rem; font-weight: 500; cursor: pointer; }
 .pick:hover, .net button:hover { background: color-mix(in srgb, transparent, var(--text) 10%); }
 .pick[aria-pressed="true"], .net button[aria-pressed="true"] { background: var(--text); color: var(--bg); }
-/* Below 20em the Mascot group needs 250 px at 14 px padding; at 10 px it fits 280 px windows on one row. */
+/* Below 20em the buttons get 10 px padding. The four Mascot buttons need 326 px at 14 px padding and 294 at 10, so on a 280 to about 360 px phone the group wraps into two rows inside its rounded box (Download still sits where the fold rule allows). */
 @media (max-width: 19.99em) { .pick { padding: 0 10px; } }
 .coats { display: flex; gap: 0; justify-content: center; margin: 0 0 1.5rem; }
 .coat-chip { position: relative; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
