@@ -192,6 +192,8 @@ const EAR_LIFT: f32 = 0.6;
 
 const RASPBERRY: u32 = 0xD23F6A;
 const BOW_KNOT: u32 = 0xF07A9A;
+/// The bandana's dots; its cloth is `RASPBERRY`.
+const BANDANA_DOT: u32 = 0xF07A9A;
 const NAVY: u32 = 0x2F4A7A;
 const MUSTARD: u32 = 0xE0A526;
 const MUSTARD_DARK: u32 = 0xC48A18;
@@ -335,14 +337,15 @@ fn falk_band(y0: f32, y1: f32) -> Vec<Seg> {
 /// The pieces of `accessory` on mascot `m`, each with what it moves with, in
 /// paint order. The cat's seven keep their own geometry; the falk and the
 /// octopus wear the same things placed on their anchors (the mockup's
-/// `accessory()`), and all three wear the headphone, the sailor cap and the
-/// bow tie.
+/// `accessory()`), and all of them wear the headphone, the sailor cap, the
+/// bow tie and the bandana.
 pub fn pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
     match accessory {
         CatAccessory::None => vec![],
-        CatAccessory::Headphone | CatAccessory::Sailor | CatAccessory::Bowtie => {
-            new_pieces(m, accessory)
-        }
+        CatAccessory::Headphone
+        | CatAccessory::Sailor
+        | CatAccessory::Bowtie
+        | CatAccessory::Bandana => new_pieces(m, accessory),
         _ if m == Mascot::Cat => cat_pieces(accessory),
         _ => mascot_pieces(m, accessory),
     }
@@ -414,7 +417,14 @@ fn new_pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
                 edge: None,
             }),
         ],
-        CatAccessory::Bowtie => {
+        // The bandana is a placeholder (the bow tie's pieces in raspberry)
+        // until track B draws the real neckerchief.
+        CatAccessory::Bowtie | CatAccessory::Bandana => {
+            let (cloth, knot) = if accessory == CatAccessory::Bandana {
+                (RASPBERRY, BANDANA_DOT)
+            } else {
+                (NAVY, TIE_KNOT)
+            };
             let (x, y) = a.tie;
             let wing = |s: f32| {
                 head(Piece::Shape {
@@ -424,7 +434,7 @@ fn new_pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
                         To(x + s * 6.0, y + 3.6),
                         Close,
                     ],
-                    fill: fixed(NAVY),
+                    fill: fixed(cloth),
                     edge: Some(1.2),
                 })
             };
@@ -435,7 +445,7 @@ fn new_pieces(m: Mascot, accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
                     cx: x,
                     cy: y,
                     r: 1.6,
-                    tone: fixed(TIE_KNOT),
+                    tone: fixed(knot),
                 }),
             ]
         }
@@ -599,7 +609,8 @@ fn cat_pieces(accessory: CatAccessory) -> Vec<(Anchor, Piece)> {
         CatAccessory::None
         | CatAccessory::Headphone
         | CatAccessory::Sailor
-        | CatAccessory::Bowtie => vec![],
+        | CatAccessory::Bowtie
+        | CatAccessory::Bandana => vec![],
         CatAccessory::Glasses => vec![
             (
                 Anchor::Eyes,
@@ -1062,12 +1073,12 @@ impl FacePiece {
 
 /// Half the box (across, down), in grid units from the eyes' centre, that
 /// the face's marks and the pieces of `accessory` worn on the face (the
-/// glasses, the bow tie) stay in, edges aside (`geometry::face_scale` keeps
-/// room for those). The corner pieces sit outside it, in the notch's corner,
+/// glasses, the bow tie and the bandana) stay in, edges aside
+/// (`geometry::face_scale` keeps room for those). The corner pieces sit outside it, in the notch's corner,
 /// so they never make the face smaller.
 pub fn face_half(accessory: CatAccessory) -> (f32, f32) {
     match accessory {
-        CatAccessory::Bowtie => (FACE_HALF_W, FACE_HALF_H_TIE),
+        CatAccessory::Bowtie | CatAccessory::Bandana => (FACE_HALF_W, FACE_HALF_H_TIE),
         _ => (FACE_HALF_W, FACE_HALF_H),
     }
 }
@@ -1108,6 +1119,7 @@ pub fn face_wears(accessory: CatAccessory, kind: ShapeKind) -> bool {
             accessory,
             CatAccessory::Glasses
                 | CatAccessory::Bowtie
+                | CatAccessory::Bandana
                 | CatAccessory::Headphone
                 | CatAccessory::Nightcap
                 | CatAccessory::Crown
@@ -1161,7 +1173,7 @@ pub fn face_pieces(
         CatAccessory::Glasses => head(accessory)
             .map(|p| make(p, (32.0, 40.0), unit, 0.0, eyes, FaceAnchor::Eyes, false))
             .collect(),
-        CatAccessory::Bowtie => {
+        CatAccessory::Bowtie | CatAccessory::Bandana => {
             let at = (eyes.0, eyes.1 + FACE_TIE_DY * unit);
             head(accessory)
                 .map(|p| {
@@ -2253,10 +2265,28 @@ mod tests {
         }
     }
 
+    /// Foundation placeholder: track B draws the real neckerchief and
+    /// replaces this test.
+    #[test]
+    fn the_bandana_placeholder_is_the_bow_tie_in_raspberry() {
+        for &m in Mascot::ALL {
+            let b = pieces(m, CatAccessory::Bandana);
+            assert_eq!(bounds_of(&b), bounds_of(&pieces(m, CatAccessory::Bowtie)), "{m:?}");
+            assert!(b.iter().all(|(a, _)| *a == Anchor::Head), "{m:?}");
+            assert!(
+                b.iter().any(|(_, p)| matches!(p, Piece::Shape { fill: Tone::Fixed(RASPBERRY), .. })),
+                "{m:?}"
+            );
+        }
+        assert_eq!(face_half(CatAccessory::Bandana), face_half(CatAccessory::Bowtie));
+        assert!(face_wears(CatAccessory::Bandana, ShapeKind::MediaLyric));
+        assert_eq!(CatAccessory::from_name("bandana"), Some(CatAccessory::Bandana));
+    }
+
     #[test]
     fn every_accessory_has_pieces_on_the_right_anchor() {
         assert!(pieces(Mascot::Cat, CatAccessory::None).is_empty());
-        assert_eq!(CatAccessory::ALL.len(), 10);
+        assert_eq!(CatAccessory::ALL.len(), 11);
         for &a in &CatAccessory::ALL[1..] {
             assert!(!pieces(Mascot::Cat, a).is_empty(), "{a:?}");
             assert!(
@@ -2509,7 +2539,7 @@ mod tests {
                 assert!(Rc::ptr_eq(&built, &p.extras(m, a)), "{m:?} {a:?} is kept");
             }
         }
-        assert_eq!(p.extras.borrow().len(), 36);
+        assert_eq!(p.extras.borrow().len(), 40);
     }
 
     /// A literal copy of the cat's pieces before the mascots arrived.
@@ -2520,7 +2550,8 @@ mod tests {
             CatAccessory::None
             | CatAccessory::Headphone
             | CatAccessory::Sailor
-            | CatAccessory::Bowtie => vec![],
+            | CatAccessory::Bowtie
+            | CatAccessory::Bandana => vec![],
             CatAccessory::Glasses => vec![
                 (
                     Anchor::Eyes,

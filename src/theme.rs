@@ -116,7 +116,7 @@ named_enum! {
 
 named_enum! {
     /// What the notch cat wears.
-    CatAccessory { None, Glasses, Bow, Nightcap, Scarf, Flower, Crown, Headphone, Sailor, Bowtie }
+    CatAccessory { None, Glasses, Bow, Nightcap, Scarf, Flower, Crown, Headphone, Sailor, Bowtie, Bandana }
 }
 
 named_enum! {
@@ -947,7 +947,7 @@ mod tests {
         let names: Vec<_> = CatAccessory::ALL.iter().map(|a| a.name()).collect();
         assert_eq!(
             names,
-            ["None", "Glasses", "Bow", "Nightcap", "Scarf", "Flower", "Crown", "Headphone", "Sailor", "Bowtie"]
+            ["None", "Glasses", "Bow", "Nightcap", "Scarf", "Flower", "Crown", "Headphone", "Sailor", "Bowtie", "Bandana"]
         );
     }
 
@@ -996,7 +996,7 @@ mod tests {
         assert_eq!(Surface::from_name("Black"), Some(Surface::Espresso));
         assert_eq!(CatColor::default(), CatColor::Terracotta);
         assert_eq!(CatAccessory::default(), CatAccessory::None);
-        assert_eq!(CatAccessory::ALL.len(), 10);
+        assert_eq!(CatAccessory::ALL.len(), 11);
     }
 
     #[test]

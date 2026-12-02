@@ -2858,6 +2858,7 @@ pub fn accessory_key(v: CatAccessory) -> Key {
         CatAccessory::Headphone => Key::AccHeadphone,
         CatAccessory::Sailor => Key::AccSailor,
         CatAccessory::Bowtie => Key::AccBowtie,
+        CatAccessory::Bandana => Key::AccBandana,
     }
 }
 
@@ -3744,7 +3745,7 @@ const ACC_ROW_GAP: f32 = BLOCK_PAD;
 /// The least room between two accessory tiles in one row; below it they
 /// wrap into rows of `ACC_PER_ROW`.
 const ACC_GAP_MIN: f32 = GAP;
-const ACC_PER_ROW: usize = 5;
+const ACC_PER_ROW: usize = 6;
 /// The "Maskot" row: its tiles with 12 px above and below.
 const MASCOT_ROW_H: f32 = ACC_TILE + 24.0;
 
@@ -3776,7 +3777,7 @@ fn cat_page(b: &mut Builder, s: &State) {
 
     let on = s.robot;
     titled(b, Key::GroupCat);
-    // The accessories wrap when the ten do not fit the card's width.
+    // The accessories wrap when the eleven do not fit the card's width.
     let tiles = CatAccessory::ALL;
     let span = b.g.right - (b.g.content_x + INSET);
     let per_row = accessory_per_row(span, tiles.len());
@@ -12733,8 +12734,8 @@ mod tests {
                         .any(|c| matches!(c, Control::SurfaceSwatches { .. })),
                     "the base color is picked in Tampilan only"
                 );
-                // "Aksesori": a tile for each of the ten, Tanpa first, the
-                // chosen one marked, in rows of five inside the card.
+                // "Aksesori": a tile for each of the eleven, Tanpa first, the
+                // chosen one marked, in rows of six inside the card.
                 let (tiles, chosen) = l
                     .controls
                     .iter()
@@ -12760,7 +12761,7 @@ mod tests {
                         Some(Hit::CatAccessory(*v))
                     );
                 }
-                for (row, five) in tiles.chunks(5).enumerate() {
+                for (row, five) in tiles.chunks(ACC_PER_ROW).enumerate() {
                     for (_, r) in five {
                         assert_eq!(r.y, five[0].1.y, "row {row}");
                     }
@@ -12768,9 +12769,9 @@ mod tests {
                         assert!(pair[0].1.right() < pair[1].1.x, "apart");
                     }
                 }
-                assert!(tiles[5].1.y >= tiles[0].1.bottom() + 12.0, "the second row below");
+                assert!(tiles[6].1.y >= tiles[0].1.bottom() + 12.0, "the second row below");
                 // The columns line up.
-                assert_eq!(tiles[5].1.x, tiles[0].1.x);
+                assert_eq!(tiles[6].1.x, tiles[0].1.x);
                 assert!(
                     l.texts
                         .iter()
@@ -12882,7 +12883,7 @@ mod tests {
                         _ => None,
                     });
                     assert_eq!(selected, Some(s.coat()));
-                    assert_eq!(accessory_tiles(&l).len(), 10);
+                    assert_eq!(accessory_tiles(&l).len(), 11);
                     assert_no_overlap(&l.controls);
                     assert_inside_cards(&l);
                     // A click on a tile picks that mascot, on a swatch that coat.
@@ -12911,20 +12912,17 @@ mod tests {
                         })
                         .expect("the toggle");
                     assert!(tiles[0].1.bottom() < robot.y);
-                    // The accessories: rows of at most five where ten do not
-                    // fit, one row where they do.
+                    // The accessories: eleven tiles, 6 + 5 where they do not
+                    // fit one row, never an orphan.
                     let acc = accessory_tiles(&l);
                     let mut rows: Vec<f32> = acc.iter().map(|(_, r)| r.y).collect();
                     rows.dedup();
+                    let per_row: Vec<usize> =
+                        rows.iter().map(|y| acc.iter().filter(|(_, r)| r.y == *y).count()).collect();
                     if w == CLIENT_W {
-                        assert_eq!(rows.len(), 2);
+                        assert_eq!(per_row, [6, 5]);
                     } else {
-                        assert_eq!(rows.len(), 1);
-                    }
-                    if rows.len() > 1 {
-                        for y in &rows {
-                            assert!(acc.iter().filter(|(_, r)| r.y == *y).count() <= 5);
-                        }
+                        assert_eq!(per_row, [11]);
                     }
                     // Off: the tiles fade and take no clicks.
                     let off = layout_for(State { robot: false, ..s }, Section::Cat, w, h);
@@ -14035,7 +14033,7 @@ mod tests {
                 .controls
                 .iter()
                 .find_map(|c| match c {
-                    // The last tile: ten tiles may wrap into two rows.
+                    // The last tile: eleven tiles may wrap into two rows.
                     Control::AccessoryTiles { items, .. } => items.last().map(|i| i.1),
                     _ => None,
                 })

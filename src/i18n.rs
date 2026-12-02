@@ -1325,6 +1325,7 @@ keys! {
     AccHeadphone => "Headphone", "Headphones";
     AccSailor => "Topi pelaut", "Sailor cap";
     AccBowtie => "Dasi kupu-kupu", "Bow tie";
+    AccBandana => "Bandana", "Bandana";
     CatFollow => "Ikuti kursor", "Follow the pointer";
     CatFollowDesc => "Kepala dan mata menoleh ke kursor", "Head and eyes turn toward the pointer";
     CatPeek => "Mengecil jadi mata", "Shrink to eyes";
@@ -5431,6 +5432,7 @@ mod tests {
         assert_eq!(both(Key::CorgiColorKrem), ["Krem", "Cream"]);
         assert_eq!(both(Key::AccSailor), ["Topi pelaut", "Sailor cap"]);
         assert_eq!(both(Key::AccBowtie), ["Dasi kupu-kupu", "Bow tie"]);
+        assert_eq!(both(Key::AccBandana), ["Bandana", "Bandana"]);
         assert_eq!(text(Lang::Id, Key::AccHeadphone), "Headphone");
         assert_eq!(both(Key::SurfaceAuto), ["Ikuti maskot", "Match mascot"]);
         // The sticky notes' peek stays the cat's.
