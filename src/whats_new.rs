@@ -16,6 +16,21 @@ pub struct Entry {
 /// Newest first. Add the entry for a version before bumping it.
 pub static ENTRIES: &[Entry] = &[
     Entry {
+        version: "5.7.0",
+        id: &[
+            "Maskot keempat: Corgi. Pilih di Pengaturan → Maskot.",
+            "Bulu corgi: Jeruk, Karamel, Merle biru atau Krem. Telinganya berkibas saat senang.",
+            "Corgi punya tiga cerita sendiri di sekitar notch.",
+            "Aksesori baru untuk semua maskot: Bandana.",
+        ],
+        en: &[
+            "A fourth mascot: the Corgi. Pick it in Settings → Mascot.",
+            "Corgi coats: Orange, Caramel, Blue merle or Cream. Its ears flap when it's happy.",
+            "The Corgi has three stories of its own around the notch.",
+            "A new accessory for every mascot: the Bandana.",
+        ],
+    },
+    Entry {
         version: "5.6.4",
         id: &[
             "Jam 01.00 sampai 04.00 maskot menguap dan mengajakmu tidur (Pengaturan → Maskot).",
