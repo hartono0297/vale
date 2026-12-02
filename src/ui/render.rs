@@ -1116,6 +1116,10 @@ pub struct Renderer {
     /// The closed island's content is being painted: the mascot's halo
     /// checks `notch_grad` (never the panel's mascot).
     notch_halo: std::cell::Cell<bool>,
+/// What the island's glass shows under the mascot on this frame (the
+/// tinted backdrop of a small state, the worst plate on the panel); `None`
+/// off glass. A pale coat gets a thin dark edge there, not the halo.
+glass_behind: std::cell::Cell<Option<u32>>,
     /// A story's share of the mascot's halo (`paint_story_mascot`), 1
     /// otherwise; Gradasi's halo is scaled by it like the see-through one.
     halo_scale: std::cell::Cell<f32>,
@@ -1454,6 +1458,7 @@ impl Renderer {
                 legible: std::cell::Cell::new(0.0),
                 notch_grad: std::cell::Cell::new(None),
                 notch_halo: std::cell::Cell::new(false),
+glass_behind: std::cell::Cell::new(None),
                 halo_scale: std::cell::Cell::new(1.0),
                 bottoms: std::cell::Cell::new(None),
                 cat: std::cell::Cell::new(CatLook::default()),
@@ -2908,6 +2913,10 @@ impl Renderer {
     /// (`legible`), or under Gradasi a coat under 3:1 on the island's bottom
     /// colour gets it in full, scaled by a story's share (`halo_scale`).
     fn halo_strength(&self) -> f32 {
+        // On light glass the dark halo gives way to the thin edge.
+        if self.glass_behind.get().is_some() {
+            return 0.0;
+        }
         let look = self.cat.get();
         let on_tint = self.notch_halo.get()
             && self.notch_grad.get().is_some_and(|g| {
@@ -2953,6 +2962,7 @@ impl Renderer {
         self.face.set(None);
         self.notch_grad.set(None);
         self.notch_halo.set(false);
+        self.glass_behind.set(None);
         self.halo_scale.set(1.0);
         painted
     }
@@ -3072,6 +3082,11 @@ impl Renderer {
             if let Some((g, _)) = light {
                 let panel = theme::glass_palette(g.accent);
                 self.plates_on.set(g.panel);
+                self.glass_behind.set(Some(if g.panel {
+                    glass::worst_plate()
+                } else {
+                    mix(darkest, notch_colour::CREAM, g.tint)
+                }));
                 self.palette = if g.panel {
                     panel
                 } else {
@@ -4229,6 +4244,14 @@ impl Renderer {
                 }
             }
         }
+        // On light glass a coat under 3:1 on what is behind gets a thin
+        // ink edge round its silhouette (the painters stroke it).
+        let look = self.cat.get();
+        let edge = self
+            .glass_behind
+            .get()
+            .is_some_and(|behind| notch_colour::needs_glass_edge(look.head_rgb(), behind));
+        self.robot.set_edge(edge);
         self.robot.paint(
             &target.rt,
             &target.brush,
@@ -4236,8 +4259,9 @@ impl Renderer {
             robot.expr,
             robot.pose,
             alpha,
-            self.cat.get(),
+            look,
         );
+        self.robot.set_edge(false);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8846,6 +8870,42 @@ mod tests {
         let dark = theme::island(Accent::default(), theme::Surface::Espresso);
         assert_eq!(palette_on(Some(on_glass(0.5, 0.2, true))), dark);
         assert_eq!(palette_on(None), dark);
+    }
+
+    /// A mascot of `look` in a 40 dip square at (20, 4) over white, painted
+    /// with `behind` as the glass colour under it; the darkest pixel along a
+    /// row through the head's left half (the eyes are right of it), from 8 dip
+    /// left of the square.
+    fn darkest_on_the_head_row(look: CatLook, behind: Option<u32>) -> u32 {
+        let mut r = renderer();
+        r.cat.set(look);
+        r.glass_behind.set(behind);
+        let area = Rect { x: 20.0, y: 4.0, w: 40.0, h: 40.0 };
+        let px = painted(&mut r, (80.0, 48.0), |r| {
+            r.set_color(0xFFFFFF, 1.0);
+            let target = r.target.as_ref().unwrap();
+            unsafe { target.rt.FillRectangle(&d2d_rect(Rect { x: 0.0, y: 0.0, w: 80.0, h: 48.0 }), &target.brush) };
+            let robot = RobotFrame { expr: Expr::Idle, pose: Pose::default() };
+            r.paint_robot_at(area, robot, 1.0);
+        });
+        let y = area.y + area.h * 0.62;
+        (0..20)
+            .map(|i| rgb_at(&px, r.scale, area.x - 8.0 + i as f32, y))
+            .map(|c| (c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF))
+            .min()
+            .unwrap()
+            / 3
+    }
+
+    #[test]
+    fn a_pale_corgi_gets_a_dark_edge_on_light_glass_only() {
+        use crate::theme::{CorgiColor, Mascot};
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Krem, ..CatLook::default() };
+        let behind = mix(0xFFFFFF, notch_colour::CREAM, 0.25);
+        let edged = darkest_on_the_head_row(look, Some(behind));
+        let bare = darkest_on_the_head_row(look, None);
+        assert!(edged < 0x98, "an ink edge darker than the glass: {edged:02X}");
+        assert!(bare > 0xB8, "no edge off glass: {bare:02X}");
     }
 
     #[test]
