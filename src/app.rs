@@ -10423,8 +10423,9 @@ impl GlassSmooth {
 /// The least time between two frames of a polarity crossfade that runs alone.
 /// Each fade frame paints the island twice (old glass and new), which over a
 /// moving backdrop is most of Kaca's CPU at the display's rate; 30 fps is
-/// smooth for a 180 ms crossfade.
-const FADE_FRAME_MS: u64 = 33;
+/// smooth for a 180 ms crossfade. 30, not 33: at 60 Hz every second tick
+/// lands near 33.3 ms, and one a little early must not wait a third tick.
+const FADE_FRAME_MS: u64 = 30;
 
 /// Whether a clock tick draws. Only a crossfade that nothing else animates
 /// (`fade_only`) waits for `FADE_FRAME_MS` since the last frame (`since_last`,
@@ -16130,6 +16131,8 @@ mod tests {
         let ms = |n| Some(Duration::from_millis(n));
         assert!(!fade_frame_due(true, false, ms(20)));
         assert!(fade_frame_due(true, false, ms(33)));
+        // A 60 Hz tick a little early on its 33.3 ms second step still draws.
+        assert!(fade_frame_due(true, false, ms(32)));
         assert!(fade_frame_due(true, false, None));
         assert!(fade_frame_due(true, true, ms(5)));
         assert!(fade_frame_due(false, false, ms(5)));
