@@ -30,9 +30,10 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1AlphaMask, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1CreateFactory,
-    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    CLSID_D2D1AlphaMask, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device,
+    ID2D1DeviceContext, ID2D1Factory1,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
@@ -251,16 +252,10 @@ impl Live {
     /// Composes onto `hwnd`, which must have no other composition target.
     /// The glass starts hidden until `set_mask`.
     pub fn new(hwnd: HWND, size: SIZE) -> Result<Live> {
-        // Without it the host backdrop brush draws nothing on this window.
-        let on = BOOL(1);
-        unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_HOSTBACKDROPBRUSH,
-                &on as *const BOOL as *const _,
-                size_of::<BOOL>() as u32,
-            )
-        }?;
+        if size.cx <= 0 || size.cy <= 0 {
+            return Err(E_INVALIDARG.into());
+        }
+        use_host_backdrop(hwnd)?;
         let gpu = Gpu::new()?;
         let compositor = Compositor::new()?;
         let graphics = unsafe {
@@ -344,6 +339,7 @@ impl Live {
     pub fn rebuild(&mut self, hwnd: HWND) -> Result<()> {
         // A window takes one target at a time: the old one goes first.
         self.tree = None;
+        use_host_backdrop(hwnd)?;
         self.tree = Some(Tree::build(
             &self.compositor,
             &self.graphics,
@@ -359,8 +355,8 @@ impl Live {
     }
 
     fn resize(&mut self, size: SIZE) -> Result<()> {
-        let tree = tree(&self.tree)?;
-        for surface in [&tree.content_surface, &tree.mask_surface] {
+        let current = tree(&self.tree)?;
+        for surface in [&current.content_surface, &current.mask_surface] {
             unsafe {
                 surface
                     .cast::<ICompositionDrawingSurfaceInterop>()?
@@ -370,9 +366,10 @@ impl Live {
         (self.content_upload, self.mask_upload) = self.gpu.uploads(size)?;
         self.size = size;
         self.whole = true;
-        // The kept mask no longer fits; the caller sends a new one.
+        // The kept mask no longer fits, so the glass hides until the caller
+        // sends a new one.
         self.mask = None;
-        Ok(())
+        tree(&self.tree)?.backdrop.SetIsVisible(false)
     }
 
     /// New D3D/D2D devices for the same compositor. Every surface loses its
@@ -419,6 +416,19 @@ impl Live {
             bgra,
             self.size,
             whole,
+        )
+    }
+}
+
+/// Lets the host backdrop brush draw on `hwnd`; without it the glass is empty.
+fn use_host_backdrop(hwnd: HWND) -> Result<()> {
+    let on = BOOL(1);
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_HOSTBACKDROPBRUSH,
+            &on as *const BOOL as *const _,
+            size_of::<BOOL>() as u32,
         )
     }
 }
@@ -477,13 +487,22 @@ fn upload(
         // The update rect lands at `offset` in the surface's shared atlas.
         dc.SetDpi(96.0, 96.0);
         dc.SetTransform(&Matrix3x2::translation(offset.x as f32, offset.y as f32));
+        let (w, h) = ((r - l) as f32, (b - t) as f32);
+        let area = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: w,
+            bottom: h,
+        };
+        // `Clear` ignores the transform and fills the whole clip, so without
+        // this it could wipe atlas pixels outside the update rect.
+        dc.PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_ALIASED);
         dc.Clear(Some(&D2D1_COLOR_F {
             r: 0.0,
             g: 0.0,
             b: 0.0,
             a: 0.0,
         }));
-        let (w, h) = ((r - l) as f32, (b - t) as f32);
         let source = D2D_RECT_F {
             left: l as f32,
             top: t as f32,
@@ -492,17 +511,13 @@ fn upload(
         };
         dc.DrawBitmap(
             bitmap,
-            Some(&D2D_RECT_F {
-                left: 0.0,
-                top: 0.0,
-                right: w,
-                bottom: h,
-            }),
+            Some(&area),
             1.0,
             D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
             Some(&source),
             None,
         );
+        dc.PopAxisAlignedClip();
         interop.EndDraw()
     }
 }
@@ -600,6 +615,20 @@ mod tests {
     }
 
     #[test]
+    fn live_refuses_an_empty_size() {
+        ensure_dispatcher_queue().unwrap();
+        let hwnd = hidden_window();
+        // Only meaningful where composition works at all.
+        if let Err(e) = Live::new(hwnd, SIZE { cx: 8, cy: 8 }) {
+            eprintln!("live: skipped, no composition here: {e}");
+        } else {
+            let empty = Live::new(hwnd, SIZE { cx: 0, cy: 8 });
+            assert_eq!(empty.err().map(|e| e.code()), Some(E_INVALIDARG));
+        }
+        unsafe { DestroyWindow(hwnd).unwrap() };
+    }
+
+    #[test]
     fn live_presents_and_masks_on_a_hidden_window() {
         ensure_dispatcher_queue().unwrap();
         let hwnd = hidden_window();
@@ -620,8 +649,11 @@ mod tests {
 
         let tall = SIZE { cx: 8, cy: 12 };
         let px = [0x80u8; 8 * 12 * 4];
+        live.set_mask(Some(&[0xFF; 8 * 8 * 4])).unwrap();
         live.present(&px, tall, (2, 2, 4, 4), 1.0).unwrap();
         assert_eq!(live.size, tall);
+        // The old mask does not fit the new size: the glass waits for a new one.
+        assert!(!live.tree.as_ref().unwrap().backdrop.IsVisible().unwrap());
         // A short buffer is refused before anything reads it.
         assert!(live.present(&px[..16], tall, (0, 0, 8, 12), 1.0).is_err());
 
