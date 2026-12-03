@@ -384,6 +384,12 @@ const TIMER_TYPING: usize = 40;
 /// never polls. 41 is the next id the other features leave alone.
 const TIMER_DISPLAYS: usize = 41;
 const DISPLAYS_MS: u32 = 600;
+/// One-shot, `REGION_SETTLE_MS` after a live frame whose click region still
+/// holds the frame before it (the last frame of a shrink): the region narrows
+/// to the frame on the window alone (`Renderer::settle_region`). The next
+/// live frame re-arms or cancels it. 71 is the next id no feature uses.
+const TIMER_REGION_SETTLE: usize = 71;
+const REGION_SETTLE_MS: u32 = 32;
 /// Repeating, 1 s: the Mixer page asks the audio thread for the volumes while
 /// it shows (`sync_mixer`). Nothing runs with the page shut.
 const TIMER_MIXER: usize = 26;
@@ -6534,6 +6540,12 @@ impl App {
             TIMER_BEHIND => self.on_behind_timer(),
             TIMER_POINTER => self.on_pointer_timer(),
             TIMER_TYPING => self.on_typing_timer(),
+            TIMER_REGION_SETTLE => {
+                let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_REGION_SETTLE) };
+                if let Some(win) = &self.win {
+                    self.renderer.settle_region(win);
+                }
+            }
             TIMER_MASCOT_PLAY => self.on_mascot_play_timer(),
             TIMER_MASCOT_HOUR => self.on_hour_timer(),
             TIMER_SLEEP_REMINDER => self.on_sleep_timer(),
@@ -8599,6 +8611,16 @@ impl App {
                 false
             }
         };
+        // Live: a region still wider than this frame narrows once frames stop.
+        if drawn && win.is_live() {
+            unsafe {
+                if self.renderer.region_settle_due() {
+                    SetTimer(Some(self.hwnd), TIMER_REGION_SETTLE, REGION_SETTLE_MS, None);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_REGION_SETTLE);
+                }
+            }
+        }
         self.eq_key = drawn.then_some(key);
         // The IME composes where the panel drew the caret.
         if focused && let (Some(input), Some(caret)) = (input, self.renderer.cli_caret()) {

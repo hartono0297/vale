@@ -122,11 +122,18 @@ impl Mask {
         out
     }
 
+    /// Width and height in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.rows.iter().all(|r| r.is_empty())
     }
 
     /// True when every run of `other` is covered by this mask.
+    #[cfg(test)]
     pub fn contains(&self, other: &Mask) -> bool {
         self.rows.iter().zip(&other.rows).all(|(mine, theirs)| {
             theirs.iter().all(|&(a, b)| mine.iter().any(|&(c, d)| c <= a && b <= d))

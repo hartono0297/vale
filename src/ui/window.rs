@@ -62,10 +62,6 @@ pub enum Present {
     Classic(&'static str),
 }
 
-/// Live presenting waits for `Renderer::present` to draw through `Live`;
-/// until then a live window would show nothing.
-const LIVE_READY: bool = false;
-
 /// The choice between composition and classic: `force_classic` (the
 /// `DI_FORCE_CLASSIC` escape hatch) wins, then whether composition could be
 /// set up. The caller logs the error.
@@ -134,9 +130,6 @@ impl IslandWindow {
             let mut live = None;
             let mut hwnd = None;
             let mut mode = present_mode(force, Ok(()));
-            if matches!(mode, Present::Live) && !LIVE_READY {
-                mode = Present::Classic("composition not wired yet");
-            }
             if matches!(mode, Present::Live) {
                 match live::ensure_dispatcher_queue()
                     .and_then(|()| Self::create_live(&make, classic_style, size))

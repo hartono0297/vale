@@ -89,6 +89,7 @@ use super::robot::{
     face_pose_in, face_unit,
 };
 use super::shelf_motion::ShelfMotion;
+use super::live_mask::{Mask, upload_rect};
 use super::window::IslandWindow;
 use crate::audio::MixerRow;
 use crate::calendar::CalendarSnapshot;
@@ -983,8 +984,9 @@ pub struct FolderMenuView {
 }
 
 /// Draws the island into an offscreen premultiplied DIB and pushes it to the
-/// layered window. Pixels outside the shape stay alpha 0, so they are
-/// invisible and click-through.
+/// window: with `UpdateLayeredWindow` in classic mode, through `Live` in live
+/// mode. Pixels outside the shape stay alpha 0, so they are invisible and
+/// click-through (live mode keeps them out of the window region).
 pub struct Renderer {
     d2d: ID2D1Factory,
     wic: IWICImagingFactory,
@@ -1147,6 +1149,92 @@ pub struct Renderer {
     /// full redraw, written back after it; reused between frames.
     #[cfg(debug_assertions)]
     check_saved: Vec<u8>,
+    /// The window is presented live (`IslandWindow::is_live`), read at the
+    /// start of each draw: the compositor blurs what is behind the glass, so
+    /// the snapshot backdrop is neither needed nor painted.
+    live: bool,
+    /// Live: which pixels of the frame on the window are drawn (alpha above
+    /// 0); the click region is grown from it.
+    mask: Option<Mask>,
+    /// Live: the click region the window has now (`next_region`); `None`
+    /// before the first one or after one failed to apply.
+    applied: Option<Mask>,
+    /// Live: the opacity of the frame on the window.
+    live_opacity: f32,
+    /// Live: what the glass mask on the window was drawn for; `None` while
+    /// the glass is hidden.
+    glass_mask_key: Option<MaskKey>,
+    /// Live: a present failed, so the window's glass mask may not be the one
+    /// `glass_mask_key` says; the next frame sends (or hides) it anyway.
+    mask_stale: bool,
+    /// Live: the geometry this frame's glass was painted through, and its
+    /// key, noted by `paint_island_inner` for the glass mask.
+    glass_drawn: Option<(MaskKey, ID2D1Geometry)>,
+    /// The software target the glass mask is filled on, made once per size.
+    mask_target: Option<MaskTarget>,
+    /// Live: when presenting last failed and the composition tree could not
+    /// be rebuilt; the next try waits `LIVE_RETRY` from then.
+    live_broken: Option<Instant>,
+    /// A live presenting failure was logged; later ones are not.
+    live_logged: bool,
+}
+
+/// What a glass mask was drawn for: the same key draws the same mask. A
+/// played (mascot) outline changes every frame, so a key with `played` never
+/// matches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MaskKey {
+    style: Style,
+    /// The shape's x, y, w, h and radius, as bits.
+    shape: [u32; 5],
+    /// The Notch's shoulder depth, as bits (it follows the glass share).
+    shoulder: u32,
+    played: bool,
+    scale: u32,
+    size: SIZE,
+}
+
+impl MaskKey {
+    fn matches(self, other: Option<MaskKey>) -> bool {
+        !self.played && other == Some(self)
+    }
+}
+
+/// The glass mask's own target: a software target on a WIC bitmap, like
+/// `Target`, with one white brush.
+struct MaskTarget {
+    rt: ID2D1RenderTarget,
+    bitmap: IWICBitmap,
+    size: SIZE,
+    brush: ID2D1SolidColorBrush,
+}
+
+/// What a live present does to the glass mask on the window.
+enum GlassMask {
+    /// Leave it: it was drawn for this frame's key.
+    Same,
+    /// Draw this one (full-window premultiplied BGRA).
+    Show(Vec<u8>),
+    /// Hide the glass.
+    Hide,
+}
+
+/// How long a broken composition tree waits before the next rebuild.
+const LIVE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The click region a live frame puts on the window: this frame's drawn
+/// pixels and the previous frame's, each grown by a pixel, so a pixel drawn
+/// in either keeps taking clicks while the compositor catches up. Nothing at
+/// opacity 0, which is invisible and click-through.
+fn next_region(prev: Option<&Mask>, this: &Mask, opacity: f32) -> Mask {
+    let grown = this.grown();
+    if opacity <= 0.0 {
+        return Mask::empty(grown.size().0, grown.size().1);
+    }
+    match prev {
+        Some(prev) if prev.size() == this.size() => grown.union(&prev.grown()),
+        _ => grown,
+    }
 }
 
 struct Fonts {
@@ -1457,6 +1545,16 @@ impl Renderer {
                 plate_log: std::cell::RefCell::new(Vec::new()),
                 #[cfg(debug_assertions)]
                 check_saved: Vec::new(),
+                live: false,
+                mask: None,
+                applied: None,
+                live_opacity: 0.0,
+                glass_mask_key: None,
+                mask_stale: false,
+                glass_drawn: None,
+                mask_target: None,
+                live_broken: None,
+                live_logged: false,
             })
         }
     }
@@ -1511,6 +1609,7 @@ impl Renderer {
         opacity: f32,
     ) -> Result<()> {
         let opacity = opacity.clamp(0.0, 1.0);
+        self.live = win.is_live();
         self.palette = frame.palette;
         let origin = win.origin();
         self.win_origin = (origin.x, origin.y);
@@ -1552,16 +1651,19 @@ impl Renderer {
         Ok(())
     }
 
-    /// The glass this frame draws, with the backdrop under it: `None` off
-    /// glass, at share 0, or without a usable backdrop (then the island
-    /// draws as Solid). Its share and tints are cut to 0..=1.
-    fn glass_of(&self, frame: &Frame) -> Option<(GlassFrame, &Backdrop)> {
+    /// The glass this frame draws, with the usable backdrop held: `None`
+    /// off glass, at share 0, or in classic mode without a usable backdrop
+    /// (then the island draws as Solid). Live mode needs none: the
+    /// compositor blurs what is behind. Its share and tints are cut to 0..=1.
+    fn glass_of(&self, frame: &Frame) -> Option<(GlassFrame, Option<&Backdrop>)> {
         let g = frame.glass?;
-        let b = self.backdrop.as_deref()?;
+        let usable = |b: &&Backdrop| {
+            b.w > 0 && b.h > 0 && b.bgra.len() == b.w as usize * b.h as usize * 4
+        };
+        let b = self.backdrop.as_deref().filter(usable);
         let unit = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
         let share = unit(g.share);
-        let usable = b.w > 0 && b.h > 0 && b.bgra.len() == b.w as usize * b.h as usize * 4;
-        (share > 0.0 && usable).then_some((
+        (share > 0.0 && (self.live || b.is_some())).then_some((
             GlassFrame { share, tint: unit(g.tint), panel_tint: unit(g.panel_tint), ..g },
             b,
         ))
@@ -1624,7 +1726,11 @@ impl Renderer {
             cat: frame.cat,
             notch_style: frame.notch_style,
             notch_tint: frame.notch_tint,
-            glass_gen: glass.map_or(0, |(_, b)| b.generation),
+            // Live glass paints no snapshot, so a new one changes no pixel.
+            glass_gen: match glass {
+                Some((_, Some(b))) if !self.live => b.generation,
+                _ => 0,
+            },
             glass_share: glass.map_or(0.0, |(g, _)| g.share),
             style,
             halo: self.halo,
@@ -1638,8 +1744,12 @@ impl Renderer {
     /// for `Plan::Full`, only the dirty rect for `Plan::Dirty` (the surface
     /// size has not changed then, which a dirty rect needs). Returns whether
     /// the frame may be remembered as presented: false after a failed dirty
-    /// update, which falls back to the full one at once.
-    fn present(&self, win: &IslandWindow, opacity: f32, plan: Plan) -> Result<bool> {
+    /// update, which falls back to the full one at once. Live mode presents
+    /// through `present_live` instead.
+    fn present(&mut self, win: &IslandWindow, opacity: f32, plan: Plan) -> Result<bool> {
+        if self.live {
+            return self.present_live(win, opacity, plan);
+        }
         let surface = self
             .surface
             .as_ref()
@@ -1704,6 +1814,176 @@ impl Renderer {
         Ok(matches!(plan, Plan::Full))
     }
 
+    /// Live: uploads what `plan` redrew to the composition surface at
+    /// `opacity`, cuts the glass to this frame's island in the same commit,
+    /// and fits the click region to the drawn pixels (`next_region`).
+    /// Returns whether the frame may be remembered as presented: false while
+    /// the composition tree is broken, so the next frame is drawn in full.
+    fn present_live(&mut self, win: &IslandWindow, opacity: f32, plan: Plan) -> Result<bool> {
+        let glass = self.glass_mask_step()?;
+        let surface = self.surface.as_ref().expect("surface ensured by the caller");
+        let size = surface.size;
+        let (w, h) = (size.cx.max(0) as u32, size.cy.max(0) as u32);
+        // SAFETY: the DIB holds `w * h` BGRA pixels and lives as long as
+        // `surface`, which nothing below replaces; only this thread writes
+        // it, and not while the slice is read.
+        let bgra = unsafe {
+            std::slice::from_raw_parts(surface.bits as *const u8, w as usize * h as usize * 4)
+        };
+        let dirty = match plan {
+            Plan::Dirty(r) => Some((r.left, r.top, r.right, r.bottom)),
+            Plan::Full => None,
+        };
+        let rect = upload_rect(dirty, size.cx, size.cy);
+        if !self.show_live(win, bgra, size, rect, opacity, &glass) {
+            // Whatever the window shows now, the next sending puts it right.
+            self.mask_stale = true;
+            return Ok(false);
+        }
+        self.glass_mask_key = self.glass_drawn.take().map(|(key, _)| key);
+        self.mask_stale = false;
+        // The drawn pixels: only the uploaded rows changed on a dirty frame.
+        let prev = self.mask.take();
+        let this = match (&prev, plan) {
+            (Some(m), Plan::Dirty(_)) if m.size() == (w, h) => {
+                let mut m = m.clone();
+                m.update_rows(bgra, rect.1.max(0) as u32, rect.3.max(0) as u32);
+                m
+            }
+            _ => Mask::from_bgra(bgra, w, h),
+        };
+        let next = next_region(prev.as_ref(), &this, opacity);
+        self.mask = Some(this);
+        self.live_opacity = opacity;
+        self.apply_region(win, next);
+        Ok(true)
+    }
+
+    /// What this frame does to the glass mask: drawn again when the island
+    /// it is cut to changed (or a failure left it unsure), hidden once when
+    /// the glass goes.
+    fn glass_mask_step(&mut self) -> Result<GlassMask> {
+        let Some((key, island)) = self.glass_drawn.clone() else {
+            let shown = self.glass_mask_key.is_some() || self.mask_stale;
+            return Ok(if shown { GlassMask::Hide } else { GlassMask::Same });
+        };
+        if !self.mask_stale && key.matches(self.glass_mask_key) {
+            return Ok(GlassMask::Same);
+        }
+        self.glass_mask_px(&island, key.size).map(GlassMask::Show)
+    }
+
+    /// Sends the frame and the glass mask to `Live`. Any failure other than
+    /// a lost device (which `Live` mends itself) drops the composition tree
+    /// and builds it again on the same window, then sends again: the new
+    /// surface takes the whole frame. A tree that cannot be rebuilt is tried
+    /// again on a later frame, at most once per `LIVE_RETRY`. True when the
+    /// frame is on the window.
+    fn show_live(
+        &mut self,
+        win: &IslandWindow,
+        bgra: &[u8],
+        size: SIZE,
+        rect: (i32, i32, i32, i32),
+        opacity: f32,
+        glass: &GlassMask,
+    ) -> bool {
+        let Some(mut live) = win.live() else {
+            return false;
+        };
+        let now = Instant::now();
+        let send = |live: &mut super::live::Live| -> Result<()> {
+            live.present(bgra, size, rect, opacity)?;
+            match glass {
+                GlassMask::Same => Ok(()),
+                GlassMask::Show(mask) => live.set_mask(Some(mask)),
+                GlassMask::Hide => live.set_mask(None),
+            }
+        };
+        let sent = match self.live_broken {
+            Some(at) if now.duration_since(at) < LIVE_RETRY => return false,
+            Some(_) => live.rebuild(win.hwnd()).and_then(|()| send(&mut live)),
+            None => send(&mut live).or_else(|error| {
+                self.log_live(&error);
+                live.rebuild(win.hwnd()).and_then(|()| send(&mut live))
+            }),
+        };
+        match sent {
+            Ok(()) => {
+                self.live_broken = None;
+                true
+            }
+            Err(error) => {
+                self.log_live(&error);
+                self.live_broken = Some(now);
+                false
+            }
+        }
+    }
+
+    /// Logs the first live presenting failure only: a broken tree retried
+    /// every second would fill the log.
+    fn log_live(&mut self, error: &windows::core::Error) {
+        if !std::mem::replace(&mut self.live_logged, true) {
+            eprintln!("vale: live present failed, rebuilding: {error}");
+        }
+    }
+
+    /// Puts `next` on the window as its click region, unless it is there.
+    fn apply_region(&mut self, win: &IslandWindow, next: Mask) {
+        if self.applied.as_ref() == Some(&next) {
+            return;
+        }
+        // A region that failed to apply is tried again by the next frame.
+        self.applied = win.set_region(Some(&next.rects())).then_some(next);
+    }
+
+    /// The click region once nothing moves: this frame's own, alone.
+    fn settled(&self) -> Option<Mask> {
+        self.mask.as_ref().map(|m| next_region(None, m, self.live_opacity))
+    }
+
+    /// Live: the region on the window is wider than the frame's own (the
+    /// last frame of a shrink keeps the one before it), so `settle_region`
+    /// should run soon.
+    pub fn region_settle_due(&self) -> bool {
+        self.settled().is_some_and(|s| self.applied.as_ref() != Some(&s))
+    }
+
+    /// Live: narrows the click region to the frame on the window alone
+    /// (nothing at opacity 0); the app runs it a moment after the last frame.
+    pub fn settle_region(&mut self, win: &IslandWindow) {
+        if let Some(next) = self.settled() {
+            self.apply_region(win, next);
+        }
+    }
+
+    /// The glass mask for `island` on a window of `size`: the geometry filled
+    /// white, anti-aliased like the glass painted through it, as packed
+    /// premultiplied BGRA rows.
+    fn glass_mask_px(&mut self, island: &ID2D1Geometry, size: SIZE) -> Result<Vec<u8>> {
+        if !self.mask_target.as_ref().is_some_and(|t| t.size == size) {
+            self.mask_target = None;
+            let (bitmap, rt) = self.wic_target(size)?;
+            let brush = unsafe { rt.CreateSolidColorBrush(&color(0xFFFFFF, 1.0), None) }?;
+            self.mask_target = Some(MaskTarget { rt, bitmap, size, brush });
+        }
+        let t = self.mask_target.as_ref().expect("mask target ensured above");
+        let drawn = unsafe {
+            t.rt.SetDpi(96.0 * self.scale, 96.0 * self.scale);
+            t.rt.BeginDraw();
+            t.rt.Clear(Some(&color(0, 0.0)));
+            t.rt.FillGeometry(island, &t.brush, None);
+            t.rt.EndDraw(None, None)
+        };
+        if let Err(error) = drawn {
+            // A lost target is made again by the next frame.
+            self.mask_target = None;
+            return Err(error);
+        }
+        read_bitmap(&t.bitmap, size)
+    }
+
     /// `--demo-robot`'s sheet (studio-robot.html page 2): the ten faces at
     /// 48 px with their names, then a blink, the notch sizes (48, 32, 26,
     /// 20 px) and three faces at 26 px, on a dark card filling the window.
@@ -1717,6 +1997,9 @@ impl Renderer {
     ) -> Result<()> {
         self.palette = palette;
         self.scale = win.scale();
+        self.live = win.is_live();
+        // No island, so no glass: a live window hides it.
+        self.glass_drawn = None;
         self.regions = HitRegions::default();
         self.invalidate();
         self.ensure_surface(win.size())?;
@@ -2280,9 +2563,10 @@ impl Renderer {
         }
         self.surface = None;
         // The new surface is empty, and the target (and every bitmap made on
-        // it) was sized for the old one.
+        // it) was sized for the old one; so was the live drawn-pixel mask.
         self.drop_target();
         self.invalidate();
+        self.mask = None;
         self.surface = Some(Self::make_surface(size)?);
         Ok(())
     }
@@ -2335,24 +2619,8 @@ impl Renderer {
         if self.target.is_some() {
             self.drop_target();
         }
-        // Software rendering: the canvas is tiny and GDI-bound anyway, and it
-        // keeps GPU drivers out of the idle working set.
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            ..Default::default()
-        };
+        let (bitmap, rt) = self.wic_target(size)?;
         unsafe {
-            let bitmap = self.wic.CreateBitmap(
-                size.cx as u32,
-                size.cy as u32,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapCacheOnLoad,
-            )?;
-            let rt = self.d2d.CreateWicBitmapRenderTarget(&bitmap, &props)?;
             // Layered windows cannot use ClearType: it has no alpha channel.
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = rt.CreateSolidColorBrush(&color(self.palette.text, 1.0), None)?;
@@ -2373,6 +2641,30 @@ impl Renderer {
             });
         }
         Ok(())
+    }
+
+    /// A software render target on a new 32 bpp premultiplied BGRA WIC
+    /// bitmap of `size`. Software rendering: the canvas is tiny and GDI-bound
+    /// anyway, and it keeps GPU drivers out of the idle working set.
+    fn wic_target(&self, size: SIZE) -> Result<(IWICBitmap, ID2D1RenderTarget)> {
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let bitmap = self.wic.CreateBitmap(
+                size.cx as u32,
+                size.cy as u32,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapCacheOnLoad,
+            )?;
+            let rt = self.d2d.CreateWicBitmapRenderTarget(&bitmap, &props)?;
+            Ok((bitmap, rt))
+        }
     }
 
     fn paint(
@@ -2403,6 +2695,8 @@ impl Renderer {
         plan: Plan,
     ) -> Result<()> {
         self.ensure_target(size)?;
+        // Noted again by the island's paint when its glass shows.
+        self.glass_drawn = None;
         let target = self.target.as_ref().expect("target ensured above");
         let rt = &target.rt;
         unsafe {
@@ -3049,8 +3343,23 @@ impl Renderer {
             }),
             None => None,
         };
+        // Live: the compositor's blur shows through what the glass leaves
+        // see-through, cut by a mask of this same geometry, so the snapshot
+        // stays out and the mask's edge is this one.
         if let Some(island) = &glass_island {
-            self.paint_backdrop(island)?;
+            if self.live {
+                let key = MaskKey {
+                    style,
+                    shape: [shape.x, shape.y, shape.w, shape.h, shape.radius].map(f32::to_bits),
+                    shoulder: self.shoulder(shape).to_bits(),
+                    played: played.is_some(),
+                    scale: self.scale.to_bits(),
+                    size: target.size,
+                };
+                self.glass_drawn = Some((key, island.clone()));
+            } else {
+                self.paint_backdrop(island)?;
+            }
         }
         let gradient;
         unsafe {
@@ -6222,6 +6531,29 @@ fn copy_rect(
     true
 }
 
+/// All of `bitmap` (`size`, 32 bpp) as packed BGRA rows, `size.cx * 4` apart.
+fn read_bitmap(bitmap: &IWICBitmap, size: SIZE) -> Result<Vec<u8>> {
+    let rect = dirty::RectI { left: 0, top: 0, right: size.cx, bottom: size.cy };
+    let mut out = vec![0u8; size.cx.max(0) as usize * size.cy.max(0) as usize * 4];
+    if rect.is_empty() {
+        return Ok(out);
+    }
+    let area = WICRect { X: 0, Y: 0, Width: size.cx, Height: size.cy };
+    unsafe {
+        let lock = bitmap.Lock(&area, WICBitmapLockRead.0 as u32)?;
+        let stride = lock.GetStride()? as usize;
+        let (mut len, mut data) = (0u32, std::ptr::null_mut());
+        lock.GetDataPointer(&mut len, &mut data)?;
+        // SAFETY: the lock keeps `len` bytes at `data` alive until it drops
+        // at the end of this block.
+        let src = std::slice::from_raw_parts(data as *const u8, len as usize);
+        if !copy_rect(src, stride, &mut out, size.cx as usize * 4, rect) {
+            return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+        }
+    }
+    Ok(out)
+}
+
 /// `DI_DIRTY_CHECK=1` turns the dirty-rect self-check on (debug builds only).
 #[cfg(debug_assertions)]
 fn dirty_check_on() -> bool {
@@ -8415,17 +8747,163 @@ mod tests {
 
     /// `glass_painted` over a backdrop of `rgb`.
     fn glass_painted_on(rgb: u32, style: Style, s: ShapeRect, scale: f32, glass: Option<GlassFrame>) -> Px {
+        glass_painted_with(false, rgb, style, s, scale, glass).0
+    }
+
+    /// `glass_painted_on` in live mode or classic, with the renderer it was
+    /// painted by (what the paint noted for the glass mask stays on it).
+    fn glass_painted_with(
+        live: bool,
+        rgb: u32,
+        style: Style,
+        s: ShapeRect,
+        scale: f32,
+        glass: Option<GlassFrame>,
+    ) -> (Px, Renderer) {
         let mut r = renderer();
+        r.live = live;
         r.scale = scale;
         r.set_backdrop(Some(Arc::new(flat_backdrop(rgb, 8, 1))));
-        let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
-        with_frame_tweaked(None, None, None, 1.0, |f| {
+        let dip = glass_dip(s);
+        let px = with_frame_tweaked(None, None, None, 1.0, |f| {
             f.view = leak(View::Hidden);
             f.glass = glass;
         }, |frame| {
             r.palette = frame.palette;
             painted(&mut r, dip, |r| r.paint_island(style, s, frame).unwrap())
-        })
+        });
+        (px, r)
+    }
+
+    /// The canvas `glass_painted` paints `s` on, in dip.
+    fn glass_dip(s: ShapeRect) -> (f32, f32) {
+        (s.x + s.w + 24.0, s.y + s.h + 24.0)
+    }
+
+    #[test]
+    fn live_glass_leaves_the_backdrop_out() {
+        let s = shape_for(Style::Notch, ShapeKind::Panel);
+        let (share, tint) = (0.6, 0.3);
+        let centre = |px: &Px| px.alpha((s.x + s.w / 2.0) as usize, (s.y + s.h / 2.0) as usize);
+        let (live, _) = glass_painted_with(true, 0xFFFFFF, Style::Notch, s, 1.0, Some(on_glass(share, tint)));
+        // The solid fill fades to 1 - share and the tint (tint x share) lies
+        // over it; the compositor's blur shows through what is left.
+        let want = (1.0 - share * (1.0 - tint * share)) * 255.0;
+        let got = centre(&live);
+        assert!(got < 255.0 && (got - want).abs() <= 2.0, "alpha {got} vs {want}");
+        // Classic still lays the snapshot down opaque under the glass.
+        let (classic, _) = glass_painted_with(false, 0xFFFFFF, Style::Notch, s, 1.0, Some(on_glass(share, tint)));
+        assert_eq!(centre(&classic), 255.0);
+    }
+
+    #[test]
+    fn live_glass_draws_without_a_backdrop() {
+        let mut r = renderer();
+        r.set_backdrop(None);
+        let on = |share: f32| move |f: &mut Frame| f.glass = Some(on_glass(share, 0.2));
+        with_frame_tweaked(None, None, None, 1.0, on(1.0), |frame| {
+            r.live = true;
+            assert!(r.glass_of(frame).is_some_and(|(g, b)| g.share == 1.0 && b.is_none()));
+            r.live = false;
+            assert!(r.glass_of(frame).is_none());
+        });
+        // Live still needs the frame's glass and a share above 0.
+        r.live = true;
+        with_frame_tweaked(None, None, None, 1.0, on(0.0), |frame| assert!(r.glass_of(frame).is_none()));
+        with_frame_tweaked(None, None, None, 1.0, |_| {}, |frame| assert!(r.glass_of(frame).is_none()));
+    }
+
+    #[test]
+    fn live_glass_leaves_the_backdrop_out_of_the_signature() {
+        let mut r = renderer();
+        r.set_backdrop(Some(Arc::new(flat_backdrop(0xFFFFFF, 8, 7))));
+        let s = shape_for(Style::Notch, ShapeKind::Panel);
+        let size = SIZE { cx: 100, cy: 50 };
+        with_frame_tweaked(None, None, None, 1.0, |f| f.glass = Some(on_glass(1.0, 0.2)), |frame| {
+            let gen_of = |r: &Renderer| r.signature(size, POINT::default(), Style::Notch, s, frame, 1.0).glass_gen;
+            assert_eq!(gen_of(&r), 7);
+            r.live = true;
+            assert_eq!(gen_of(&r), 0);
+        });
+    }
+
+    #[test]
+    fn glass_mask_matches_the_island_edge() {
+        let s = shape_for(Style::Notch, ShapeKind::Idle);
+        let scale = 1.25;
+        // Half glass: the shoulders are half there, the edge most at risk.
+        let (glass, mut r) =
+            glass_painted_with(true, 0xFFFFFF, Style::Notch, s, scale, Some(on_glass(0.5, 0.2)));
+        let (key, island) = r.glass_drawn.clone().expect("live glass notes its island");
+        assert_eq!(key.size, SIZE { cx: glass.w as i32, cy: glass.h as i32 });
+        let mask = r.glass_mask_px(&island, key.size).unwrap();
+        let opaque = painted(&mut r, glass_dip(s), |r| unsafe {
+            let t = r.target.as_ref().unwrap();
+            t.brush.SetColor(&color(0xFFFFFF, 1.0));
+            t.rt.FillGeometry(&island, &t.brush, None);
+        });
+        let on = |bgra: &[u8]| bgra.chunks(4).map(|p| p[3] > 0).collect::<Vec<bool>>();
+        assert_eq!(mask.len(), opaque.bgra.len());
+        assert!(on(&mask) == on(&opaque.bgra), "the mask covers what the island's geometry does");
+        // Nothing the glass painted falls outside the mask, and the mask
+        // keeps the anti-aliased edge rather than a hard one.
+        assert!(on(&glass.bgra).iter().zip(on(&mask)).all(|(g, m)| !g || m));
+        assert!(mask.chunks(4).any(|p| p[3] > 0 && p[3] < 255));
+        // The shoulders are in it: just outside the shape at the top.
+        let at = |x: f32, y: f32| mask[(((y * scale) as usize) * glass.w + (x * scale) as usize) * 4 + 3];
+        assert!(at(s.x - 1.0, s.y + 0.5) > 0);
+    }
+
+    /// A `w` x `h` mask on over `rects` (left, top, right, bottom).
+    fn mask_of(w: u32, h: u32, rects: &[(u32, u32, u32, u32)]) -> Mask {
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for &(l, t, r, b) in rects {
+            for y in t..b {
+                for x in l..r {
+                    bgra[((y * w + x) * 4 + 3) as usize] = 255;
+                }
+            }
+        }
+        Mask::from_bgra(&bgra, w, h)
+    }
+
+    #[test]
+    fn a_shrink_keeps_the_union_until_it_settles() {
+        let big = mask_of(20, 10, &[(2, 0, 18, 8)]);
+        let small = mask_of(20, 10, &[(6, 0, 14, 4)]);
+        let next = next_region(Some(&big), &small, 1.0);
+        assert_eq!(next, small.grown().union(&big.grown()));
+        assert!(next.contains(&big));
+        // Settled, the small frame's own region alone.
+        assert_eq!(next_region(None, &small, 1.0), small.grown());
+        let mut r = renderer();
+        assert!(!r.region_settle_due(), "nothing presented live yet");
+        r.mask = Some(small.clone());
+        r.live_opacity = 1.0;
+        r.applied = Some(next);
+        assert!(r.region_settle_due());
+        assert_eq!(r.settled(), Some(small.grown()));
+        r.applied = Some(small.grown());
+        assert!(!r.region_settle_due());
+    }
+
+    #[test]
+    fn opacity_zero_takes_no_clicks() {
+        let m = mask_of(20, 10, &[(2, 0, 18, 8)]);
+        assert!(next_region(Some(&m), &m, 0.0).is_empty());
+        assert!(next_region(None, &m, 0.0).is_empty());
+        let mut r = renderer();
+        r.mask = Some(m);
+        r.live_opacity = 0.0;
+        r.applied = Some(Mask::empty(20, 10));
+        assert!(!r.region_settle_due());
+    }
+
+    #[test]
+    fn an_unchanged_frame_keeps_the_region() {
+        let m = mask_of(20, 10, &[(2, 0, 18, 8)]);
+        let applied = next_region(None, &m, 1.0);
+        assert_eq!(next_region(Some(&m), &m, 1.0), applied);
     }
 
     #[test]

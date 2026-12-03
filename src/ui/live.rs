@@ -141,8 +141,6 @@ impl Gpu {
     }
 }
 
-// Nothing presents through it until `Renderer::present` switches to it.
-#[allow(dead_code)]
 /// What lives on the window: its target, the visuals and their surfaces.
 /// Fields drop in order, so the target goes first.
 struct Tree {
@@ -228,8 +226,6 @@ impl Tree {
     }
 }
 
-// Nothing presents through it until `Renderer::present` switches to it.
-#[allow(dead_code)]
 /// The island's composition presenter: content pixels over a live, masked
 /// backdrop on one window.
 pub struct Live {
@@ -248,8 +244,6 @@ pub struct Live {
     whole: bool,
 }
 
-// Nothing presents through it until `Renderer::present` switches to it.
-#[allow(dead_code)]
 impl Live {
     /// Composes onto `hwnd`, which must have no other composition target.
     /// The glass starts hidden until `set_mask`.

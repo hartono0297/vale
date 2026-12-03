@@ -3252,6 +3252,9 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 if let Err(error) = renderer.draw_robot_sheet(&win, palette, kind, look) {
                     eprintln!("demo: draw failed: {error}");
                 }
+                if renderer.region_settle_due() {
+                    renderer.settle_region(&win);
+                }
             }
             std::thread::sleep(Duration::from_millis(16));
             continue;
@@ -3908,6 +3911,10 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
             };
             if let Err(error) = renderer.draw(&win, style, shape, &frame, opacity) {
                 eprintln!("demo: draw failed: {error}");
+            }
+            // The demo runs no timers: a live click region settles at once.
+            if renderer.region_settle_due() {
+                renderer.settle_region(&win);
             }
             if let Some(source) = rec_menu
                 && let Some(r) = renderer.region_of(&Hit::RecDevice(source))
