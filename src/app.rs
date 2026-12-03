@@ -253,6 +253,9 @@ const WM_APP_REC_DEVICE: u32 = WM_APP + 80;
 /// Opens the Rekam page's video quality menu from the main loop, outside the
 /// `APP` borrow.
 const WM_APP_REC_QUALITY: u32 = WM_APP + 95;
+/// Posted by the glass measure worker once a measurement waits in its
+/// channel (`App::on_glass_measured`).
+const WM_APP_GLASS_MEASURED: u32 = WM_APP + 102;
 /// The system clock or time zone changed.
 const WM_TIMECHANGE: u32 = 0x001E;
 const WM_POWERBROADCAST: u32 = 0x0218;
@@ -398,6 +401,22 @@ const REGION_SETTLE_MS: u32 = 32;
 /// over yet. 72 is the next id no feature uses.
 const TIMER_LIVE_RETRY: usize = 72;
 const LIVE_RETRY_MS: u32 = crate::ui::render::LIVE_RETRY_MS + 50;
+/// Repeating, `glass_policy::MEASURE_MS`: live glass measures the backdrop
+/// under the island (`glass_measure_tick`). Armed only while
+/// `glass_policy::measure_due` holds (`sync_glass_measure`). 73 is the next
+/// id no feature uses.
+const TIMER_GLASS_MEASURE: usize = 73;
+/// How much the screen DC shrinks a measure grab: the full build's own
+/// `glass::DOWNSCALE`, so the measurement is graded exactly like a capture.
+const MEASURE_STEP: u32 = glass::DOWNSCALE;
+/// A measure job unanswered this long is taken as lost, and the worker is
+/// started again.
+const MEASURE_LOST: Duration = Duration::from_secs(1);
+/// `DI_GLASS_COST` set: each measurement logs its UI-thread time (sending
+/// the job, then taking the result) and the worker's grab and build times,
+/// to check the 2 ms budget on a release build.
+static GLASS_COST_LOG: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("DI_GLASS_COST").is_some());
 /// Repeating, 1 s: the Mixer page asks the audio thread for the volumes while
 /// it shows (`sync_mixer`). Nothing runs with the page shut.
 const TIMER_MIXER: usize = 26;
@@ -650,6 +669,12 @@ pub fn run(media_log_flag: bool, start: Start) {
             glass_decided: None,
             glass_smoke: None,
             glass_tints: None,
+            glass_last_flip: None,
+            glass_excluded: false,
+            glass_measure_timer: false,
+            glass_measurer: None,
+            glass_measuring: None,
+            glass_affinity_seen: None,
             under: glass_env::Under::default(),
             last_capture: None,
             glass_env: glass_policy::Env {
@@ -1202,6 +1227,24 @@ struct App {
     /// The last glass tints made, with what they were made from, so a frame
     /// that changes none of it does not solve them again.
     glass_tints: Option<glass::Tints>,
+    /// When the held polarity last flipped, for the live dwell
+    /// (`glass_flip_gate`).
+    glass_last_flip: Option<Instant>,
+    /// The island holds `WDA_EXCLUDEFROMCAPTURE`, as last read or set by
+    /// `sync_glass_affinity`. The measure grab runs only while it does.
+    glass_excluded: bool,
+    /// `TIMER_GLASS_MEASURE` is armed (`sync_glass_measure`).
+    glass_measure_timer: bool,
+    /// The thread that grabs and builds live glass's measurements; made on
+    /// the first measure tick.
+    glass_measurer: Option<GlassMeasurer>,
+    /// The capture rect of the measurement out with the worker, and when it
+    /// was sent; `None` while no job is out.
+    glass_measuring: Option<(ScreenRect, Instant)>,
+    /// (live glass shows, Vale's recording owns the affinity) when the
+    /// exclusion was last decided, so a frame that changes neither reads no
+    /// affinity.
+    glass_affinity_seen: Option<(bool, bool)>,
     under: glass_env::Under,
     last_capture: Option<Instant>,
     /// What makes Kaca draw as Solid (transparency off, high contrast,
@@ -5281,16 +5324,212 @@ impl App {
         let outgrown = self.backdrop.is_some()
             && !backdrop_covers(self.glass_rect, target, glass::pad(blur) / 2);
         let changed = outgrown || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under;
+        // The measure timer replaces live glass's periodic capture: with it
+        // armed, this tick captures only on a change, as classic does.
+        let periodic = self.glass_env.live && !self.glass_measure_timer;
         if glass_policy::should_capture(
             Trigger::Tick,
             self.last_capture,
             Instant::now(),
             changed,
-            self.glass_env.live,
+            periodic,
             slot_of(&self.drawn, self.eyes) == glass_policy::Slot::Panel,
         ) {
             self.capture_backdrop(to, Trigger::Tick);
             self.on_fill_changed();
+        }
+    }
+
+    /// Live glass is on screen: the view shown is glass (the panel-only
+    /// part while closed is not), the island is shown and nothing makes
+    /// Kaca fall back to Solid. Always false in classic mode.
+    fn live_glass_shows(&self) -> bool {
+        self.glass_env.live && self.anim.to_opacity == 1.0 && self.glass_wanted(&self.drawn)
+    }
+
+    /// The live-glass upkeep that does not wait for a measurement: the
+    /// exclusion when whether glass shows (or Vale records) changed, and
+    /// the measure timer. Cheap when nothing changed. Classic mode never
+    /// touches the affinity.
+    fn sync_glass_live(&mut self) {
+        if self.glass_env.live {
+            let seen = (self.live_glass_shows(), self.screen.excluding());
+            if self.glass_affinity_seen != Some(seen) {
+                self.sync_glass_affinity();
+            }
+        }
+        self.sync_glass_measure();
+    }
+
+    /// Keeps the island out of screen captures while live glass shows, so
+    /// the measure grab never sees the island itself, and shows it there
+    /// again afterwards, unless Vale's recording owns the affinity
+    /// (`glass_policy::affinity_action`). It reads the window's affinity
+    /// each time: the recording's Excluder puts `WDA_NONE` back on the
+    /// windows it changed when it ends. Setting the exclusion waits one DWM
+    /// frame, so the grab right after it is already clean.
+    fn sync_glass_affinity(&mut self) {
+        let Some(win) = self.win.as_ref() else {
+            return;
+        };
+        let hwnd = win.hwnd();
+        let shows = self.live_glass_shows();
+        let recording = self.screen.excluding();
+        self.glass_affinity_seen = Some((shows, recording));
+        let now = crate::capture::win::excluded(hwnd).unwrap_or(false);
+        self.glass_excluded = match glass_policy::affinity_action(shows, recording, now) {
+            glass_policy::AffinityAction::Exclude => {
+                let set = crate::capture::win::set_excluded(hwnd, true);
+                if set {
+                    crate::capture::win::wait_for_compositor();
+                }
+                set
+            }
+            glass_policy::AffinityAction::Restore => !crate::capture::win::set_excluded(hwnd, false),
+            glass_policy::AffinityAction::Leave => now,
+        };
+    }
+
+    /// Arms `TIMER_GLASS_MEASURE` while `glass_policy::measure_due` holds,
+    /// and kills it otherwise.
+    fn sync_glass_measure(&mut self) {
+        let front = self.win.as_ref().is_some_and(IslandWindow::front);
+        let due = glass_policy::measure_due(
+            self.glass_env.live,
+            self.live_glass_shows(),
+            front,
+            self.screen_away(),
+        );
+        if due == self.glass_measure_timer {
+            return;
+        }
+        unsafe {
+            if due {
+                SetTimer(Some(self.hwnd), TIMER_GLASS_MEASURE, glass_policy::MEASURE_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_GLASS_MEASURE);
+            }
+        }
+        self.glass_measure_timer = due;
+    }
+
+    /// `TIMER_GLASS_MEASURE`: asks the measure worker for a cheap grab of
+    /// the backdrop under the island's target shape (the small state's, or
+    /// the panel's while it shows), with no affinity toggle and no DWM wait.
+    /// The grab waits about 4 ms on the compositor, so it runs off the UI
+    /// thread (`MeasureJob`); `on_glass_measured` takes the result. Not
+    /// during a morph: the morph captured the union it needs, and the
+    /// decision waits for the island to settle anyway. One job at a time: a
+    /// tick while one is out is skipped.
+    fn glass_measure_tick(&mut self) {
+        self.sync_glass_measure();
+        if !self.glass_measure_timer || self.anim.running {
+            return;
+        }
+        if self.glass_measuring.is_some() {
+            // A result whose message was lost (the app was busy) is taken here.
+            self.on_glass_measured();
+        }
+        if let Some((_, sent_at)) = self.glass_measuring {
+            if sent_at.elapsed() < MEASURE_LOST {
+                return;
+            }
+            // No answer: the worker is stuck or gone. Start another.
+            self.glass_measurer = None;
+            self.glass_measuring = None;
+        }
+        let started = Instant::now();
+        // The exclusion is checked on every tick: Vale's recording may have
+        // put `WDA_NONE` back when it ended.
+        self.sync_glass_affinity();
+        if !self.glass_excluded {
+            return;
+        }
+        let Some(win) = self.win.as_ref() else {
+            return;
+        };
+        let (blur, saturate) = self.glass_grade();
+        let rect = glass_capture_rect(win, self.anim.to, blur);
+        if self.glass_measurer.is_none() {
+            self.glass_measurer = GlassMeasurer::spawn(self.hwnd);
+        }
+        let Some(measurer) = self.glass_measurer.as_ref() else {
+            return;
+        };
+        let job = MeasureJob { rect, step: MEASURE_STEP, blur, saturate };
+        if measurer.jobs.send(job).is_err() {
+            // The worker is gone; the next tick starts another.
+            self.glass_measurer = None;
+            return;
+        }
+        self.glass_measuring = Some((rect, started));
+        if *GLASS_COST_LOG {
+            eprintln!("vale: glass measure sent in {} us", started.elapsed().as_micros());
+        }
+    }
+
+    /// `WM_APP_GLASS_MEASURED`: the measure worker's result becomes the
+    /// backdrop the tints and the polarity are read from, and the island
+    /// redraws only when its glass frame changed. A result is dropped when
+    /// the island has moved on since the job was sent: a morph started, the
+    /// target shape changed, or live glass stopped showing (the grab may
+    /// then have seen the island itself).
+    ///
+    /// The renderer is not handed the measurement: live glass never paints
+    /// a backdrop, and a new one would make its next frame a full redraw.
+    fn on_glass_measured(&mut self) {
+        let Some(measurer) = self.glass_measurer.as_ref() else {
+            return;
+        };
+        let Some(done) = measurer.done.try_iter().last() else {
+            return;
+        };
+        let Some((sent, _)) = self.glass_measuring.take() else {
+            return;
+        };
+        let Some(win) = self.win.as_ref() else {
+            return;
+        };
+        let started = Instant::now();
+        let (blur, _) = self.glass_grade();
+        let current = glass_capture_rect(win, self.anim.to, blur);
+        let usable = measurement_usable(MeasureCheck {
+            done: done.rect,
+            sent,
+            current,
+            morphing: self.anim.running,
+            measuring: self.glass_measure_timer,
+            excluded: self.glass_excluded,
+        });
+        let Some(mut backdrop) = done.backdrop.filter(|_| usable) else {
+            return;
+        };
+        if sent != self.glass_rect {
+            self.glass_rect = sent;
+            self.under = glass_env::under_island(win.hwnd(), sent);
+        }
+        let smoke = theme::island_palette(&self.config).surface;
+        let share = self.glass_at(started);
+        let before = self.glass_frame_at(share, smoke);
+        self.glass_gen += 1;
+        backdrop.generation = self.glass_gen;
+        let size = (backdrop.w, backdrop.h);
+        self.backdrop = Some(Arc::new(backdrop));
+        self.sync_glass_extremes(true);
+        let after = self.glass_frame_at(share, smoke);
+        let redraw = before != after && !self.animating();
+        if *GLASS_COST_LOG {
+            eprintln!(
+                "vale: glass measure {}x{} worker grab {} us, build {} us; ui {} us, redraw {redraw}",
+                size.0,
+                size.1,
+                done.grab_us,
+                done.build_us,
+                started.elapsed().as_micros(),
+            );
+        }
+        if redraw {
+            self.draw(Instant::now());
         }
     }
 
@@ -6438,6 +6677,10 @@ impl App {
                 // Kaca: what sits under the island, read cheaply; a capture
                 // only when it changed.
                 self.glass_tick();
+                // Live glass: the island may have been lowered or the screen
+                // gone away with no frame drawn, and a recording that ended
+                // may have left the exclusion to restore.
+                self.sync_glass_live();
                 self.check_lyrics_card_fullscreen();
                 // Pinned notes hide over a fullscreen app; free when none are.
                 self.widgets_fullscreen_tick();
@@ -6593,6 +6836,7 @@ impl App {
                 self.renderer.invalidate();
                 self.draw(Instant::now());
             }
+            TIMER_GLASS_MEASURE => self.glass_measure_tick(),
             TIMER_MASCOT_PLAY => self.on_mascot_play_timer(),
             TIMER_MASCOT_HOUR => self.on_hour_timer(),
             TIMER_SLEEP_REMINDER => self.on_sleep_timer(),
@@ -8231,6 +8475,9 @@ impl App {
     /// at 0 lets the backdrop go.
     fn glass_frame_sync(&mut self, now: Instant) {
         self.sync_glass();
+        // Before a capture below: one taken while live glass shows already
+        // finds the island excluded, and toggles nothing.
+        self.sync_glass_live();
         if self.glass_at(now) > 0.0
             && self.backdrop.is_none()
             && !self.glass_env.capture_failed
@@ -8275,6 +8522,8 @@ impl App {
                 leaving: self.leaving.is_some(),
                 from: on_screen(self.anim.from),
                 to: on_screen(self.anim.to),
+                live: self.glass_env.live,
+                settled,
             },
             (self.glass_small.map(|(_, r, _)| r), self.glass_panel.map(|(_, r, _)| r)),
         );
@@ -8287,12 +8536,46 @@ impl App {
         let on = if rects.decide_on == small.1 { small } else { panel.unwrap_or(small) };
         let (generation, _, extremes) = on;
         if glass_decides(self.glass_polarity, self.glass_decided, generation, settled) {
-            self.glass_polarity = Some(glass::decide(extremes, smoke, self.glass_polarity));
+            let held = self.glass_polarity;
+            let decided = glass::decide(extremes, smoke, held);
+            let now = Instant::now();
+            let next = glass_flip_gate(held, decided, self.glass_env.live, self.glass_last_flip, now);
+            if held.is_some_and(|h| h != next) {
+                self.glass_last_flip = Some(now);
+            }
+            self.glass_polarity = Some(next);
+            // A flip the dwell held back waits for the next measurement.
             self.glass_decided = Some(generation);
             self.glass_smoke = Some(smoke);
         }
         self.glass_small = Some(small);
         self.glass_panel = panel;
+    }
+
+    /// What a frame at glass `share` asks of the renderer (`None` off glass
+    /// and for Jadi muka), from the held polarity and extremes; `smoke` is
+    /// the island's surface colour.
+    fn glass_frame_at(&mut self, share: f32, smoke: u32) -> Option<glass::GlassFrame> {
+        let face = self.notch_style() == NotchStyle::Face;
+        let small = self.glass_small.map(|(_, _, e)| e);
+        if share > 0.0 && !face && glass::is_unmeasured(self.glass_env.live, small) {
+            // Live glass shows before any snapshot was measured under it.
+            Some(glass::unmeasured(smoke, self.config.accent, share))
+        } else if share > 0.0 && !face {
+            let key = glass::TintKey {
+                // Unreached once extremes exist (the first ones decide at once); live
+                // glass with none measured takes `unmeasured` above.
+                polarity: self.glass_polarity.unwrap_or(Polarity::Frost),
+                small,
+                panel: self.glass_panel.map(|(_, _, e)| e),
+                smoke,
+                slider: self.config.glass_tint,
+            };
+            let tints = glass::Tints::cached(&mut self.glass_tints, key);
+            glass::frame_of(share, face, &tints, self.config.accent)
+        } else {
+            None
+        }
     }
 
     /// The held polarity goes, with the rects it was read under: the next
@@ -8310,6 +8593,9 @@ impl App {
         // Clicks on the Devices page mean the cards of the frame drawn here.
         self.devices_sync_drawn();
         self.glass_frame_sync(now);
+        // Kaca: the glass layer goes over the fill, which keeps its alpha
+        // (1 for the panel, `view_fill` for the rest); no text shadow on it.
+        let glass = self.glass_frame_at(self.glass_at(now), theme::island_palette(&self.config).surface);
         let Some(win) = &self.win else { return };
         let (shape, opacity) = self.anim.frame(now);
         let (shape, opacity) = rise_frame(shape, opacity, self.rise.as_ref(), now);
@@ -8334,29 +8620,6 @@ impl App {
         };
         let fill_alpha = self.fill_at(now);
         let palette = theme::island_palette(&self.config);
-        // Kaca: the glass layer goes over the fill, which keeps its alpha
-        // (1 for the panel, `view_fill` for the rest); no text shadow on it.
-        let share = self.glass_at(now);
-        let face = self.notch_style() == NotchStyle::Face;
-        let small = self.glass_small.map(|(_, _, e)| e);
-        let glass = if share > 0.0 && !face && glass::is_unmeasured(self.glass_env.live, small) {
-            // Live glass shows before any snapshot was measured under it.
-            Some(glass::unmeasured(palette.surface, self.config.accent, share))
-        } else if share > 0.0 && !face {
-            let key = glass::TintKey {
-                // Unreached once extremes exist (the first ones decide at once); live
-                // glass with none measured takes `unmeasured` above.
-                polarity: self.glass_polarity.unwrap_or(Polarity::Frost),
-                small,
-                panel: self.glass_panel.map(|(_, _, e)| e),
-                smoke: palette.surface,
-                slider: self.config.glass_tint,
-            };
-            let tints = glass::Tints::cached(&mut self.glass_tints, key);
-            glass::frame_of(share, face, &tints, self.config.accent)
-        } else {
-            None
-        };
         let look = CatLook::of(&self.config);
         let state = &self.state;
         let cwd = self.cli_cwd.to_string_lossy();
@@ -9605,6 +9868,103 @@ fn slot_of(view: &View, eyes: bool) -> glass_policy::Slot {
     }
 }
 
+/// A measurement for the glass measure worker: the screen rect to grab,
+/// how much the screen DC shrinks it, and the grade to build it with.
+struct MeasureJob {
+    rect: ScreenRect,
+    step: u32,
+    blur: u8,
+    saturate: f32,
+}
+
+/// The worker's answer to a `MeasureJob`: the backdrop built from the grab
+/// (`None` when GDI failed), with what the grab and the build took.
+struct Measured {
+    rect: ScreenRect,
+    backdrop: Option<Backdrop>,
+    grab_us: u128,
+    build_us: u128,
+}
+
+/// The thread that grabs and builds live glass's measurements, so the UI
+/// thread never waits for the compositor. It owns no UI state: it takes
+/// jobs, sends each result back and posts `WM_APP_GLASS_MEASURED` to the
+/// island's window. It ends when the app drops its side.
+struct GlassMeasurer {
+    jobs: Sender<MeasureJob>,
+    done: Receiver<Measured>,
+}
+
+impl GlassMeasurer {
+    fn spawn(hwnd: HWND) -> Option<GlassMeasurer> {
+        let (jobs, inbox) = mpsc::channel::<MeasureJob>();
+        let (outbox, done) = mpsc::channel::<Measured>();
+        // A window handle is not `Send`; its number is.
+        let target = hwnd.0 as isize;
+        let spawned = std::thread::Builder::new()
+            .name("glass-measure".into())
+            .spawn(move || {
+                for job in inbox {
+                    let MeasureJob { rect, step, blur, saturate } = job;
+                    let started = Instant::now();
+                    let area = crate::capture::Rect::new(rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
+                    let shot = crate::capture::win::grab_measure(area, step);
+                    let grabbed = Instant::now();
+                    // The app gives the backdrop its generation when it takes it.
+                    let backdrop = shot.map(|s| {
+                        glass::build_measure(s.bgra(), s.w(), s.h(), s.origin, step, blur, 0, saturate)
+                    });
+                    let measured = Measured {
+                        rect,
+                        backdrop,
+                        grab_us: grabbed.saturating_duration_since(started).as_micros(),
+                        build_us: grabbed.elapsed().as_micros(),
+                    };
+                    if outbox.send(measured).is_err() {
+                        break;
+                    }
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(target as *mut c_void)),
+                            WM_APP_GLASS_MEASURED,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => Some(GlassMeasurer { jobs, done }),
+            Err(e) => {
+                eprintln!("vale: glass measure thread: {e}");
+                None
+            }
+        }
+    }
+}
+
+/// What `measurement_usable` weighs: the rect the result was grabbed for,
+/// the rect of the job out, the rect a grab would cover now, and the
+/// island's state now.
+#[derive(Clone, Copy, Debug)]
+struct MeasureCheck {
+    done: ScreenRect,
+    sent: ScreenRect,
+    current: ScreenRect,
+    morphing: bool,
+    measuring: bool,
+    excluded: bool,
+}
+
+/// Whether a measurement that came back may become the backdrop: it is the
+/// job's own, the island's target has not moved since it was sent, no
+/// morph runs (polarity never moves mid-morph), live glass still measures
+/// and the island is still out of captures (else the grab may hold the
+/// island itself).
+fn measurement_usable(c: MeasureCheck) -> bool {
+    c.done == c.sent && c.sent == c.current && !c.morphing && c.measuring && c.excluded
+}
+
 /// What `glass_tick` looks at before it reads what sits under the island.
 #[derive(Clone, Copy, Debug)]
 struct GlassTickGate {
@@ -9639,6 +9999,22 @@ struct GlassScene {
     leaving: bool,
     from: ScreenRect,
     to: ScreenRect,
+    /// The island presents live, so the panel is measured on its own.
+    live: bool,
+    /// No morph runs (or this is its last frame).
+    settled: bool,
+}
+
+/// The polarity a decision leaves held. Live glass measures every 250 ms,
+/// so a backdrop flapping round the threshold could make it blink: a flip
+/// waits until `FLIP_DWELL` has passed since the last one, and the held
+/// polarity stays meanwhile. The first decision and classic glass, which
+/// measures only on its triggers, are not held back.
+fn glass_flip_gate(held: Option<Polarity>, decided: Polarity, live: bool, last_flip: Option<Instant>, now: Instant) -> Polarity {
+    match held {
+        Some(h) if h != decided && live && !glass_policy::flip_allowed(last_flip, now) => h,
+        _ => decided,
+    }
 }
 
 /// The screen rects the glass reads its backdrop extremes under, and the one
@@ -9659,9 +10035,12 @@ struct GlassRects {
 /// - The panel's is the morph's target while a panel is the drawn or the
 ///   target view, and the one held while it closes, so its tint does not
 ///   jump as the close starts.
-/// - Everything decides on the small rect, so the panel keeps the polarity
-///   the island had. Glass on the panel and notices only decides on the
-///   panel's while one is known (a small state there is a notice).
+/// - Classic glass decides on the small rect, so the panel keeps the
+///   polarity the island had. Glass on the panel and notices only decides
+///   on the panel's while one is known (a small state there is a notice).
+/// - Live glass measures the panel while it is open, so once the panel is
+///   settled open it decides on the panel's rect: it follows its own
+///   backdrop. Mid-morph and while it closes the small rect decides.
 fn glass_rects(scene: GlassScene, held: (Option<ScreenRect>, Option<ScreenRect>)) -> GlassRects {
     let (held_small, held_panel) = held;
     let small = if scene.drawn_panel { held_small.unwrap_or(scene.from) } else { scene.to };
@@ -9672,8 +10051,10 @@ fn glass_rects(scene: GlassScene, held: (Option<ScreenRect>, Option<ScreenRect>)
     } else {
         None
     };
+    let open = scene.live && scene.settled && scene.drawn_panel && scene.target_panel && !scene.leaving;
     let decide_on = match (scene.part, panel) {
         (GlassPart::PanelNotices, Some(panel)) => panel,
+        (_, Some(panel)) if open => panel,
         _ => small,
     };
     GlassRects { small, panel, decide_on }
@@ -11746,6 +12127,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_APP_REC_QUALITY => {
             open_rec_quality_menu(hwnd);
+            LRESULT(0)
+        }
+        WM_APP_GLASS_MEASURED => {
+            with_app(App::on_glass_measured);
             LRESULT(0)
         }
         WM_APP_SETTINGS_ACTION => {
@@ -14746,6 +15131,7 @@ mod tests {
         let idle: ScreenRect = (900, 0, 1100, 40);
         let mid: ScreenRect = (850, 0, 1150, 120);
         let (p1, p2): (ScreenRect, ScreenRect) = ((700, 0, 1300, 400), (700, 0, 1300, 520));
+        // Classic, at rest: the panel keeps the polarity of the open.
         let scene = |part, drawn_panel, target_panel, leaving, from, to| GlassScene {
             part,
             drawn_panel,
@@ -14753,6 +15139,8 @@ mod tests {
             leaving,
             from,
             to,
+            live: false,
+            settled: true,
         };
         // Closed: the small rect is the morph's target, no panel.
         let closed = glass_rects(scene(GlassPart::All, false, false, false, mid, idle), (None, None));
@@ -14783,6 +15171,95 @@ mod tests {
         assert_eq!(closing, GlassRects { small: idle, panel: Some(p2), decide_on: p2 });
         let after = glass_rects(scene(GlassPart::PanelNotices, false, false, false, idle, idle), (Some(idle), Some(p2)));
         assert_eq!(after, GlassRects { small: idle, panel: None, decide_on: idle });
+    }
+
+    #[test]
+    fn live_glass_decides_on_the_panel_once_it_is_settled_open() {
+        let idle: ScreenRect = (900, 0, 1100, 40);
+        let mid: ScreenRect = (850, 0, 1150, 120);
+        let panel: ScreenRect = (700, 0, 1300, 400);
+        let scene = |drawn_panel, target_panel, leaving, from, to, live, settled| GlassScene {
+            part: GlassPart::All,
+            drawn_panel,
+            target_panel,
+            leaving,
+            from,
+            to,
+            live,
+            settled,
+        };
+        // Live and settled open: the panel's own backdrop decides.
+        let open = glass_rects(scene(true, true, false, mid, panel, true, true), (Some(idle), Some(panel)));
+        assert_eq!(open, GlassRects { small: idle, panel: Some(panel), decide_on: panel });
+        // Mid-open the small rect still decides (nothing flips mid-morph anyway).
+        let opening = glass_rects(scene(true, true, false, mid, panel, true, false), (Some(idle), None));
+        assert_eq!(opening.decide_on, idle);
+        // Closing: the panel is going, the small rect decides again.
+        let closing = glass_rects(scene(false, false, true, panel, idle, true, false), (Some(idle), Some(panel)));
+        assert_eq!(closing.decide_on, idle);
+        // Closed and settled: the small rect.
+        let closed = glass_rects(scene(false, false, false, idle, idle, true, true), (Some(idle), None));
+        assert_eq!(closed, GlassRects { small: idle, panel: None, decide_on: idle });
+        // Classic keeps the polarity of the open: the small rect decides.
+        let classic = glass_rects(scene(true, true, false, mid, panel, false, true), (Some(idle), Some(panel)));
+        assert_eq!(classic.decide_on, idle);
+    }
+
+    #[test]
+    fn a_measurement_is_taken_only_while_nothing_moved() {
+        let r: ScreenRect = (900, 0, 1100, 40);
+        let ok = MeasureCheck { done: r, sent: r, current: r, morphing: false, measuring: true, excluded: true };
+        assert!(measurement_usable(ok));
+        let panel: ScreenRect = (700, 0, 1300, 400);
+        // The island opened (or closed) meanwhile: the grab covers the old shape.
+        assert!(!measurement_usable(MeasureCheck { current: panel, ..ok }));
+        assert!(!measurement_usable(MeasureCheck { done: panel, ..ok }));
+        // A morph runs: nothing is decided mid-morph.
+        assert!(!measurement_usable(MeasureCheck { morphing: true, ..ok }));
+        // Glass stopped showing, or the island shows in captures again.
+        assert!(!measurement_usable(MeasureCheck { measuring: false, ..ok }));
+        assert!(!measurement_usable(MeasureCheck { excluded: false, ..ok }));
+    }
+
+    #[test]
+    fn a_live_flip_waits_out_the_dwell() {
+        use Polarity::{Frost, Smoke};
+        let now = Instant::now();
+        let ago = |ms| Some(now - Duration::from_millis(ms));
+        // Too soon after the last flip: the held polarity stays.
+        assert_eq!(glass_flip_gate(Some(Smoke), Frost, true, ago(399), now), Smoke);
+        assert_eq!(glass_flip_gate(Some(Smoke), Frost, true, ago(400), now), Frost);
+        assert_eq!(glass_flip_gate(Some(Smoke), Frost, true, None, now), Frost);
+        // Keeping the held polarity is never gated.
+        assert_eq!(glass_flip_gate(Some(Frost), Frost, true, ago(10), now), Frost);
+        // Nothing held yet: the first decision stands at once.
+        assert_eq!(glass_flip_gate(None, Frost, true, ago(10), now), Frost);
+        // Classic flips as today.
+        assert_eq!(glass_flip_gate(Some(Smoke), Frost, false, ago(10), now), Frost);
+    }
+
+    #[test]
+    fn a_flapping_backdrop_flips_no_faster_than_the_dwell() {
+        // A striped page scrolling past: black and white under the island on
+        // alternate 250 ms measurements.
+        let smoke = theme::island_palette(&Config::default()).surface;
+        let grey = |l: u32| glass::Extremes { darkest: l * 0x010101, lightest: l * 0x010101 };
+        let t0 = Instant::now();
+        let (mut held, mut last_flip, mut flips) = (None, None, Vec::new());
+        for i in 0..40u64 {
+            let now = t0 + Duration::from_millis(250 * i);
+            let decided = glass::decide(grey(if i % 2 == 0 { 0 } else { 255 }), smoke, held);
+            let next = glass_flip_gate(held, decided, true, last_flip, now);
+            if held.is_some_and(|h| h != next) {
+                last_flip = Some(now);
+                flips.push(now);
+            }
+            held = Some(next);
+        }
+        assert!(!flips.is_empty(), "it still follows the backdrop");
+        for pair in flips.windows(2) {
+            assert!(pair[1] - pair[0] >= glass_policy::FLIP_DWELL, "{:?}", pair[1] - pair[0]);
+        }
     }
 
     #[test]

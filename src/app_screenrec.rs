@@ -218,6 +218,13 @@ impl ScreenState {
         self.phase.recording()
     }
 
+    /// The recording's Excluder lives and owns the windows' capture affinity:
+    /// from just before the capture starts until its thread has ended, which
+    /// is longer than `recording`.
+    pub(super) fn excluding(&self) -> bool {
+        self.excluder.is_some()
+    }
+
     /// The countdown runs and Esc was registered for it: a registration
     /// that was taken away meanwhile (Settings recorded a combo) comes back.
     pub(super) fn wants_esc(&self) -> bool {

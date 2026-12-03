@@ -100,31 +100,25 @@ pub fn should_capture(
 }
 
 /// How often live glass measures the backdrop under the island.
-// Nothing calls the helpers below yet; the wiring tasks remove these allows.
-#[allow(dead_code)]
 pub const MEASURE_MS: u32 = 250;
 
 /// The least time between two polarity flips, so a flickering backdrop
 /// cannot make the island blink.
-#[allow(dead_code)]
 pub const FLIP_DWELL: Duration = Duration::from_millis(400);
 
 /// Whether a polarity flip is allowed now, given when the last one happened.
-#[allow(dead_code)]
 pub fn flip_allowed(last_flip: Option<Instant>, now: Instant) -> bool {
     last_flip.map_or(true, |t| now.saturating_duration_since(t) >= FLIP_DWELL)
 }
 
 /// Whether the measure timer should run: only while live glass shows, the
 /// island is in front and the screen is not away.
-#[allow(dead_code)]
 pub fn measure_due(live: bool, glass_shows: bool, front: bool, away: bool) -> bool {
     live && glass_shows && front && !away
 }
 
 /// What to do with the island's capture exclusion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum AffinityAction {
     Exclude,
     Restore,
@@ -135,7 +129,6 @@ pub enum AffinityAction {
 /// itself, so it excludes the island while it shows. It restores the
 /// default afterwards, unless Vale's own recording runs, because then the
 /// recording's Excluder owns the affinity.
-#[allow(dead_code)]
 pub fn affinity_action(live_glass_shows: bool, recording: bool, excluded_now: bool) -> AffinityAction {
     match (live_glass_shows, recording, excluded_now) {
         (true, _, false) => AffinityAction::Exclude,
