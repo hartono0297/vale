@@ -18,13 +18,74 @@ text got a sticker-like plate. They picked mockup A, "Ikut latar"
 `docs/superpowers/plans/2026-12-03-kaca-bening.md`. The sections below
 describe the result.
 
+**Kaca live (2026-12-03).** The owner said the glass "follows the background
+with a delay" and asked for seamless translucent glass. A spike proved that
+Windows' own live blur works on a never-active top-most popup with smooth
+corners. The owner said "Ya, lanjut" and left the calls to me. Spec:
+`docs/superpowers/specs/2026-12-03-kaca-live-design.md`; plan:
+`docs/superpowers/plans/2026-12-03-kaca-live.md`.
+
 This is a third value of
 "Isi notch" beside Solid and Tembus. See [[notch-size-and-fill]] and
 [[notch-colour-style]].
 
-## How it is built (and why not Windows' own blur)
+## How it is built: live mode (composition)
 
-The glass is not live. It is a snapshot blur.
+The island presents in one of two modes, chosen once when its window is
+created (`IslandWindow::create`, `vale: island presents ...` on stderr).
+
+**Live (the normal case).**
+
+- **The window.** It stays `WS_EX_LAYERED`, but with
+  `SetLayeredWindowAttributes(255)` instead of `UpdateLayeredWindow`. It is
+  also `WS_EX_NOREDIRECTIONBITMAP`, with `DWMWA_USE_HOSTBACKDROPBRUSH` (17).
+- **The composition tree** (`ui/live.rs`), built on a `DesktopWindowTarget`:
+  - a root visual, whose opacity is the frame's opacity;
+  - a backdrop sprite: `HostBackdropBrush` through an AlphaMask effect brush
+    with a mask surface. `CompositionMaskBrush` rejects a host backdrop
+    source with E_INVALIDARG, which is why the effect is used;
+  - a content sprite on a `CompositionDrawingSurface`.
+- **Pixels.** The Direct2D pixels are painted exactly as before. Only the
+  dirty rect is uploaded, clipped to it.
+- **Mask.** The renderer fills the glass mask with the same `glass_island`
+  geometry, so the edges match pixel for pixel. It is re-sent only when the
+  shape key changes, and every frame of a mascot play.
+- **Live glass.** The opaque snapshot layer is skipped (`paint_backdrop`).
+  The solid, tint, rim and sheen paint over Windows' live blur.
+- **Clicks.** A window region replaces ULW's per-pixel alpha
+  (`ui/live_mask.rs`). It is this frame's alpha>0 mask unioned with the last
+  one, each grown 1 px. A 32 ms settle timer (id 71) then narrows it to this
+  frame's. Click-through during plays still works through
+  `WS_EX_TRANSPARENT`, because the window stays layered.
+- **Hidden child EDITs.** The CLI, search and notification inputs do not
+  paint on a no-redirection window.
+- **Failures.** Device loss is mended inside `Live`. Any other present
+  failure rebuilds the tree. A broken tree empties the region and retries
+  through timer 72, at most once a second.
+- **Snapshot.** It is still taken, but only to measure polarity and tint.
+  Its grade is blur 20 and saturation 1.0 (`snapshot_grade`), close to what
+  Windows shows. While glass shows, it also recaptures every 2 s (5 s while
+  the panel shows, `LIVE_PANEL_GAP`) even when nothing under the island
+  changed, so polarity catches up with scrolling or video. Before the first
+  snapshot, live glass is smoke at the 0.75 cap (`glass::unmeasured`).
+
+**Measured on the owner's PC, release build** (2026-12-03, live vs classic):
+
+| | live | classic |
+|---|---|---|
+| CPU, closed notch idle, per 10 s | 47–78 ms | 78 ms |
+| CPU, open panel, per 10 s | 47–63 ms | 47 ms |
+| private memory | 68–71 MB | 24–26 MB |
+| working set | about 92–96 MB | 49–59 MB |
+
+The extra memory is the hardware D3D11 device and its driver.
+
+**Classic** (`DI_FORCE_CLASSIC=1`, or if composition setup fails). The
+half-made window is discarded with `DefWindowProc` swapped in, so the app's
+`WM_DESTROY` does not quit. In classic mode everything below is exactly the
+old snapshot glass.
+
+## The snapshot (classic glass, and measuring in live)
 
 **Capture.** On a real change only, the island hides itself from capture
 (`WDA_EXCLUDEFROMCAPTURE`, then `DwmFlush`) and BitBlts the area behind its
@@ -60,8 +121,8 @@ It does work on a ULW layered window, but it fills the whole window
 rectangle. The corners come out square, even with a rounded `SetWindowRgn`.
 Square corners were the owner's main complaint across the mockups.
 
-DirectComposition with system Acrylic was rejected without a spike: it
-needs a renderer rewrite and cannot be tuned to C.
+DirectComposition was first rejected without a spike as a renderer rewrite.
+The Kaca live spike showed it did not need one: only `present` changes.
 
 ## Rules that matter
 
@@ -141,7 +202,8 @@ Solid everywhere, with no captures.
 - high contrast is on;
 - battery saver is on (`GUID_POWER_SAVING_STATUS` notification);
 - the last capture failed. A fill or part change, or the next trigger,
-  retries it.
+  retries it. This applies to classic only: in live mode a failed capture
+  only freezes polarity.
 
 **Screen recording.** `grab_region` leaves an island that is already
 excluded alone, and restores exactly the affinity it read. If the affinity
@@ -160,7 +222,9 @@ Config fields, island-owned and exported:
   48. Settings import reads parts with rev 2, so imported values hold.
 
 The Notch card has 8 rows: Bagian kaca, Kepekatan kaca and Buram are enabled
-only on Kaca and not under Face. The preview paints glass over a fixed
+only on Kaca and not under Face. While the island presents live, the Buram
+row is absent, because Windows sets the blur and a slider that does nothing
+is worse than none. The preview then uses blur 20 and saturation 1.0. The preview paints glass over a fixed
 sample backdrop and never captures.
 
 Demo: `$env:DI_NOTCH_FILL="glass"` with `--demo`, which exists only in
@@ -169,8 +233,15 @@ Demo: `$env:DI_NOTCH_FILL="glass"` with `--demo`, which exists only in
 
 ## Gotchas
 
-- The backdrop is stale while video plays or the user scrolls inside the
-  same window. That is an accepted non-goal.
+- **Classic:** the backdrop is stale while video plays or the user scrolls
+  inside the same window. That is an accepted non-goal there. **Live:** the
+  glass itself is never stale. Only polarity may lag, by up to 2–6 s.
+- **Live: no device-replaced handler.** After a GPU reset or DWM restart
+  while idle, the island can stay blank until the next frame (the clock
+  minute at most), and its region still takes clicks.
+- **Live: scripted clicks.** A synthetic click with no hold (down and up in
+  the same instant) can slip past the 40 ms outside-click poll, so the panel
+  stays open. A real 90 ms click closes it. Classic shows the same race.
 - Each capture hides the island for about one frame from third-party
   recorders such as OBS.
 - The work was split into parallel subagents. A PreToolUse hook blocks
@@ -180,6 +251,16 @@ Demo: `$env:DI_NOTCH_FILL="glass"` with `--demo`, which exists only in
 
 ## Owner hand checks still open
 
+- Kaca live:
+  - the tall CLI panel;
+  - a DPI or monitor move;
+  - "Di belakang jendela";
+  - click-through while the mascot plays;
+  - the halo drag margin;
+  - Vale's own screenshot leaving the island out;
+  - no flicker of the glass when the 2 s measuring capture toggles display
+    affinity;
+  - a light window behind the panel turning it frost within about 5 s.
 - Mixed-height monitors: no black band at the top of the glass.
 - Kaca bening:
   - smoke on the closed notch and the panel over their own wallpaper;
