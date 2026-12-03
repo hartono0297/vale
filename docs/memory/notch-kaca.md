@@ -64,10 +64,67 @@ created (`IslandWindow::create`, `vale: island presents ...` on stderr).
   through timer 72, at most once a second.
 - **Snapshot.** It is still taken, but only to measure polarity and tint.
   Its grade is blur 20 and saturation 1.0 (`snapshot_grade`), close to what
-  Windows shows. While glass shows, it also recaptures every 2 s (5 s while
-  the panel shows, `LIVE_PANEL_GAP`) even when nothing under the island
-  changed, so polarity catches up with scrolling or video. Before the first
-  snapshot, live glass is smoke at the 0.75 cap (`glass::unmeasured`).
+  Windows shows. Before the first snapshot, live glass is smoke at the 0.75
+  cap (`glass::unmeasured`).
+
+### Kaca seamless (2026-12-03)
+
+The owner tested live glass and said the text and tint still lagged
+("masih ada delay ... bisa ga dibikin lebih seemless"). Spec:
+`docs/superpowers/specs/2026-12-03-kaca-seamless-design.md`; plan:
+`docs/superpowers/plans/2026-12-03-kaca-seamless.md`.
+
+- **Hidden from captures (the owner's choice, "Sembunyikan").** While live
+  glass shows, the island keeps `WDA_EXCLUDEFROMCAPTURE`, so it stays out of
+  screenshots and recordings (PrtScn, Snipping Tool, OBS, screen sharing).
+  That makes a measuring grab cheap: no affinity toggle and no `DwmFlush`
+  per grab.
+  - The affinity is checked on every tick and restored to `WDA_NONE` when
+    glass stops showing, unless Vale's own recording (the Excluder) owns
+    it.
+  - The rule is `affinity_action`; an epoch drops results taken under
+    another exclusion.
+  - Settings says so under the Kaca description, only for the "everything"
+    part.
+- **Measuring.** Timer `TIMER_GLASS_MEASURE` runs every 250 ms closed and
+  every 500 ms with the panel open.
+  - Each grab runs on a worker thread (`GlassMeasurer`, `WM_APP+102`): a
+    `StretchBlt` HALFTONE grab downscaled by 4 (`grab_measure`), then
+    `build_measure`. It stays within 0.02 luminance of a capture.
+  - At most two measure threads exist.
+  - Stale results are dropped (rect, morph, epoch, actual affinity
+    re-read).
+  - If no measurement lands for 2 s, the old periodic capture takes over.
+- **Deciding.** Polarity re-decides on each measurement while settled,
+  with the 0.10 gap plus a 400 ms dwell (`FLIP_DWELL`). The open panel
+  decides over its own area.
+- **Dead-band.** A measurement redraws only when one of these holds:
+  - polarity flips;
+  - a tint target moves by more than 0.02;
+  - a worst-pixel colour moves by more than 0.08 relative luminance;
+  - the held ink over the new worst pixel would drop under 4.5:1
+    (`HELD_INK_MIN`).
+- **Smoothing** (both modes):
+  - Tint jumps above 0.08 (`EASE_JUMP`) ease with τ 60 ms; smaller steps
+    snap.
+  - A polarity flip crossfades over 180 ms: the renderer paints the old and
+    the new `GlassFrame` and blends them (`glass_fade.rs`, integer blend).
+  - Lone fade frames are drawn at 30 fps (`FADE_FRAME_MS`).
+  - The closed notch fades only its dirty rect.
+- **Test aid.** `DI_GLASS_CAPTURABLE=1` skips the exclusion so screenshots
+  show the island. The measure grab toggles the affinity instead.
+
+**CPU after seamless** (release, 30 s windows, live vs classic; the "fast"
+backdrop is a synthetic window flipping dark and light):
+
+| backdrop | live closed | live open | classic |
+|---|---|---|---|
+| static | 0.6–1.0 % | 0.8–1.2 % | 0.3–0.6 % |
+| slow-moving | 1.9 % | 3.8 % | 0.3–0.5 % |
+| fast, flipping | 3.4 % | 5.2 % | 0.3–0.6 % |
+
+A full panel paint costs about 40–50 ms on the software renderer; that is
+why the panel measures at half the rate.
 
 **Measured on the owner's PC, release build** (2026-12-03, live vs classic):
 
@@ -235,7 +292,13 @@ Demo: `$env:DI_NOTCH_FILL="glass"` with `--demo`, which exists only in
 
 - **Classic:** the backdrop is stale while video plays or the user scrolls
   inside the same window. That is an accepted non-goal there. **Live:** the
-  glass itself is never stale. Only polarity may lag, by up to 2–6 s.
+  glass itself is never stale. Since Kaca seamless, polarity follows
+  within about 0.25–0.65 s (measure tick plus the dwell), with a 180 ms
+  fade.
+- **Seamless: palette colours have no headroom.** `small_palette` keeps
+  text at about 4.5:1 for the worst pixel it was drawn for. Within the
+  0.08 band a secondary colour can drift to about 3.8:1 until the next
+  redraw; only the polarity's ink is guarded (`HELD_INK_MIN`).
 - **Live: no device-replaced handler.** After a GPU reset or DWM restart
   while idle, the island can stay blank until the next frame (the clock
   minute at most), and its region still takes clicks.
@@ -260,7 +323,12 @@ Demo: `$env:DI_NOTCH_FILL="glass"` with `--demo`, which exists only in
   - Vale's own screenshot leaving the island out;
   - no flicker of the glass when the 2 s measuring capture toggles display
     affinity;
-  - a light window behind the panel turning it frost within about 5 s.
+  - a light window behind the panel turning it frost within about 0.5 s,
+    with a fade;
+  - PrtScn and the Snipping Tool leave the notch out with Kaca on, and
+    show it with Kaca off;
+  - a Vale screen recording started before and after Kaca shows: the notch
+    stays out of the recording and the exclusion comes back after it.
 - Mixed-height monitors: no black band at the top of the glass.
 - Kaca bening:
   - smoke on the closed notch and the panel over their own wallpaper;
