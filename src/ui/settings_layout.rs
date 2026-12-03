@@ -3209,8 +3209,14 @@ fn notch_card(b: &mut Builder, s: &State) {
         w: b.g.content_w,
         h: 0.0,
     };
+    // Live Kaca is kept out of screenshots and recordings; say so once, only
+    // when the fill is Kaca, the island shows live and Jadi muka is not on.
+    let mut fill_desc = b.t(desc_key);
+    if glass && s.glass_live && !face && !s.glass_fallback {
+        fill_desc = format!("{fill_desc}. {}", b.t(Key::NotchFillGlassHidden));
+    }
     let fill_lines = b.wrap(
-        &b.t(desc_key),
+        &fill_desc,
         Font::Desc,
         row_text_w(probe, b.g.right - b.segmented_w(&fill_items)),
     );
@@ -13587,10 +13593,34 @@ mod tests {
             let l = layout(Section::Appearance, &live, &Estimate);
             let hits: Vec<Hit> = l.hits().into_iter().map(|(h, _)| h).collect();
             assert!(!hits.contains(&Hit::Slider(SliderId::GlassBlur)));
-            assert_eq!(card_h(&glass) - card_h(&live), ROW_H);
             let (_, _, classic, texts) = glass_rows(&glass);
             assert_eq!(classic.len(), 2);
             assert!(has(&texts, Key::GlassBlur));
+
+            // The capture note shows only for live Kaca, and the card grows
+            // with the lines it wraps to.
+            let note = Key::NotchFillGlassHidden;
+            let (_, _, _, classic_texts) = glass_rows(&glass);
+            assert!(!has(&classic_texts, note));
+            let (_, _, _, live_texts) = glass_rows(&live);
+            assert!(has(&live_texts, note));
+            let (_, _, _, solid_texts) = glass_rows(&State { glass_live: true, ..solid.clone() });
+            assert!(!has(&solid_texts, note));
+            let (_, _, _, face_texts) = glass_rows(&State {
+                notch_style: NotchStyle::Face,
+                robot: true,
+                glass_live: true,
+                ..glass.clone()
+            });
+            assert!(!has(&face_texts, note));
+            let (_, _, _, off_texts) =
+                glass_rows(&State { glass_fallback: true, glass_live: true, ..glass.clone() });
+            assert!(!has(&off_texts, note));
+            // The note wraps to extra description lines; the card grows by
+            // whole lines on top of the missing Buram row.
+            let step = wrapped_row_h(2) - wrapped_row_h(1);
+            let grown = card_h(&live) + ROW_H - card_h(&glass);
+            assert!(grown > 0.0 && (grown / step).fract() == 0.0, "{grown} vs {step}");
 
             // Kaca with the fallback active says it turns solid.
             let off = State { glass_fallback: true, ..glass.clone() };
@@ -13631,7 +13661,16 @@ mod tests {
             text(Lang::En, Key::NotchFillGlassOff),
             "Solid for now: battery saver, high contrast, or Windows transparency is off"
         );
+        assert_eq!(
+            text(Lang::Id, Key::NotchFillGlassHidden),
+            "Selama Kaca aktif, notch tidak ikut di screenshot dan rekaman layar."
+        );
+        assert_eq!(
+            text(Lang::En, Key::NotchFillGlassHidden),
+            "While Kaca is on, the notch stays out of screenshots and screen recordings."
+        );
         for key in [
+            Key::NotchFillGlassHidden,
             Key::NotchFillGlass,
             Key::NotchFillGlassDesc,
             Key::NotchFillGlassOff,
