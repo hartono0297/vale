@@ -15,8 +15,9 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
-    GetDIBits, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
+    GetDIBits, GetMonitorInfoW, HALFTONE, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject, SetBrushOrgEx,
+    SetStretchBltMode, StretchBlt,
 };
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -24,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetClassNameW, GetSystemMetrics, GetWindowDisplayAffinity,
     GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE,
-    SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
+    SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOW_DISPLAY_AFFINITY, WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
@@ -374,6 +375,140 @@ pub fn grab_region(rect: Rect, hide: HWND) -> Option<Frozen> {
     ))
 }
 
+/// Whether `hwnd` is excluded from screen capture now; `None` when its
+/// affinity cannot be read.
+pub fn excluded(hwnd: HWND) -> Option<bool> {
+    let mut now = 0u32;
+    unsafe { GetWindowDisplayAffinity(hwnd, &mut now) }.ok()?;
+    Some(now == WDA_EXCLUDEFROMCAPTURE.0)
+}
+
+/// Excludes `hwnd` from screen capture (`on`) or shows it there again.
+/// True when Windows took it. The compositor applies it on its next frame
+/// (`wait_for_compositor`).
+pub fn set_excluded(hwnd: HWND, on: bool) -> bool {
+    let affinity = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    unsafe { SetWindowDisplayAffinity(hwnd, affinity) }.is_ok()
+}
+
+/// Waits for the compositor's next frame (`DwmFlush`), so an affinity
+/// just set holds for the grab after it.
+pub fn wait_for_compositor() {
+    unsafe {
+        let _ = DwmFlush();
+    }
+}
+
+/// The size of a `grab_measure` of `area` at `step`: whole steps only, like
+/// `glass::downscale`, at least 1 x 1. The source it reads is this times
+/// `step`, from `area`'s top-left.
+fn measure_size(area: Rect, step: u32) -> (i32, i32) {
+    let step = step.max(1) as i32;
+    ((area.w / step).max(1), (area.h / step).max(1))
+}
+
+/// The source extent a `grab_measure` of `area` at `step` reads: the
+/// `measure_size` times `step`, clamped to `area` (an area narrower or
+/// shorter than one step is read whole, never past its edge). `None` for
+/// an empty area.
+fn measure_source(area: Rect, step: u32) -> Option<(i32, i32)> {
+    if area.w <= 0 || area.h <= 0 {
+        return None;
+    }
+    let step_px = step.max(1) as i32;
+    let (w, h) = measure_size(area, step);
+    Some(((w * step_px).min(area.w), (h * step_px).min(area.h)))
+}
+
+/// Copies `rect` (clipped to the virtual screen) shrunk by `step` on the
+/// screen DC (`StretchBlt` HALFTONE, which averages each block), for live
+/// glass's measuring. Each pixel of the result stands for `step` x `step`
+/// screen pixels from the area's top-left, so its `Frozen::origin` and
+/// `step` place it for `glass::build_measure`.
+///
+/// It leaves the display affinity alone and waits for no DWM frame: call
+/// it only while the island is excluded from capture, or it measures itself.
+/// `None` when GDI fails.
+pub fn grab_measure(rect: Rect, step: u32) -> Option<Frozen> {
+    let area = rect.intersect(&virtual_screen());
+    if area.is_empty() {
+        return None;
+    }
+    let (src_w, src_h) = measure_source(area, step)?;
+    let (w, h) = measure_size(area, step);
+    let mut bgra = vec![0u8; w as usize * h as usize * 4];
+    let ok = unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
+        let mem = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, w, h);
+        let mut ok = !mem.is_invalid() && !bitmap.is_invalid();
+        if ok {
+            let old = SelectObject(mem, HGDIOBJ(bitmap.0));
+            // HALFTONE averages the source block; it wants the brush origin
+            // set after the mode.
+            SetStretchBltMode(mem, HALFTONE);
+            let _ = SetBrushOrgEx(mem, 0, 0, None);
+            ok = StretchBlt(
+                mem,
+                0,
+                0,
+                w,
+                h,
+                Some(screen),
+                area.x,
+                area.y,
+                src_w,
+                src_h,
+                SRCCOPY | CAPTUREBLT,
+            )
+            .as_bool();
+            SelectObject(mem, old);
+            if ok {
+                let mut info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w,
+                        biHeight: -h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let lines = GetDIBits(
+                    mem,
+                    bitmap,
+                    0,
+                    h as u32,
+                    Some(bgra.as_mut_ptr().cast::<c_void>()),
+                    &mut info,
+                    DIB_RGB_COLORS,
+                );
+                ok = lines == h;
+            }
+        }
+        if !bitmap.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        }
+        if !mem.is_invalid() {
+            let _ = DeleteDC(mem);
+        }
+        ReleaseDC(None, screen);
+        ok
+    };
+    if !ok {
+        return None;
+    }
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    Some(Frozen::new(w as u32, h as u32, (area.x, area.y), bgra))
+}
+
 /// `BitBlt` of `area` into `bgra` (top-down, 32-bit).
 unsafe fn blit_region(area: Rect, bgra: &mut [u8]) -> bool {
     unsafe {
@@ -554,7 +689,6 @@ fn is_desktop_class(class: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::WDA_NONE;
 
     #[test]
     fn restores_the_affinity_it_found() {
@@ -576,6 +710,36 @@ mod tests {
     fn grabs_a_small_region_opaque() {
         let f = grab_region(Rect::new(0, 0, 64, 32), HWND::default()).expect("grab");
         assert_eq!((f.w(), f.h()), (64, 32));
+        assert!(f.bgra().chunks(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn a_measure_grab_keeps_whole_steps() {
+        assert_eq!(measure_size(Rect::new(10, 0, 870, 620), 4), (217, 155));
+        assert_eq!(measure_size(Rect::new(0, 0, 8, 8), 4), (2, 2));
+        // Never empty, and a step of 0 reads as 1.
+        assert_eq!(measure_size(Rect::new(0, 0, 3, 2), 4), (1, 1));
+        assert_eq!(measure_size(Rect::new(0, 0, 5, 6), 0), (5, 6));
+    }
+
+    #[test]
+    fn a_measure_never_reads_past_its_area() {
+        // Whole steps, as the size says.
+        assert_eq!(measure_source(Rect::new(10, 0, 870, 620), 4), Some((868, 620)));
+        assert_eq!(measure_source(Rect::new(0, 0, 5, 6), 0), Some((5, 6)));
+        // Narrower or shorter than one step: the area itself, not a step.
+        assert_eq!(measure_source(Rect::new(0, 0, 3, 2), 4), Some((3, 2)));
+        assert_eq!(measure_source(Rect::new(0, 0, 9, 3), 4), Some((8, 3)));
+        // Nothing to read.
+        assert_eq!(measure_source(Rect::new(0, 0, 0, 6), 4), None);
+        assert_eq!(measure_source(Rect::new(0, 0, 6, 0), 4), None);
+    }
+
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn grabs_a_measure_shrunk_and_opaque() {
+        let f = grab_measure(Rect::new(0, 0, 64, 32), 4).expect("grab");
+        assert_eq!((f.w(), f.h(), f.origin), (16, 8, (0, 0)));
         assert!(f.bgra().chunks(4).all(|p| p[3] == 255));
     }
 

@@ -147,6 +147,12 @@ fn hundredths(a: f32) -> i32 {
     (a * 100.0).round() as i32
 }
 
+/// The contrast the polarity's ink gets on glass of tint `tint` over the
+/// backdrop pixel `worst`.
+pub fn ink_contrast(p: Polarity, worst: u32, tint: f32, smoke: u32) -> f32 {
+    contrast(p.ink(), mix(worst, p.tint_rgb(smoke), tint))
+}
+
 /// The polarity with the lower raw need (a tie is frost). A held polarity
 /// stays unless the other is `FLIP_GAP` cheaper.
 pub fn decide(on: Extremes, smoke: u32, held: Option<Polarity>) -> Polarity {
@@ -484,6 +490,13 @@ static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
     })
 });
 
+/// The relative luminance of an `0xRRGGBB` colour (WCAG), 0..=1.
+pub fn luminance(rgb: u32) -> f32 {
+    let lin = &*LINEAR;
+    let c = |s: u32| lin[((rgb >> s) & 0xFF) as usize];
+    0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0)
+}
+
 /// The pixels with the lowest and the highest relative luminance, in one
 /// pass; the first one wins a tie.
 fn extremes_of<'a>(pixels: impl Iterator<Item = &'a [u8]>) -> Extremes {
@@ -585,6 +598,25 @@ pub fn build_backdrop_graded(shot: &[u8], w: u32, h: u32, origin: (i32, i32), gl
     grade(&mut bgra, saturate, BRIGHTEN);
     let Extremes { darkest, lightest } = extremes(&bgra);
     Backdrop { w: bw, h: bh, bgra, origin, step: DOWNSCALE as f32, darkest, lightest, generation }
+}
+
+/// `build_backdrop_graded` for a shot the screen DC already shrank by
+/// `prescaled` (`capture::win::grab_measure`). It shrinks only what is left
+/// of `DOWNSCALE`, and keeps the blur's reach in screen pixels, so its
+/// extremes match the full build's. A `prescaled` past `DOWNSCALE` keeps
+/// its own step and blurs with a shorter radius.
+#[allow(clippy::too_many_arguments)]
+pub fn build_measure(shot: &[u8], w: u32, h: u32, origin: (i32, i32), prescaled: u32, glass_blur: u8, generation: u64, saturate: f32) -> Backdrop {
+    let prescaled = prescaled.max(1);
+    let rest = (DOWNSCALE / prescaled).max(1);
+    let (bw, bh, mut bgra) = if rest > 1 { downscale(shot, w, h, rest) } else { (w, h, shot.to_vec()) };
+    let step = prescaled * rest;
+    let reach = blur_radius(glass_blur) * DOWNSCALE;
+    let radius = ((reach as f32 / step as f32).round() as u32).max(1);
+    box_blur3(&mut bgra, bw, bh, radius);
+    grade(&mut bgra, saturate, BRIGHTEN);
+    let Extremes { darkest, lightest } = extremes(&bgra);
+    Backdrop { w: bw, h: bh, bgra, origin, step: step as f32, darkest, lightest, generation }
 }
 
 #[cfg(test)]
@@ -937,6 +969,84 @@ mod tests {
         let plain = build_backdrop_graded(&px, 16, 16, (0, 0), 8, 1, 1.0);
         let vivid = build_backdrop_graded(&px, 16, 16, (0, 0), 8, 1, SATURATE);
         assert!(spread(&plain) < spread(&vivid));
+    }
+
+    /// Relative luminance of 0xRRGGBB, as `extremes_of` weighs it.
+    fn lum(rgb: u32) -> f32 {
+        let lin = &*LINEAR;
+        let c = |s: u32| lin[((rgb >> s) & 0xFF) as usize];
+        0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0)
+    }
+
+    /// A `w` x `h` opaque shot from a colour per pixel.
+    fn shot_of(w: u32, h: u32, at: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let [r, g, b] = at(x, y);
+                px.extend_from_slice(&[b, g, r, 255]);
+            }
+        }
+        px
+    }
+
+    /// The measure grab shrinks the shot on the screen DC (`StretchBlt`
+    /// HALFTONE); a box average stands in for it here. Its extremes, the whole
+    /// capture's and those under an inner rect, stay within 0.02 luminance of
+    /// the full-size build.
+    fn measure_matches_full(shot: &[u8], w: u32, h: u32, prescaled: u32) {
+        let origin = (100, 0);
+        let (blur, saturate) = snapshot_grade(true, GLASS_BLUR_DEFAULT);
+        let full = build_backdrop_graded(shot, w, h, origin, blur, 1, saturate);
+        let (sw, sh, small) = downscale(shot, w, h, prescaled);
+        let m = build_measure(&small, sw, sh, origin, prescaled, blur, 2, saturate);
+        assert_eq!(m.step, prescaled.max(DOWNSCALE) as f32, "step {prescaled}");
+        assert_eq!((m.origin, m.generation), (origin, 2));
+        let near = |a: Extremes, b: Extremes, what: &str| {
+            for (x, y, end) in [(a.darkest, b.darkest, "darkest"), (a.lightest, b.lightest, "lightest")] {
+                let d = (lum(x) - lum(y)).abs();
+                assert!(d <= 0.02, "step {prescaled}, {what} {end}: {x:06X} vs {y:06X} ({d:.3})");
+            }
+        };
+        near(
+            Extremes { darkest: m.darkest, lightest: m.lightest },
+            Extremes { darkest: full.darkest, lightest: full.lightest },
+            "whole",
+        );
+        let inner = (origin.0 + 64, origin.1 + 24, origin.0 + w as i32 - 64, origin.1 + h as i32 - 24);
+        near(extremes_within(&m, inner), extremes_within(&full, inner), "inner");
+    }
+
+    #[test]
+    fn a_measure_backdrop_matches_the_full_build_on_a_gradient() {
+        let (w, h) = (320, 120);
+        let shot = shot_of(w, h, |x, y| {
+            let v = (30 + x * 200 / (w - 1)) as u8;
+            [v, v.saturating_add((y / 4) as u8), 255 - v]
+        });
+        for prescaled in [1, 2, 4] {
+            measure_matches_full(&shot, w, h, prescaled);
+        }
+    }
+
+    #[test]
+    fn a_measure_backdrop_matches_the_full_build_half_black_half_white() {
+        let (w, h) = (320, 120);
+        let shot = shot_of(w, h, |x, _| if x < w / 2 { [0, 0, 0] } else { [255, 255, 255] });
+        for prescaled in [1, 2, 4] {
+            measure_matches_full(&shot, w, h, prescaled);
+        }
+    }
+
+    #[test]
+    fn a_measure_at_the_full_build_step_is_the_full_build() {
+        let (w, h) = (160, 64);
+        let shot = shot_of(w, h, |x, y| [(x * 3 % 256) as u8, (y * 5 % 256) as u8, 90]);
+        let full = build_backdrop_graded(&shot, w, h, (0, 0), 20, 1, 1.0);
+        let (sw, sh, small) = downscale(&shot, w, h, DOWNSCALE);
+        let m = build_measure(&small, sw, sh, (0, 0), DOWNSCALE, 20, 1, 1.0);
+        assert_eq!((m.w, m.h, m.step), (full.w, full.h, full.step));
+        assert!(m.bgra == full.bgra, "the pixels differ");
     }
 
     #[test]

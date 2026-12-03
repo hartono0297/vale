@@ -3361,8 +3361,12 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 (small, panel)
             });
             if let Some((small, panel)) = glass_extremes {
+                // Live glass decides on a settled open panel's own backdrop,
+                // classic on the small state's (`App::glass_rects`).
+                let open = glass_live && t >= 1.0 && matches!(scene.view, View0::Panel(_));
                 let on = match (glass_part, panel) {
                     (GlassPart::PanelNotices, Some(panel)) => panel,
+                    (_, Some(panel)) if open => panel,
                     _ => small,
                 };
                 glass_polarity = Some(glass::decide(on, palette.surface, glass_polarity));
@@ -3924,6 +3928,8 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     };
                     glass::frame_of(glass_share, face, &glass::Tints::cached(&mut glass_tints, key), accent)
                 },
+                // The demo jumps between scenes: a polarity flip shows at once.
+                glass_fade: None,
             };
             if let Err(error) = renderer.draw(&win, style, shape, &frame, opacity) {
                 eprintln!("demo: draw failed: {error}");
