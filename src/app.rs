@@ -5663,11 +5663,16 @@ impl App {
         }
         match change {
             GlassChange::Same => {}
-            // Only the tints moved: the clock eases them from now, and its
-            // first frame already moves.
+            // Only the tints moved: a large jump eases on the clock from
+            // now, and its first frame already moves; a small step snaps in
+            // one frame, drawn here unless a running clock draws it.
             GlassChange::Ease => {
-                self.glass_smooth.start_ease(Instant::now());
-                self.ensure_clock();
+                self.glass_smooth.start_ease(after, Instant::now());
+                if self.glass_smooth.moving() {
+                    self.ensure_clock();
+                } else if !animating {
+                    self.draw(Instant::now());
+                }
             }
             GlassChange::Redraw if !animating => self.draw(Instant::now()),
             GlassChange::Redraw => {}
@@ -10276,7 +10281,9 @@ fn glass_fade_next(
 }
 
 /// Kaca's smoothing between frames. The tints painted ease toward the ones
-/// measured (`glass_fade::ease_toward`, over the time between frames), and a
+/// measured (`glass_fade::ease_toward`, over the time between frames) when
+/// they jump past `EASE_JUMP` and snap otherwise; the worst pixels always
+/// snap. A
 /// polarity flip crossfades from the glass drawn before it. Classic glass
 /// goes the same way: one path for both.
 #[derive(Default)]
@@ -10302,12 +10309,18 @@ impl GlassSmooth {
         now: Instant,
     ) -> (Option<glass::GlassFrame>, Option<(glass::GlassFrame, f32)>) {
         self.fade = glass_fade_next(self.fade, self.drawn, target, now);
+        let resting = self.eased_at.is_none();
         let shown = target.map(|g| match self.drawn {
             Some(d) if d.polarity == g.polarity => {
                 let dt = self.eased_at.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
                 // A step that lands within the snap is drawn at the target,
-                // since no further frame is asked for to finish it.
+                // since no further frame is asked for to finish it. From
+                // rest, a step within `EASE_JUMP` is drawn at once too; a
+                // running ease carries on to its end instead of cutting it.
                 let ease = |from: f32, to: f32| {
+                    if resting && (to - from).abs() <= EASE_JUMP {
+                        return to;
+                    }
                     let v = glass_fade::ease_toward(from, to, dt);
                     if glass_fade::easing(v, to) { v } else { to }
                 };
@@ -10347,16 +10360,32 @@ impl GlassSmooth {
         self.fade.is_some() || self.eased_at.is_some()
     }
 
-    /// A new target only moved the tints (`GlassChange::Ease`): the ease
-    /// counts from `now`, so the clock's first frame after it already
-    /// moves instead of drawing the old tints once more. Nothing while no
-    /// glass is drawn (there is nothing to ease from) or an ease runs.
-    fn start_ease(&mut self, now: Instant) {
-        if self.drawn.is_some() && self.eased_at.is_none() {
+    /// A new `target` only moved the tints (`GlassChange::Ease`). A jump
+    /// past `EASE_JUMP` eases, counted from `now`, so the clock's first
+    /// frame after it already moves instead of drawing the old tints once
+    /// more; `moving()` then asks for frames. A smaller step starts nothing:
+    /// the one frame drawn for it snaps. Nothing while no glass is drawn
+    /// (there is nothing to ease from), across a flip, or while an ease runs.
+    fn start_ease(&mut self, target: Option<glass::GlassFrame>, now: Instant) {
+        let jump = match (self.drawn, target) {
+            (Some(d), Some(g)) if d.polarity == g.polarity => {
+                (g.tint - d.tint).abs() > EASE_JUMP || (g.panel_tint - d.panel_tint).abs() > EASE_JUMP
+            }
+            _ => false,
+        };
+        if jump && self.eased_at.is_none() {
             self.eased_at = Some(now);
         }
     }
 }
+
+/// How far a new tint must sit from the one painted before it eases; a
+/// smaller step snaps in the single frame its measurement draws. Over a
+/// moving backdrop (a video) live glass gets a new tint nearly every 250 ms
+/// measurement, and easing each would paint the whole island at 60 fps
+/// most of the time, for a lot of CPU. Small steps every 250 ms are not
+/// noticeable when they snap; large jumps are, so those still ease.
+const EASE_JUMP: f32 = 0.08;
 
 /// What a live measurement does to the island (`on_glass_measured`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10364,7 +10393,8 @@ enum GlassChange {
     /// Nothing the eye could tell: the measurement is dropped, nothing is
     /// drawn.
     Same,
-    /// Only the tints moved past `TINT_BAND`: the frame clock eases them.
+    /// Only the tints moved past `TINT_BAND`: a jump past `EASE_JUMP`
+    /// eases on the frame clock, a smaller step snaps in one frame.
     Ease,
     /// Glass came or went, or the polarity, a worst pixel (past
     /// `WORST_BAND`), the share, the surface or the accent changed: a frame
@@ -15805,15 +15835,94 @@ mod tests {
         assert!(!s.moving());
         // The measurement only starts the clock; its first frame a tick later
         // already moves.
-        s.start_ease(t0);
+        let target = Some(glass_tinted(Smoke, 0.40));
+        s.start_ease(target, t0);
         assert!(s.moving());
-        let (g, _) = s.step(Some(glass_tinted(Smoke, 0.40)), t0 + Duration::from_millis(16));
+        let (g, _) = s.step(target, t0 + Duration::from_millis(16));
         let tint = g.expect("glass").tint;
         assert!(tint > 0.30 && tint < 0.40, "{tint}");
         // No glass drawn yet: nothing to ease from.
         let mut fresh = GlassSmooth::default();
-        fresh.start_ease(t0);
+        fresh.start_ease(target, t0);
         assert!(!fresh.moving());
+    }
+
+    #[test]
+    fn a_small_tint_step_snaps_and_a_large_one_eases() {
+        use Polarity::Smoke;
+        let t0 = Instant::now();
+        let mut s = GlassSmooth::default();
+        s.step(Some(glass_tinted(Smoke, 0.30)), t0);
+        // A step within `EASE_JUMP` starts no ease and lands in the one
+        // frame its measurement draws.
+        let small = Some(glass_tinted(Smoke, 0.35));
+        s.start_ease(small, t0);
+        assert!(!s.moving());
+        let (g, _) = s.step(small, t0);
+        assert_eq!(g, small);
+        assert!(!s.moving());
+        // On the panel's tint too.
+        let panel = Some(glass::GlassFrame { panel_tint: 0.28, ..glass_tinted(Smoke, 0.35) });
+        s.start_ease(panel, t0);
+        assert!(!s.moving());
+        assert_eq!(s.step(panel, t0).0, panel);
+        assert!(!s.moving());
+        // A jump past it eases on the clock.
+        let large = Some(glass_tinted(Smoke, 0.50));
+        s.start_ease(large, t0);
+        assert!(s.moving());
+        let (g, _) = s.step(large, t0 + Duration::from_millis(16));
+        let tint = g.expect("glass").tint;
+        assert!(tint > 0.35 && tint < 0.50, "{tint}");
+        assert!(s.moving());
+        // A frame drawn for a large jump without `start_ease` (a redraw
+        // that also moved the worst pixels) eases as well.
+        let mut r = GlassSmooth::default();
+        r.step(Some(glass_tinted(Smoke, 0.30)), t0);
+        let (g, _) = r.step(large, t0);
+        assert_eq!(g.map(|g| g.tint), Some(0.30));
+        assert!(r.moving());
+    }
+
+    #[test]
+    fn worst_pixels_never_start_frames() {
+        use Polarity::Smoke;
+        let t0 = Instant::now();
+        let mut s = GlassSmooth::default();
+        let base = glass_tinted(Smoke, 0.30);
+        s.step(Some(base), t0);
+        // A redraw for new worst pixels draws them at once, with no frames
+        // after it.
+        let worst = Some(glass::GlassFrame { small_worst: 0xF0F0F0, panel_worst: 0x101010, ..base });
+        s.start_ease(worst, t0);
+        assert!(!s.moving());
+        let (g, fade) = s.step(worst, t0);
+        assert_eq!((g, fade), (worst, None));
+        assert!(!s.moving());
+        // Together with a small tint step: one frame, all of it snapped.
+        let both = Some(glass::GlassFrame { small_worst: 0x202020, panel_worst: 0xE0E0E0, ..glass_tinted(Smoke, 0.36) });
+        let (g, fade) = s.step(both, t0 + Duration::from_millis(250));
+        assert_eq!((g, fade), (both, None));
+        assert!(!s.moving());
+    }
+
+    #[test]
+    fn a_flip_still_fades_from_rest() {
+        use Polarity::{Frost, Smoke};
+        let t0 = Instant::now();
+        let mut s = GlassSmooth::default();
+        s.step(Some(glass_tinted(Smoke, 0.30)), t0);
+        // A flip with a tint close to the old one is no small step: the
+        // crossfade runs its time.
+        let frost = Some(glass_tinted(Frost, 0.32));
+        let (g, fade) = s.step(frost, t0);
+        assert_eq!(g, frost);
+        assert_eq!(fade.map(|(old, t)| (old.polarity, t)), Some((Smoke, 0.0)));
+        assert!(s.moving());
+        let (_, fade) = s.step(frost, t0 + Duration::from_millis(90));
+        assert!(fade.is_some());
+        assert_eq!(s.step(frost, t0 + Duration::from_millis(glass_fade::FADE_MS)).1, None);
+        assert!(!s.moving());
     }
 
     #[test]
