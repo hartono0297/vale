@@ -99,6 +99,51 @@ pub fn should_capture(
     }
 }
 
+/// How often live glass measures the backdrop under the island.
+// Nothing calls the helpers below yet; the wiring tasks remove these allows.
+#[allow(dead_code)]
+pub const MEASURE_MS: u32 = 250;
+
+/// The least time between two polarity flips, so a flickering backdrop
+/// cannot make the island blink.
+#[allow(dead_code)]
+pub const FLIP_DWELL: Duration = Duration::from_millis(400);
+
+/// Whether a polarity flip is allowed now, given when the last one happened.
+#[allow(dead_code)]
+pub fn flip_allowed(last_flip: Option<Instant>, now: Instant) -> bool {
+    last_flip.map_or(true, |t| now.saturating_duration_since(t) >= FLIP_DWELL)
+}
+
+/// Whether the measure timer should run: only while live glass shows, the
+/// island is in front and the screen is not away.
+#[allow(dead_code)]
+pub fn measure_due(live: bool, glass_shows: bool, front: bool, away: bool) -> bool {
+    live && glass_shows && front && !away
+}
+
+/// What to do with the island's capture exclusion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum AffinityAction {
+    Exclude,
+    Restore,
+    Leave,
+}
+
+/// Decides the exclusion from screen capture. Live glass must not see
+/// itself, so it excludes the island while it shows. It restores the
+/// default afterwards, unless Vale's own recording runs, because then the
+/// recording's Excluder owns the affinity.
+#[allow(dead_code)]
+pub fn affinity_action(live_glass_shows: bool, recording: bool, excluded_now: bool) -> AffinityAction {
+    match (live_glass_shows, recording, excluded_now) {
+        (true, _, false) => AffinityAction::Exclude,
+        (false, false, true) => AffinityAction::Restore,
+        _ => AffinityAction::Leave,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +223,34 @@ mod tests {
         assert!(tick(t0 + MIN_GAP, true, false, true));
         assert!(!tick(t0 + LIVE_PANEL_GAP, false, false, true), "classic: unchanged never captures");
         assert!(!tick(t0 + MIN_GAP - Duration::from_millis(1), true, true, true));
+    }
+
+    #[test]
+    fn flip_dwell_gates_flips() {
+        let now = Instant::now();
+        assert!(flip_allowed(None, now));
+        assert!(!flip_allowed(Some(now - Duration::from_millis(399)), now));
+        assert!(flip_allowed(Some(now - Duration::from_millis(400)), now));
+    }
+
+    #[test]
+    fn measure_runs_only_when_everything_holds() {
+        for bits in 0..16u8 {
+            let (l, g, f, a) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            assert_eq!(measure_due(l, g, f, a), l && g && f && !a, "{bits:04b}");
+        }
+    }
+
+    #[test]
+    fn affinity_follows_glass_and_recording() {
+        use AffinityAction::*;
+        for recording in [false, true] {
+            assert_eq!(affinity_action(true, recording, false), Exclude);
+            assert_eq!(affinity_action(true, recording, true), Leave);
+        }
+        assert_eq!(affinity_action(false, false, true), Restore);
+        assert_eq!(affinity_action(false, false, false), Leave);
+        assert_eq!(affinity_action(false, true, true), Leave);
+        assert_eq!(affinity_action(false, true, false), Leave);
     }
 }
