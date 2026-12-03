@@ -1,27 +1,40 @@
 use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, POINT, SIZE};
+use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY,
+    MONITORINFO, MonitorFromPoint, RGN_OR, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LoadCursorW, RegisterClassExW,
-    GWL_EXSTYLE, GetWindowLongPtrW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSEXW, WNDPROC,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    CreateWindowExW, DestroyWindow, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, LoadCursorW,
+    RegisterClassExW, GWL_EXSTYLE, GetWindowLongPtrW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
+use std::cell::{RefCell, RefMut};
 use windows::core::{Error, Result, w};
 
 use super::app_icon;
 use super::geometry::{TALL_WINDOW_H, WINDOW_H, WINDOW_W};
+use super::live::{self, Live};
 use crate::arrange::Rect;
 use crate::notch_monitor::Display;
 
 /// The island's layered popup: a transparent canvas at the top-center of the
 /// chosen monitor (the primary by default), `WINDOW_H` tall, or `TALL_WINDOW_H` while the enlarged
-/// CLI panel needs it. Content and per-pixel alpha come from
-/// `Renderer::draw` via `UpdateLayeredWindow`, which also applies a new size.
+/// CLI panel needs it. It works in one of two modes, chosen at creation.
+///
+/// Classic: content and per-pixel alpha come from `Renderer::draw` via
+/// `UpdateLayeredWindow`, which also applies a new size.
+///
+/// Live: the window has no redirection bitmap and `Live` presents it through
+/// Windows.UI.Composition, so nothing applies a new size on a draw and
+/// `set_tall` resizes the window itself. The window region (`set_region`)
+/// limits where clicks land, because composition output carries no hit-test
+/// alpha.
 ///
 /// It never activates on a click (`WS_EX_NOACTIVATE`, and `MA_NOACTIVATE`
 /// in the window procedure); only the CLI input activates it on purpose.
@@ -38,6 +51,33 @@ pub struct IslandWindow {
     screen_w: f32,
     /// `WS_EX_TRANSPARENT` is set: every click falls through to what is below.
     click_through: bool,
+    /// The composition presenter; `None` in classic mode.
+    live: Option<RefCell<Live>>,
+}
+
+/// How the island reaches the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Present {
+    Live,
+    /// Classic `UpdateLayeredWindow`, and why.
+    Classic(&'static str),
+}
+
+/// Live presenting waits for `Renderer::present` to draw through `Live`;
+/// until then a live window would show nothing.
+const LIVE_READY: bool = false;
+
+/// The choice between composition and classic: `force_classic` (the
+/// `DI_FORCE_CLASSIC` escape hatch) wins, then whether composition could be
+/// set up. The caller logs the error.
+pub fn present_mode(force_classic: bool, live: std::result::Result<(), String>) -> Present {
+    if force_classic {
+        Present::Classic("DI_FORCE_CLASSIC")
+    } else if live.is_err() {
+        Present::Classic("composition unavailable")
+    } else {
+        Present::Live
+    }
 }
 
 impl IslandWindow {
@@ -73,25 +113,57 @@ impl IslandWindow {
                 scale,
                 screen_w,
             } = placement(target, false);
-            let ex_style: WINDOW_EX_STYLE =
+            let make = |ex_style: WINDOW_EX_STYLE| {
+                CreateWindowExW(
+                    ex_style,
+                    class_name,
+                    w!("Vale"),
+                    WS_POPUP,
+                    origin.x,
+                    origin.y,
+                    size.cx,
+                    size.cy,
+                    None,
+                    None,
+                    Some(instance),
+                    None,
+                )
+            };
+            let classic_style: WINDOW_EX_STYLE =
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            let hwnd = CreateWindowExW(
-                ex_style,
-                class_name,
-                w!("Vale"),
-                WS_POPUP,
-                origin.x,
-                origin.y,
-                size.cx,
-                size.cy,
-                None,
-                None,
-                Some(instance),
-                None,
-            )?;
-            // A layered window stays invisible until its first UpdateLayeredWindow.
+            let force = std::env::var("DI_FORCE_CLASSIC").as_deref() == Ok("1");
+            let mut live = None;
+            let mut hwnd = None;
+            let mut mode = present_mode(force, Ok(()));
+            if matches!(mode, Present::Live) && !LIVE_READY {
+                mode = Present::Classic("composition not wired yet");
+            }
+            if matches!(mode, Present::Live) {
+                match live::ensure_dispatcher_queue()
+                    .and_then(|()| Self::create_live(&make, classic_style, size))
+                {
+                    Ok((h, l)) => {
+                        hwnd = Some(h);
+                        live = Some(RefCell::new(l));
+                    }
+                    Err(error) => {
+                        eprintln!("vale: composition unavailable: {error}");
+                        mode = present_mode(false, Err(error.to_string()));
+                    }
+                }
+            }
+            let hwnd = match hwnd {
+                Some(h) => h,
+                None => make(classic_style)?,
+            };
+            match mode {
+                Present::Live => eprintln!("vale: island presents with composition"),
+                Present::Classic(why) => eprintln!("vale: island presents classic ({why})"),
+            }
+            // A classic layered window stays invisible until its first
+            // UpdateLayeredWindow; a live one until its first frame.
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            Ok(Self {
+            let island = Self {
                 hwnd,
                 scale,
                 origin,
@@ -100,18 +172,94 @@ impl IslandWindow {
                 front: true,
                 screen_w,
                 click_through: false,
-            })
+                live,
+            };
+            // Nothing takes clicks before the first frame.
+            if island.is_live() {
+                island.set_region(Some(&[]));
+            }
+            Ok(island)
         }
     }
 
-    /// Grows the canvas to `TALL_WINDOW_H` or back; the next draw resizes
-    /// the window. True when it changed.
+    /// The live window and its presenter; destroys the window when any step
+    /// after creating it fails.
+    unsafe fn create_live(
+        make: &dyn Fn(WINDOW_EX_STYLE) -> Result<HWND>,
+        classic_style: WINDOW_EX_STYLE,
+        size: SIZE,
+    ) -> Result<(HWND, Live)> {
+        unsafe {
+            let hwnd = make(classic_style | WS_EX_NOREDIRECTIONBITMAP)?;
+            let set_up = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)
+                .and_then(|()| Live::new(hwnd, size));
+            match set_up {
+                Ok(live) => Ok((hwnd, live)),
+                Err(error) => {
+                    let _ = DestroyWindow(hwnd);
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    /// True when `Live` presents this window.
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// The composition presenter, in live mode.
+    pub fn live(&self) -> Option<RefMut<'_, Live>> {
+        self.live.as_ref().map(|l| l.borrow_mut())
+    }
+
+    /// Limits the window to `rects` (client pixels, `(left, top, right,
+    /// bottom)`), so clicks outside fall to the window below. `None` removes
+    /// the region; `Some(&[])` is an empty one. Live mode only: classic takes
+    /// its hit-testing from the alpha of `UpdateLayeredWindow`.
+    pub fn set_region(&self, rects: Option<&[(i32, i32, i32, i32)]>) {
+        unsafe {
+            let Some(rects) = rects else {
+                SetWindowRgn(self.hwnd, None, true);
+                return;
+            };
+            let region = CreateRectRgn(0, 0, 0, 0);
+            let mut ok = !region.is_invalid();
+            for &(l, t, r, b) in rects {
+                let rect = CreateRectRgn(l, t, r, b);
+                ok &= !rect.is_invalid()
+                    && CombineRgn(Some(region), Some(region), Some(rect), RGN_OR).0 != 0;
+                let _ = DeleteObject(rect.into());
+            }
+            // The system owns the region once SetWindowRgn succeeds.
+            if !ok || SetWindowRgn(self.hwnd, Some(region), true) == 0 {
+                let _ = DeleteObject(region.into());
+            }
+        }
+    }
+
+    /// Grows the canvas to `TALL_WINDOW_H` or back. Classic: the next draw
+    /// resizes the window. Live: nothing draws a size, so the window is
+    /// resized here. True when it changed.
     pub fn set_tall(&mut self, tall: bool) -> bool {
         if self.tall == tall {
             return false;
         }
         self.tall = tall;
         self.size.cy = (height(tall) * self.scale).round() as i32;
+        if self.is_live() {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    self.origin.x,
+                    self.origin.y,
+                    self.size.cx,
+                    self.size.cy,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+        }
         true
     }
 
@@ -325,6 +473,27 @@ fn placement(target: Option<&Display>, tall: bool) -> Placement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forcing_classic_wins_over_a_working_composition() {
+        assert_eq!(
+            present_mode(true, Ok(())),
+            Present::Classic("DI_FORCE_CLASSIC")
+        );
+    }
+
+    #[test]
+    fn a_failed_composition_falls_back_to_classic() {
+        assert_eq!(
+            present_mode(false, Err("x".into())),
+            Present::Classic("composition unavailable")
+        );
+    }
+
+    #[test]
+    fn a_working_composition_presents_live() {
+        assert_eq!(present_mode(false, Ok(())), Present::Live);
+    }
 
     #[test]
     fn the_island_goes_top_centre_of_the_monitor() {

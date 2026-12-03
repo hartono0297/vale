@@ -5,10 +5,6 @@
 //! what is behind the window), cut to the island's shape by a mask surface.
 //! The root visual's opacity is the island's opacity.
 
-// Nothing presents through it until the island window picks composition.
-// Remove this once `IslandWindow` owns a `Live`.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::cell::RefCell;
 
 use windows::Foundation::{IPropertyValue, Size};
@@ -145,6 +141,8 @@ impl Gpu {
     }
 }
 
+// Nothing presents through it until `Renderer::present` switches to it.
+#[allow(dead_code)]
 /// What lives on the window: its target, the visuals and their surfaces.
 /// Fields drop in order, so the target goes first.
 struct Tree {
@@ -230,6 +228,8 @@ impl Tree {
     }
 }
 
+// Nothing presents through it until `Renderer::present` switches to it.
+#[allow(dead_code)]
 /// The island's composition presenter: content pixels over a live, masked
 /// backdrop on one window.
 pub struct Live {
@@ -248,6 +248,8 @@ pub struct Live {
     whole: bool,
 }
 
+// Nothing presents through it until `Renderer::present` switches to it.
+#[allow(dead_code)]
 impl Live {
     /// Composes onto `hwnd`, which must have no other composition target.
     /// The glass starts hidden until `set_mask`.
