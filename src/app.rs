@@ -5238,7 +5238,14 @@ impl App {
             return;
         }
         let now = Instant::now();
-        if !glass_policy::should_capture(trigger, self.last_capture, now, true, self.glass_env.live) {
+        if !glass_policy::should_capture(
+            trigger,
+            self.last_capture,
+            now,
+            true,
+            self.glass_env.live,
+            slot_of(&self.drawn, self.eyes) == glass_policy::Slot::Panel,
+        ) {
             return;
         }
         let (shape, _) = self.anim.frame(now);
@@ -5258,7 +5265,7 @@ impl App {
             return;
         };
         let due = glass_tick_due(GlassTickGate {
-            live: self.backdrop.is_some() || self.glass_env.capture_failed,
+            held: self.backdrop.is_some() || self.glass_env.capture_failed,
             settled: !self.anim.running,
             shown: self.anim.to_opacity == 1.0,
             away: self.screen_away(),
@@ -5274,7 +5281,14 @@ impl App {
         let outgrown = self.backdrop.is_some()
             && !backdrop_covers(self.glass_rect, target, glass::pad(blur) / 2);
         let changed = outgrown || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under;
-        if glass_policy::should_capture(Trigger::Tick, self.last_capture, Instant::now(), changed, self.glass_env.live) {
+        if glass_policy::should_capture(
+            Trigger::Tick,
+            self.last_capture,
+            Instant::now(),
+            changed,
+            self.glass_env.live,
+            slot_of(&self.drawn, self.eyes) == glass_policy::Slot::Panel,
+        ) {
             self.capture_backdrop(to, Trigger::Tick);
             self.on_fill_changed();
         }
@@ -8330,7 +8344,8 @@ impl App {
             Some(glass::unmeasured(palette.surface, self.config.accent, share))
         } else if share > 0.0 && !face {
             let key = glass::TintKey {
-                // Before the first decision: frost, the shipped look.
+                // Unreached once extremes exist (the first ones decide at once); live
+                // glass with none measured takes `unmeasured` above.
                 polarity: self.glass_polarity.unwrap_or(Polarity::Frost),
                 small,
                 panel: self.glass_panel.map(|(_, _, e)| e),
@@ -9594,7 +9609,7 @@ fn slot_of(view: &View, eyes: bool) -> glass_policy::Slot {
 #[derive(Clone, Copy, Debug)]
 struct GlassTickGate {
     /// A backdrop is held, or a failed capture waits for a retry.
-    live: bool,
+    held: bool,
     /// No morph runs (the morph captures for itself).
     settled: bool,
     /// The island is on screen (not hidden or fading out).
@@ -9610,7 +9625,7 @@ struct GlassTickGate {
 /// The `TIMER_SYSTEM` glass check runs only for a settled, shown glass
 /// island on top of the windows with someone at the screen.
 fn glass_tick_due(g: GlassTickGate) -> bool {
-    g.live && g.settled && g.shown && !g.away && g.wanted && g.front
+    g.held && g.settled && g.shown && !g.away && g.wanted && g.front
 }
 
 /// What `glass_rects` looks at: the glass part, whether a panel is the drawn
@@ -14805,7 +14820,7 @@ mod tests {
     #[test]
     fn the_glass_tick_waits_while_the_island_is_lowered() {
         let on = GlassTickGate {
-            live: true,
+            held: true,
             settled: true,
             shown: true,
             away: false,
@@ -14816,7 +14831,7 @@ mod tests {
         // Lowered behind the windows ("Di belakang jendela"): no look, no
         // capture; the raise captures.
         assert!(!glass_tick_due(GlassTickGate { front: false, ..on }));
-        assert!(!glass_tick_due(GlassTickGate { live: false, ..on }));
+        assert!(!glass_tick_due(GlassTickGate { held: false, ..on }));
         assert!(!glass_tick_due(GlassTickGate { settled: false, ..on }));
         assert!(!glass_tick_due(GlassTickGate { shown: false, ..on }));
         assert!(!glass_tick_due(GlassTickGate { away: true, ..on }));

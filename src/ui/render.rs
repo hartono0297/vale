@@ -1156,6 +1156,9 @@ pub struct Renderer {
     /// Live: which pixels of the frame on the window are drawn (alpha above
     /// 0); the click region is grown from it.
     mask: Option<Mask>,
+    /// Live: `mask` grown by a pixel, kept so the next frame does not grow
+    /// the previous mask again. Set and cleared with `mask`.
+    grown: Option<Mask>,
     /// Live: the click region the window has now (`next_region`); `None`
     /// before the first one or after one failed to apply.
     applied: Option<Mask>,
@@ -1175,9 +1178,10 @@ pub struct Renderer {
     /// Live: when presenting last failed and the composition tree could not
     /// be rebuilt; the next try waits `LIVE_RETRY` from then.
     live_broken: Option<Instant>,
-    /// A live presenting failure was logged. Only the first one is, on
-    /// purpose: a tree that stays broken is retried every `LIVE_RETRY`, and
-    /// logging each try would fill the log with the same line.
+    /// A live presenting failure was logged. Only the first of each failure
+    /// run is, on purpose: a tree that stays broken is retried every
+    /// `LIVE_RETRY`, and logging each try would fill the log. A successful
+    /// present ends the run.
     live_logged: bool,
 }
 
@@ -1248,17 +1252,17 @@ fn frame_mask(
 }
 
 /// The click region a live frame puts on the window: this frame's drawn
-/// pixels and the previous frame's, each grown by a pixel, so a pixel drawn
-/// in either keeps taking clicks while the compositor catches up. Nothing at
-/// opacity 0, which is invisible and click-through.
-fn next_region(prev: Option<&Mask>, this: &Mask, opacity: f32) -> Mask {
-    let grown = this.grown();
+/// pixels and the previous frame's, each already grown by a pixel
+/// (`Mask::grown`), so a pixel drawn in either keeps taking clicks while the
+/// compositor catches up. Nothing at opacity 0, which is invisible and
+/// click-through.
+fn next_region(prev_grown: Option<&Mask>, this_grown: &Mask, opacity: f32) -> Mask {
     if opacity <= 0.0 {
-        return Mask::empty(grown.size().0, grown.size().1);
+        return Mask::empty(this_grown.size().0, this_grown.size().1);
     }
-    match prev {
-        Some(prev) if prev.size() == this.size() => grown.union(&prev.grown()),
-        _ => grown,
+    match prev_grown {
+        Some(prev) if prev.size() == this_grown.size() => this_grown.union(prev),
+        _ => this_grown.clone(),
     }
 }
 
@@ -1579,6 +1583,7 @@ impl Renderer {
                 glass_drawn: None,
                 mask_target: None,
                 live_broken: None,
+                grown: None,
                 live_logged: false,
             })
         }
@@ -1873,9 +1878,12 @@ impl Renderer {
         self.glass_mask_sent();
         // The drawn pixels: only the uploaded rows changed on a dirty frame.
         let prev = self.mask.take();
+        let prev_grown = self.grown.take();
         let this = frame_mask(prev.as_ref(), bgra, (w, h), plan, rect);
-        let next = next_region(prev.as_ref(), &this, opacity);
+        let this_grown = this.grown();
+        let next = next_region(prev_grown.as_ref(), &this_grown, opacity);
         self.mask = Some(this);
+        self.grown = Some(this_grown);
         self.live_opacity = opacity;
         self.apply_region(win, next);
         Ok(true)
@@ -1962,6 +1970,7 @@ impl Renderer {
         match sent {
             Ok(()) => {
                 self.live_broken = None;
+                self.live_logged = false;
                 true
             }
             Err(error) => {
@@ -1972,8 +1981,8 @@ impl Renderer {
         }
     }
 
-    /// Logs the first live presenting failure only: a broken tree retried
-    /// every second would fill the log.
+    /// Logs the first live presenting failure of a run only: a broken tree
+    /// retried every second would fill the log.
     fn log_live(&mut self, error: &windows::core::Error) {
         if !std::mem::replace(&mut self.live_logged, true) {
             eprintln!("vale: live present failed, rebuilding: {error}");
@@ -1995,7 +2004,7 @@ impl Renderer {
         if self.live_broken.is_some() {
             return None;
         }
-        self.mask.as_ref().map(|m| next_region(None, m, self.live_opacity))
+        self.grown.as_ref().map(|g| next_region(None, g, self.live_opacity))
     }
 
     /// Live: the region on the window is wider than the frame's own (the
@@ -2622,6 +2631,7 @@ impl Renderer {
         self.drop_target();
         self.invalidate();
         self.mask = None;
+        self.grown = None;
         self.surface = Some(Self::make_surface(size)?);
         Ok(())
     }
@@ -8926,14 +8936,15 @@ mod tests {
     fn a_shrink_keeps_the_union_until_it_settles() {
         let big = mask_of(20, 10, &[(2, 0, 18, 8)]);
         let small = mask_of(20, 10, &[(6, 0, 14, 4)]);
-        let next = next_region(Some(&big), &small, 1.0);
+        let next = next_region(Some(&big.grown()), &small.grown(), 1.0);
         assert_eq!(next, small.grown().union(&big.grown()));
         assert!(next.contains(&big));
         // Settled, the small frame's own region alone.
-        assert_eq!(next_region(None, &small, 1.0), small.grown());
+        assert_eq!(next_region(None, &small.grown(), 1.0), small.grown());
         let mut r = renderer();
         assert!(!r.region_settle_due(), "nothing presented live yet");
         r.mask = Some(small.clone());
+        r.grown = Some(small.grown());
         r.live_opacity = 1.0;
         r.applied = Some(next);
         assert!(r.region_settle_due());
@@ -8945,9 +8956,10 @@ mod tests {
     #[test]
     fn opacity_zero_takes_no_clicks() {
         let m = mask_of(20, 10, &[(2, 0, 18, 8)]);
-        assert!(next_region(Some(&m), &m, 0.0).is_empty());
-        assert!(next_region(None, &m, 0.0).is_empty());
+        assert!(next_region(Some(&m.grown()), &m.grown(), 0.0).is_empty());
+        assert!(next_region(None, &m.grown(), 0.0).is_empty());
         let mut r = renderer();
+        r.grown = Some(m.grown());
         r.mask = Some(m);
         r.live_opacity = 0.0;
         r.applied = Some(Mask::empty(20, 10));
@@ -8957,8 +8969,8 @@ mod tests {
     #[test]
     fn an_unchanged_frame_keeps_the_region() {
         let m = mask_of(20, 10, &[(2, 0, 18, 8)]);
-        let applied = next_region(None, &m, 1.0);
-        assert_eq!(next_region(Some(&m), &m, 1.0), applied);
+        let applied = next_region(None, &m.grown(), 1.0);
+        assert_eq!(next_region(Some(&m.grown()), &m.grown(), 1.0), applied);
     }
 
     /// A renderer with `glass_drawn` noted for the Notch idle shape at 1.25
@@ -9079,7 +9091,9 @@ mod tests {
         assert!(r.live_pending() && r.live_waiting(now));
         assert!(!r.live_waiting(now + LIVE_RETRY));
         // The region was emptied: no settle brings the old one back.
-        r.mask = Some(mask_of(20, 10, &[(2, 0, 18, 8)]));
+        let m = mask_of(20, 10, &[(2, 0, 18, 8)]);
+        r.grown = Some(m.grown());
+        r.mask = Some(m);
         r.live_opacity = 1.0;
         r.applied = Some(Mask::empty(20, 10));
         assert!(!r.region_settle_due());

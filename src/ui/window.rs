@@ -213,7 +213,7 @@ impl IslandWindow {
     pub fn set_region(&self, rects: Option<&[(i32, i32, i32, i32)]>) -> bool {
         unsafe {
             let Some(rects) = rects else {
-                return SetWindowRgn(self.hwnd, None, true) != 0;
+                return SetWindowRgn(self.hwnd, None, false) != 0;
             };
             let region = CreateRectRgn(0, 0, 0, 0);
             let mut ok = !region.is_invalid();
@@ -223,8 +223,11 @@ impl IslandWindow {
                     && CombineRgn(Some(region), Some(region), Some(rect), RGN_OR).0 != 0;
                 let _ = DeleteObject(rect.into());
             }
-            // The system owns the region once SetWindowRgn succeeds.
-            if !ok || SetWindowRgn(self.hwnd, Some(region), true) == 0 {
+            // The system owns the region once SetWindowRgn succeeds. No redraw:
+            // nothing is drawn through GDI on a WS_EX_NOREDIRECTIONBITMAP
+            // window, and it would only invalidate the window and its EDIT
+            // children.
+            if !ok || SetWindowRgn(self.hwnd, Some(region), false) == 0 {
                 let _ = DeleteObject(region.into());
                 return false;
             }

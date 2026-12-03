@@ -72,20 +72,29 @@ pub enum Trigger {
 /// The shortest gap between two ticked captures.
 pub const MIN_GAP: Duration = Duration::from_secs(2);
 
+/// The gap between live ticks that capture with nothing changed under the
+/// island, while the panel shows. The panel-area snapshot is the costly one
+/// (measured 125 ms CPU per 10 s at a 2 s gap), so it is taken less often.
+pub const LIVE_PANEL_GAP: Duration = Duration::from_secs(5);
+
 /// Whether a capture should run now. Only ticks are throttled, and a tick
 /// captures only when the area under the island changed. A live island has
-/// no change signal to wait for, so its ticks only keep the gap.
+/// no change signal to wait for, so its ticks only keep the gap: `MIN_GAP`
+/// for the small notch, `LIVE_PANEL_GAP` while the `panel` shows. A change
+/// under the island still captures at `MIN_GAP`.
 pub fn should_capture(
     trigger: Trigger,
     last: Option<Instant>,
     now: Instant,
     under_changed: bool,
     live: bool,
+    panel: bool,
 ) -> bool {
     match trigger {
         Trigger::Morph | Trigger::Missing | Trigger::Display | Trigger::Raise => true,
         Trigger::Tick => {
-            (under_changed || live) && last.map_or(true, |t| now.saturating_duration_since(t) >= MIN_GAP)
+            let gap = if under_changed || !(live && panel) { MIN_GAP } else { LIVE_PANEL_GAP };
+            (under_changed || live) && last.map_or(true, |t| now.saturating_duration_since(t) >= gap)
         }
     }
 }
@@ -135,12 +144,12 @@ mod tests {
         let t0 = Instant::now();
         let soon = t0 + Duration::from_millis(500);
         let later = t0 + MIN_GAP;
-        assert!(!should_capture(Trigger::Tick, Some(t0), later, false, false), "nothing changed");
-        assert!(!should_capture(Trigger::Tick, Some(t0), soon, true, false), "too soon");
-        assert!(should_capture(Trigger::Tick, Some(t0), later, true, false));
-        assert!(should_capture(Trigger::Tick, None, soon, true, false));
+        assert!(!should_capture(Trigger::Tick, Some(t0), later, false, false, false), "nothing changed");
+        assert!(!should_capture(Trigger::Tick, Some(t0), soon, true, false, false), "too soon");
+        assert!(should_capture(Trigger::Tick, Some(t0), later, true, false, false));
+        assert!(should_capture(Trigger::Tick, None, soon, true, false, false));
         for t in [Trigger::Morph, Trigger::Missing, Trigger::Display, Trigger::Raise] {
-            assert!(should_capture(t, Some(t0), soon, false, false), "{t:?}");
+            assert!(should_capture(t, Some(t0), soon, false, false, false), "{t:?}");
         }
     }
 
@@ -153,8 +162,21 @@ mod tests {
     #[test]
     fn live_ticks_keep_only_the_gap() {
         let t0 = Instant::now();
-        assert!(should_capture(Trigger::Tick, Some(t0), t0 + MIN_GAP, false, true));
-        assert!(!should_capture(Trigger::Tick, Some(t0), t0 + MIN_GAP, false, false));
-        assert!(!should_capture(Trigger::Tick, Some(t0), t0 + Duration::from_secs(1), false, true));
+        assert!(should_capture(Trigger::Tick, Some(t0), t0 + MIN_GAP, false, true, false));
+        assert!(!should_capture(Trigger::Tick, Some(t0), t0 + MIN_GAP, false, false, false));
+        assert!(!should_capture(Trigger::Tick, Some(t0), t0 + Duration::from_secs(1), false, true, false));
+    }
+
+    #[test]
+    fn live_panel_ticks_wait_longer_when_nothing_changed() {
+        let t0 = Instant::now();
+        let tick = |at, changed, live, panel| should_capture(Trigger::Tick, Some(t0), at, changed, live, panel);
+        assert!(!tick(t0 + MIN_GAP, false, true, true));
+        assert!(tick(t0 + LIVE_PANEL_GAP, false, true, true));
+        assert!(tick(t0 + MIN_GAP, false, true, false));
+        assert!(tick(t0 + MIN_GAP, true, true, true), "a change under the island keeps MIN_GAP");
+        assert!(tick(t0 + MIN_GAP, true, false, true));
+        assert!(!tick(t0 + LIVE_PANEL_GAP, false, false, true), "classic: unchanged never captures");
+        assert!(!tick(t0 + MIN_GAP - Duration::from_millis(1), true, true, true));
     }
 }
