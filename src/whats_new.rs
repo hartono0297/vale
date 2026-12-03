@@ -16,6 +16,21 @@ pub struct Entry {
 /// Newest first. Add the entry for a version before bumping it.
 pub static ENTRIES: &[Entry] = &[
     Entry {
+        version: "5.8.0",
+        id: &[
+            "Isi notch baru: Kaca. Pilih di Pengaturan → Tampilan → Notch.",
+            "Kaca menampilkan layar di belakangnya secara langsung, buram seperti kaca asli.",
+            "Di atas latar gelap kacanya berasap, di atas latar terang jadi buram putih.",
+            "Selama Kaca aktif, notch tidak ikut masuk screenshot atau rekaman layar.",
+        ],
+        en: &[
+            "A new notch fill: Glass. Pick it in Settings → Appearance → Notch.",
+            "Glass shows the screen behind it live, blurred like real glass.",
+            "Over a dark background it turns smoky, over a light one it turns frosted.",
+            "While Glass is on, the notch stays out of screenshots and screen recordings.",
+        ],
+    },
+    Entry {
         version: "5.7.0",
         id: &[
             "Maskot keempat: Corgi. Pilih di Pengaturan → Maskot.",
