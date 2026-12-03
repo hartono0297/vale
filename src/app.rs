@@ -641,6 +641,7 @@ pub fn run(media_log_flag: bool, start: Start) {
                 high_contrast: glass_env::high_contrast_on(),
                 saver: energy_saver_on(),
                 capture_failed: false,
+                live: false,
             },
             peek_mix: PeekMix::at_rest(0.0),
             animations: client_animations_on(),
@@ -5203,7 +5204,7 @@ impl App {
             return;
         }
         let now = Instant::now();
-        if !glass_policy::should_capture(trigger, self.last_capture, now, true) {
+        if !glass_policy::should_capture(trigger, self.last_capture, now, true, self.glass_env.live) {
             return;
         }
         let (shape, _) = self.anim.frame(now);
@@ -5239,7 +5240,7 @@ impl App {
         let outgrown = self.backdrop.is_some()
             && !backdrop_covers(self.glass_rect, target, glass::pad(blur) / 2);
         let changed = outgrown || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under;
-        if glass_policy::should_capture(Trigger::Tick, self.last_capture, Instant::now(), changed) {
+        if glass_policy::should_capture(Trigger::Tick, self.last_capture, Instant::now(), changed, self.glass_env.live) {
             self.capture_backdrop(to, Trigger::Tick);
             self.on_fill_changed();
         }

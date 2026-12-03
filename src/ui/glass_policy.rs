@@ -43,12 +43,18 @@ pub struct Env {
     pub high_contrast: bool,
     pub saver: bool,
     pub capture_failed: bool,
+    /// The island is presented through Windows.UI.Composition, so the glass
+    /// is live and a failed snapshot capture does not matter.
+    pub live: bool,
 }
 
 impl Env {
     /// True if any fallback condition holds.
     pub fn fallback(self) -> bool {
-        self.transparency_off || self.high_contrast || self.saver || self.capture_failed
+        self.transparency_off
+            || self.high_contrast
+            || self.saver
+            || (self.capture_failed && !self.live)
     }
 }
 
@@ -67,17 +73,19 @@ pub enum Trigger {
 pub const MIN_GAP: Duration = Duration::from_secs(2);
 
 /// Whether a capture should run now. Only ticks are throttled, and a tick
-/// captures only when the area under the island changed.
+/// captures only when the area under the island changed. A live island has
+/// no change signal to wait for, so its ticks only keep the gap.
 pub fn should_capture(
     trigger: Trigger,
     last: Option<Instant>,
     now: Instant,
     under_changed: bool,
+    live: bool,
 ) -> bool {
     match trigger {
         Trigger::Morph | Trigger::Missing | Trigger::Display | Trigger::Raise => true,
         Trigger::Tick => {
-            under_changed && last.map_or(true, |t| now.saturating_duration_since(t) >= MIN_GAP)
+            (under_changed || live) && last.map_or(true, |t| now.saturating_duration_since(t) >= MIN_GAP)
         }
     }
 }
@@ -127,12 +135,26 @@ mod tests {
         let t0 = Instant::now();
         let soon = t0 + Duration::from_millis(500);
         let later = t0 + MIN_GAP;
-        assert!(!should_capture(Trigger::Tick, Some(t0), later, false), "nothing changed");
-        assert!(!should_capture(Trigger::Tick, Some(t0), soon, true), "too soon");
-        assert!(should_capture(Trigger::Tick, Some(t0), later, true));
-        assert!(should_capture(Trigger::Tick, None, soon, true));
+        assert!(!should_capture(Trigger::Tick, Some(t0), later, false, false), "nothing changed");
+        assert!(!should_capture(Trigger::Tick, Some(t0), soon, true, false), "too soon");
+        assert!(should_capture(Trigger::Tick, Some(t0), later, true, false));
+        assert!(should_capture(Trigger::Tick, None, soon, true, false));
         for t in [Trigger::Morph, Trigger::Missing, Trigger::Display, Trigger::Raise] {
-            assert!(should_capture(t, Some(t0), soon, false), "{t:?}");
+            assert!(should_capture(t, Some(t0), soon, false, false), "{t:?}");
         }
+    }
+
+    #[test]
+    fn live_glass_ignores_a_failed_capture() {
+        assert!(!Env { capture_failed: true, live: true, ..Default::default() }.fallback());
+        assert!(Env { capture_failed: true, live: false, ..Default::default() }.fallback());
+    }
+
+    #[test]
+    fn live_ticks_keep_only_the_gap() {
+        let t0 = Instant::now();
+        assert!(should_capture(Trigger::Tick, Some(t0), t0 + MIN_GAP, false, true));
+        assert!(!should_capture(Trigger::Tick, Some(t0), t0 + MIN_GAP, false, false));
+        assert!(!should_capture(Trigger::Tick, Some(t0), t0 + Duration::from_secs(1), false, true));
     }
 }

@@ -544,9 +544,20 @@ pub fn sample_backdrop(w: u32, h: u32) -> Vec<u8> {
 }
 
 pub fn build_backdrop(shot: &[u8], w: u32, h: u32, origin: (i32, i32), glass_blur: u8, generation: u64) -> Backdrop {
+    build_backdrop_graded(shot, w, h, origin, glass_blur, generation, SATURATE)
+}
+
+/// The blur and saturation a snapshot backdrop is built with. Live glass is
+/// blurred and saturated by the compositor, so its snapshot is only the
+/// fallback for text colour and gets the default blur and no extra saturation.
+pub fn snapshot_grade(live: bool, blur: u8) -> (u8, f32) {
+    if live { (GLASS_BLUR_DEFAULT, 1.0) } else { (blur, SATURATE) }
+}
+
+pub fn build_backdrop_graded(shot: &[u8], w: u32, h: u32, origin: (i32, i32), glass_blur: u8, generation: u64, saturate: f32) -> Backdrop {
     let (bw, bh, mut bgra) = downscale(shot, w, h, DOWNSCALE);
     box_blur3(&mut bgra, bw, bh, blur_radius(glass_blur));
-    grade(&mut bgra, SATURATE, BRIGHTEN);
+    grade(&mut bgra, saturate, BRIGHTEN);
     let Extremes { darkest, lightest } = extremes(&bgra);
     Backdrop { w: bw, h: bh, bgra, origin, step: DOWNSCALE as f32, darkest, lightest, generation }
 }
@@ -883,5 +894,23 @@ mod tests {
         let mut grey = vec![128u8, 128, 128, 255];
         grade(&mut grey, SATURATE, BRIGHTEN);
         assert_eq!(&grey[..3], &[128, 128, 128]);
+    }
+
+    #[test]
+    fn snapshot_grade_depends_on_live() {
+        assert_eq!(snapshot_grade(false, 33), (33, SATURATE));
+        assert_eq!(snapshot_grade(true, 33), (GLASS_BLUR_DEFAULT, 1.0));
+    }
+
+    #[test]
+    fn a_lower_saturate_keeps_the_backdrop_less_colourful() {
+        let px = [200u8, 120, 60, 255].repeat(16 * 16);
+        let spread = |b: &Backdrop| {
+            let p = &b.bgra[..3];
+            p.iter().max().unwrap() - p.iter().min().unwrap()
+        };
+        let plain = build_backdrop_graded(&px, 16, 16, (0, 0), 8, 1, 1.0);
+        let vivid = build_backdrop_graded(&px, 16, 16, (0, 0), 8, 1, SATURATE);
+        assert!(spread(&plain) < spread(&vivid));
     }
 }
