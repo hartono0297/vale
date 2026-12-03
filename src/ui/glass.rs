@@ -147,6 +147,12 @@ fn hundredths(a: f32) -> i32 {
     (a * 100.0).round() as i32
 }
 
+/// The contrast the polarity's ink gets on glass of tint `tint` over the
+/// backdrop pixel `worst`.
+pub fn ink_contrast(p: Polarity, worst: u32, tint: f32, smoke: u32) -> f32 {
+    contrast(p.ink(), mix(worst, p.tint_rgb(smoke), tint))
+}
+
 /// The polarity with the lower raw need (a tie is frost). A held polarity
 /// stays unless the other is `FLIP_GAP` cheaper.
 pub fn decide(on: Extremes, smoke: u32, held: Option<Polarity>) -> Polarity {

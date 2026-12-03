@@ -1194,6 +1194,9 @@ pub struct Renderer {
     /// `LIVE_RETRY`, and logging each try would fill the log. A successful
     /// present ends the run.
     live_logged: bool,
+    /// Live: the rect the last frame uploaded and whether it sent the glass
+    /// mask too, for the cost log (`DI_GLASS_COST`).
+    pub last_upload: Option<((i32, i32, i32, i32), bool)>,
 }
 
 /// What a glass mask was drawn for: the same key draws the same mask. A
@@ -1598,6 +1601,7 @@ impl Renderer {
                 live_broken: None,
                 grown: None,
                 live_logged: false,
+                last_upload: None,
             })
         }
     }
@@ -1739,8 +1743,7 @@ impl Renderer {
             || t.content_alpha < 1.0
             || frame.page_slide != 0.0
             || frame.strip_motion.is_some()
-            || frame.robot_fades
-            || frame.glass_fade.is_some();
+            || frame.robot_fades;
         let bounds = dirty::painted_bounds(style, shape, kind, frame.eyes, self.halo)
             .map(|r| dirty::to_device(r, self.scale, dirty::margin_px(self.scale)));
         let glass = self.glass_of(frame);
@@ -1872,6 +1875,7 @@ impl Renderer {
             Plan::Full => None,
         };
         let rect = upload_rect(dirty, size.cx, size.cy);
+        self.last_upload = Some((rect, matches!(glass, GlassMask::Show(_))));
         if !self.show_live(win, bgra, size, rect, opacity, &glass) {
             self.live_down(win, (w, h));
             return Ok(false);
@@ -2746,7 +2750,7 @@ impl Renderer {
         plan: Plan,
     ) -> Result<Plan> {
         if let Some((old, t)) = frame.glass_fade.filter(|&(_, t)| t < 1.0) {
-            return self.paint_fade(style, shape, frame, opacity, old, t);
+            return self.paint_fade(style, shape, frame, opacity, old, t, plan);
         }
         let plan = self.paint_mended(style, shape, frame, opacity, plan)?;
         self.copy_to_surface(plan)?;
@@ -2779,7 +2783,12 @@ impl Renderer {
     /// pixels blend byte by byte. Each paint starts afresh (`paint_island`
     /// resets what glass leaves on the renderer), and the hit regions and
     /// carets are the second paint's. The shape is the same for both, so the
-    /// live region and glass mask come out as for a plain frame.
+    /// live region and glass mask come out as for a plain frame. Both paints
+    /// keep to `plan`: the glass and the ink change only inside the island,
+    /// and outside a dirty rect both keep the same old pixels, which blend
+    /// to themselves. A closed notch then repaints and uploads its own rect,
+    /// not the whole surface, for each of the fade's frames.
+    #[allow(clippy::too_many_arguments)]
     fn paint_fade(
         &mut self,
         style: Style,
@@ -2788,6 +2797,7 @@ impl Renderer {
         opacity: f32,
         old: GlassFrame,
         t: f32,
+        plan: Plan,
     ) -> Result<Plan> {
         let size = self.surface.as_ref().expect("surface ensured by draw").size;
         let row = size.cx.max(0) as usize * 4;
@@ -2798,14 +2808,22 @@ impl Renderer {
             return Ok(Plan::Full);
         }
         self.fade_glass = Some(old);
-        let painted = self.paint_mended(style, shape, frame, opacity, Plan::Full);
+        let painted = self.paint_mended(style, shape, frame, opacity, plan);
         self.fade_glass = None;
-        painted?;
+        // A target rebuilt by the first paint holds only what it painted.
+        let plan = painted?;
+        // Only the rect the paints redrew is kept and blended.
+        let area = match plan {
+            Plan::Dirty(rect) => dirty::clamp(rect, (size.cx, size.cy)),
+            Plan::Full => dirty::RectI { left: 0, top: 0, right: size.cx, bottom: size.cy },
+        };
+        let (x0, x1) = (area.left.max(0) as usize * 4, area.right.max(0) as usize * 4);
+        let ys = area.top.max(0) as usize..area.bottom.max(0) as usize;
         let mut old_px = std::mem::take(&mut self.fade_px);
         old_px.resize(row * rows, 0);
         let kept = self.lock_rows(size, WICBitmapLockRead, |src, stride| {
-            for (y, line) in old_px.chunks_exact_mut(row).enumerate() {
-                line.copy_from_slice(&src[y * stride..y * stride + row]);
+            for y in ys.clone() {
+                old_px[y * row + x0..y * row + x1].copy_from_slice(&src[y * stride + x0..y * stride + x1]);
             }
         });
         // What the first paint noted is not this frame's.
@@ -2813,16 +2831,25 @@ impl Renderer {
         self.cli_caret.set(None);
         self.clip_caret.set(None);
         self.search_caret.set(None);
+        let mut shown = plan;
         let blended = kept
-            .and_then(|()| self.paint_mended(style, shape, frame, opacity, Plan::Full))
-            .and_then(|_| self.blend_to_surface(&old_px, t));
+            .and_then(|()| self.paint_mended(style, shape, frame, opacity, plan))
+            .and_then(|painted| {
+                if painted != plan {
+                    // Rebuilt by the second paint: the old pixels are not
+                    // this target's, so the new frame shows whole.
+                    shown = painted;
+                    return self.copy_to_surface(painted);
+                }
+                self.blend_to_surface(&old_px, t, area)
+            });
         self.fade_px = old_px;
-        blended.map(|()| Plan::Full)
+        blended.map(|()| shown)
     }
 
     /// Blends `old` (rows packed, the whole surface) toward what the target
-    /// holds now by `t`, onto the DIB.
-    fn blend_to_surface(&self, old: &[u8], t: f32) -> Result<()> {
+    /// holds now by `t`, onto the DIB, inside `area` only.
+    fn blend_to_surface(&self, old: &[u8], t: f32, area: dirty::RectI) -> Result<()> {
         let surface = self.surface.as_ref().expect("surface ensured by draw");
         let size = surface.size;
         let row = size.cx.max(0) as usize * 4;
@@ -2835,9 +2862,11 @@ impl Renderer {
         // SAFETY: the DIB holds `size.cx * size.cy` BGRA pixels and lives as
         // long as `surface`; nothing else reads or writes it meanwhile.
         let dst = unsafe { std::slice::from_raw_parts_mut(surface.bits as *mut u8, row * rows) };
+        let (x0, x1) = (area.left.max(0) as usize * 4, area.right.max(0) as usize * 4);
         self.lock_rows(size, WICBitmapLockRead, |src, stride| {
-            for (y, (out, from)) in dst.chunks_exact_mut(row).zip(old.chunks_exact(row)).enumerate() {
-                glass_fade::blend_premul(from, &src[y * stride..y * stride + row], t, out);
+            for y in area.top.max(0) as usize..area.bottom.max(0) as usize {
+                let (at, from) = (y * row, y * stride);
+                glass_fade::blend_premul(&old[at + x0..at + x1], &src[from + x0..from + x1], t, &mut dst[at + x0..at + x1]);
             }
         })
     }
@@ -10205,7 +10234,7 @@ mod tests {
         }, |frame| {
             r.palette = frame.palette;
             let plan = match frame.glass_fade.filter(|_| direct) {
-                Some((old, t)) => r.paint_fade(Style::Notch, s, frame, 1.0, old, t).unwrap(),
+                Some((old, t)) => r.paint_fade(Style::Notch, s, frame, 1.0, old, t, Plan::Full).unwrap(),
                 None => r.paint_to_surface(Style::Notch, s, frame, 1.0, Plan::Full).unwrap(),
             };
             let surface = r.surface.as_ref().unwrap();
@@ -10246,7 +10275,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fade_frame_is_drawn_in_full() {
+    fn a_closed_fade_frame_is_drawn_in_its_rect() {
         let s = shape_for(Style::Notch, ShapeKind::Idle);
         let r = renderer();
         let sign = |fade: Option<(GlassFrame, f32)>| {
@@ -10256,13 +10285,57 @@ mod tests {
             }, |frame| r.signature(SIZE { cx: 640, cy: 200 }, POINT { x: 0, y: 0 }, Style::Notch, s, frame, 1.0))
         };
         let rest = sign(None);
-        assert!(matches!(dirty::plan(Some(&rest), &rest.clone()), Plan::Dirty(_)));
+        let Plan::Dirty(rect) = dirty::plan(Some(&rest), &rest.clone()) else {
+            panic!("a closed frame at rest is drawn in its rect");
+        };
+        // A fade paints the same island twice, so it keeps to the same rect,
+        // and so does the frame after it.
         let fading = sign(Some((on_smoke(1.0, 0.5), 0.4)));
-        assert_eq!(dirty::plan(Some(&rest), &fading), Plan::Full);
-        // The frame after it too: the fade painted all of the surface.
-        assert_eq!(dirty::plan(Some(&fading), &rest), Plan::Full);
-        let (_, plan) = fade_painted(on_glass(1.0, 0.3), Some((on_smoke(1.0, 0.5), 0.4)));
-        assert_eq!(plan, Plan::Full);
+        assert_eq!(dirty::plan(Some(&rest), &fading), Plan::Dirty(rect));
+        assert_eq!(dirty::plan(Some(&fading), &fading.clone()), Plan::Dirty(rect));
+        assert_eq!(dirty::plan(Some(&fading), &rest), Plan::Dirty(rect));
+    }
+
+    #[test]
+    fn a_dirty_fade_blends_only_its_rect_and_keeps_the_rest() {
+        let s = shape_for(Style::Notch, ShapeKind::Idle);
+        let (old, new) = (on_smoke(1.0, 0.5), on_glass(1.0, 0.3));
+        let mut r = renderer();
+        r.set_backdrop(Some(Arc::new(flat_backdrop(0x808080, 4, 1))));
+        let size = SIZE { cx: (s.x + s.w + 40.0).ceil() as i32, cy: (s.y + s.h + 20.0).ceil() as i32 };
+        r.ensure_surface(size).unwrap();
+        let (w, h) = (size.cx as usize, size.cy as usize);
+        let dib = |r: &Renderer| {
+            let surface = r.surface.as_ref().unwrap();
+            // SAFETY: the DIB holds `w * h` BGRA pixels while `surface` lives.
+            unsafe { std::slice::from_raw_parts(surface.bits as *const u8, w * h * 4) }.to_vec()
+        };
+        let paint = |r: &mut Renderer, fade: Option<(GlassFrame, f32)>, plan: Plan| {
+            with_frame_tweaked(None, Some("12:34".into()), None, 1.0, |f| {
+                f.glass = Some(new);
+                f.glass_fade = fade;
+            }, |frame| {
+                r.palette = frame.palette;
+                r.paint_to_surface(Style::Notch, s, frame, 1.0, plan).unwrap()
+            })
+        };
+        // The whole surface once with the new glass, then a fade frame in a
+        // rect that holds the island but not the right-hand strip.
+        paint(&mut r, None, Plan::Full);
+        let before = dib(&r);
+        let rect = dirty::RectI { left: 0, top: 0, right: (s.x + s.w + 2.0).ceil() as i32, bottom: h as i32 };
+        assert!((rect.right as usize) < w);
+        let plan = paint(&mut r, Some((old, 0.5)), Plan::Dirty(rect));
+        assert_eq!(plan, Plan::Dirty(rect));
+        let mid = dib(&r);
+        let outside = |px: &[u8]| -> Vec<u8> {
+            px.chunks_exact(w * 4).flat_map(|row| row[rect.right as usize * 4..].to_vec()).collect()
+        };
+        assert_eq!(outside(&mid), outside(&before), "outside the rect nothing moves");
+        assert_ne!(mid, before, "inside it the old glass shows half way");
+        // At its end the fade leaves exactly the new frame.
+        paint(&mut r, Some((old, 1.0)), Plan::Dirty(rect));
+        assert_eq!(gap(&Px { w, h, bgra: dib(&r) }, &Px { w, h, bgra: before }), (0, 0));
     }
 
     #[test]

@@ -99,8 +99,19 @@ pub fn should_capture(
     }
 }
 
-/// How often live glass measures the backdrop under the island.
+/// How often live glass measures the backdrop under the closed island.
 pub const MEASURE_MS: u32 = 250;
+
+/// How often live glass measures while the panel shows. Over a moving
+/// backdrop a measurement can repaint the whole panel, and a full panel
+/// paint costs ~40-50 ms CPU on the software renderer (WARP), against a few
+/// ms for the closed notch's dirty rect.
+pub const LIVE_PANEL_MEASURE_MS: u32 = 500;
+
+/// The measure interval while the `panel` is drawn, or the closed island.
+pub fn measure_ms(panel: bool) -> u32 {
+    if panel { LIVE_PANEL_MEASURE_MS } else { MEASURE_MS }
+}
 
 /// The least time between two polarity flips, so a flickering backdrop
 /// cannot make the island blink.
@@ -224,6 +235,12 @@ mod tests {
         assert!(flip_allowed(None, now));
         assert!(!flip_allowed(Some(now - Duration::from_millis(399)), now));
         assert!(flip_allowed(Some(now - Duration::from_millis(400)), now));
+    }
+
+    #[test]
+    fn the_open_panel_measures_half_as_often() {
+        assert_eq!(measure_ms(false), 250);
+        assert_eq!(measure_ms(true), 500);
     }
 
     #[test]

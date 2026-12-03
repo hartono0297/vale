@@ -679,6 +679,7 @@ pub fn run(media_log_flag: bool, start: Start) {
             glass_last_flip: None,
             glass_excluded: false,
             glass_measure_timer: false,
+            glass_measure_ms: 0,
             glass_measurer: None,
             glass_measuring: None,
             glass_exclusion_epoch: 0,
@@ -1247,6 +1248,8 @@ struct App {
     glass_excluded: bool,
     /// `TIMER_GLASS_MEASURE` is armed (`sync_glass_measure`).
     glass_measure_timer: bool,
+    /// The interval it is armed with (`glass_policy::measure_ms`).
+    glass_measure_ms: u32,
     /// The thread that grabs and builds live glass's measurements; made on
     /// the first measure tick.
     glass_measurer: Option<GlassMeasurer>,
@@ -5447,7 +5450,8 @@ impl App {
     }
 
     /// Arms `TIMER_GLASS_MEASURE` while `glass_policy::measure_due` holds,
-    /// and kills it otherwise.
+    /// at the interval for the view drawn (`glass_policy::measure_ms`), and
+    /// kills it otherwise.
     fn sync_glass_measure(&mut self) {
         let front = self.win.as_ref().is_some_and(IslandWindow::front);
         let due = glass_policy::measure_due(
@@ -5456,19 +5460,24 @@ impl App {
             front,
             self.screen_away(),
         );
-        if due == self.glass_measure_timer {
+        let ms = glass_policy::measure_ms(matches!(self.drawn, View::Panel(_)));
+        if due == self.glass_measure_timer && (!due || ms == self.glass_measure_ms) {
             return;
         }
         unsafe {
             if due {
-                SetTimer(Some(self.hwnd), TIMER_GLASS_MEASURE, glass_policy::MEASURE_MS, None);
-                // The wait for a first measurement starts now.
-                self.glass_last_measured = Some(Instant::now());
+                // Re-armed at a new interval, the timer keeps its wait.
+                SetTimer(Some(self.hwnd), TIMER_GLASS_MEASURE, ms, None);
+                if !self.glass_measure_timer {
+                    // The wait for a first measurement starts now.
+                    self.glass_last_measured = Some(Instant::now());
+                }
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_GLASS_MEASURE);
             }
         }
         self.glass_measure_timer = due;
+        self.glass_measure_ms = if due { ms } else { 0 };
     }
 
     /// `TIMER_GLASS_MEASURE`: asks the measure worker for a cheap grab of
@@ -5650,17 +5659,8 @@ impl App {
         }
         // A running clock draws the change on its next frame.
         let animating = self.animating();
-        if *GLASS_COST_LOG {
-            eprintln!(
-                "vale: glass measure {}x{} worker grab {} us, build {} us; ui {} us, {change:?}{}",
-                size.0,
-                size.1,
-                done.grab_us,
-                done.build_us,
-                started.elapsed().as_micros(),
-                if animating { " (animating)" } else { "" },
-            );
-        }
+        let weighed = Instant::now();
+        self.renderer.last_upload = None;
         match change {
             GlassChange::Same => {}
             // Only the tints moved: a large jump eases on the clock from
@@ -5676,6 +5676,20 @@ impl App {
             }
             GlassChange::Redraw if !animating => self.draw(Instant::now()),
             GlassChange::Redraw => {}
+        }
+        if *GLASS_COST_LOG {
+            eprintln!(
+                "vale: glass measure {}x{} worker grab {} us, build {} us; ui {} us, draw {} us {:?}{}, {change:?}{}",
+                size.0,
+                size.1,
+                done.grab_us,
+                done.build_us,
+                weighed.duration_since(started).as_micros(),
+                weighed.elapsed().as_micros(),
+                self.renderer.last_upload,
+                if before.map(|g| g.polarity) != after.map(|g| g.polarity) { " flip" } else { "" },
+                if animating { " (animating)" } else { "" },
+            );
         }
     }
 
@@ -10397,7 +10411,7 @@ enum GlassChange {
     /// eases on the frame clock, a smaller step snaps in one frame.
     Ease,
     /// Glass came or went, or the polarity, a worst pixel (past
-    /// `WORST_BAND`), the share, the surface or the accent changed: a frame
+    /// `WORST_BAND`, or under `HELD_INK_MIN` for the ink), the share, the surface or the accent changed: a frame
     /// now (the worst pixels and the palette snap; a flip crossfades).
     Redraw,
 }
@@ -10407,10 +10421,20 @@ enum GlassChange {
 /// a backdrop wandering by a level or two moves them a step either way.
 const TINT_BAND: f32 = 2.0;
 
-/// How far a worst pixel's relative luminance may move and still count as
-/// noise: the measure grab itself lands within 0.02 of a capture
-/// (`MEASURE_STEP`), so a smaller move cannot be told from its sampling.
-const WORST_BAND: f32 = 0.02;
+/// How far a worst pixel's relative luminance may move before the glass is
+/// drawn again for it. The tint is solved for the ink at 4.8:1
+/// (`glass::GLASS_TARGET`), so a small drift needs no repaint; over a video
+/// a 0.02 band repainted the whole island at most measurements, at 40-50 ms
+/// CPU each for the open panel. Readability does not rest on this band:
+/// `HELD_INK_MIN` redraws as soon as a drift would cost the ink its 4.5:1.
+const WORST_BAND: f32 = 0.08;
+
+/// The least contrast the polarity's ink may keep on the held glass (its
+/// tint as drawn) over a new worst pixel before the measurement redraws.
+/// Luminance alone cannot guard it: under frost a near-black pixel moving
+/// 0.004 in luminance (#0D0D0D to #020202) already costs the ink 4.8 to 4.4,
+/// as the tint mixes in sRGB.
+const HELD_INK_MIN: f32 = 4.5;
 
 /// Whether a measurement that turned the glass `held` into `next` is worth
 /// a frame. Live glass measures every 250 ms; over a video or a scrolling
@@ -10422,14 +10446,20 @@ fn glass_measure_change(held: Option<glass::GlassFrame>, next: Option<glass::Gla
         (Some(h), Some(n)) => (h, n),
         _ => return GlassChange::Redraw,
     };
-    let worst_moved = |a: u32, b: u32| (glass::luminance(a) - glass::luminance(b)).abs() > WORST_BAND;
+    // A worst pixel that drifted far, or that the held glass's ink no
+    // longer reads on (never worse than it already was).
+    let worst_moved = |held: u32, next: u32, tint: f32| {
+        let ink = |w: u32| glass::ink_contrast(h.polarity, w, tint, h.smoke);
+        (glass::luminance(held) - glass::luminance(next)).abs() > WORST_BAND
+            || ink(next) < HELD_INK_MIN.min(ink(held))
+    };
     let tint_moved = |a: f32, b: f32| ((a - b).abs() * 100.0).round() > TINT_BAND;
     if h.polarity != n.polarity
         || h.share != n.share
         || h.smoke != n.smoke
         || h.accent != n.accent
-        || worst_moved(h.small_worst, n.small_worst)
-        || worst_moved(h.panel_worst, n.panel_worst)
+        || worst_moved(h.small_worst, n.small_worst, h.tint)
+        || worst_moved(h.panel_worst, n.panel_worst, h.panel_tint)
     {
         GlassChange::Redraw
     } else if tint_moved(h.tint, n.tint) || tint_moved(h.panel_tint, n.panel_tint) {
@@ -15796,6 +15826,55 @@ mod tests {
     }
 
     #[test]
+    fn a_drift_the_band_lets_through_keeps_the_ink_readable() {
+        use Polarity::{Frost, Smoke};
+        let grid: Vec<u32> = (0..216u32)
+            .map(|i| (i / 36 * 51) << 16 | (i / 6 % 6 * 51) << 8 | (i % 6 * 51))
+            .collect();
+        let greys: Vec<u32> = (0..=255u32).step_by(3).map(|v| v * 0x010101).collect();
+        let mut just_under = 0;
+        for smoke in [0x17120F, 0x2A2140] {
+            for polarity in [Smoke, Frost] {
+                for &old in greys.iter().chain(&grid) {
+                    let e = glass::Extremes { darkest: old, lightest: old };
+                    let key = glass::TintKey { polarity, small: Some(e), panel: Some(e), smoke, slider: 0 };
+                    let t = glass::Tints::new(key);
+                    let held = glass::frame_of(1.0, false, &t, theme::Accent::default()).expect("glass");
+                    // Toward the end that is hard on this ink, in small
+                    // steps up to and past the band, and any colour at all.
+                    let hard = match polarity {
+                        Smoke => 0xFFFFFF,
+                        Frost => 0x000000,
+                    };
+                    let drifts = (1..=60).map(|k| crate::ui::mascot::mix(old, hard, k as f32 / 60.0)).chain(grid.iter().copied());
+                    for drifted in drifts {
+                        // The tints held (a measurement only moves them
+                        // within the tint band), so only the worst pixel
+                        // tells.
+                        let next = glass::GlassFrame { small_worst: drifted, panel_worst: drifted, ..held };
+                        if glass_measure_change(Some(held), Some(next)) != GlassChange::Same {
+                            continue;
+                        }
+                        let moved = (glass::luminance(old) - glass::luminance(drifted)).abs();
+                        if moved > WORST_BAND - 0.01 {
+                            just_under += 1;
+                        }
+                        for tint in [held.tint, held.panel_tint] {
+                            let was = glass::ink_contrast(polarity, old, tint, smoke);
+                            let now = glass::ink_contrast(polarity, drifted, tint, smoke);
+                            assert!(
+                                now >= HELD_INK_MIN.min(was),
+                                "{polarity:?} on {smoke:06X}: #{old:06X} -> #{drifted:06X} at tint {tint}: {was} -> {now}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(just_under > 100, "drifts just under the band were weighed: {just_under}");
+    }
+
+    #[test]
     fn a_measurement_redraws_eases_or_does_nothing() {
         use Polarity::{Frost, Smoke};
         let base = glass_tinted(Smoke, 0.30);
@@ -15810,13 +15889,23 @@ mod tests {
         assert_eq!(same(base, glass::GlassFrame { panel_tint: 0.36, ..base }), GlassChange::Ease);
         // A flip always redraws (it crossfades).
         assert_eq!(same(base, glass_tinted(Frost, 0.30)), GlassChange::Redraw);
-        // The worst pixels snap: a luminance move past 0.02 redraws, one
-        // within it is noise.
-        let worst = |small: u32, panel: u32| glass::GlassFrame { small_worst: small, panel_worst: panel, ..base };
-        let grey = worst(0xB0B0B0, 0xB0B0B0);
-        assert_eq!(same(grey, worst(0xB2B2B2, 0xAEAEAE)), GlassChange::Same);
-        assert_eq!(same(grey, worst(0xC0C0C0, 0xB0B0B0)), GlassChange::Redraw);
-        assert_eq!(same(grey, worst(0xB0B0B0, 0x909090)), GlassChange::Redraw);
+        // The worst pixels snap: a luminance move past 0.08 redraws, and so
+        // does a smaller one that costs the ink its 4.5:1; one within the
+        // band that the ink still reads on is noise.
+        let held = glass_over(0x202020, 0x707070).expect("glass");
+        let worst = |small: u32, panel: u32| glass::GlassFrame { small_worst: small, panel_worst: panel, ..held };
+        let lum = glass::luminance;
+        // Darker under smoke: the cream ink only gains.
+        assert!(lum(0x707070) - lum(0x5A5A5A) < WORST_BAND);
+        assert_eq!(same(held, worst(0x5A5A5A, 0x5A5A5A)), GlassChange::Same);
+        assert_eq!(same(held, worst(0x727272, 0x6E6E6E)), GlassChange::Same);
+        assert!(lum(0x707070) - lum(0x404040) > WORST_BAND);
+        assert_eq!(same(held, worst(0x404040, 0x707070)), GlassChange::Redraw);
+        assert_eq!(same(held, worst(0x707070, 0x404040)), GlassChange::Redraw);
+        // Lighter, within the band, but the ink falls under 4.5:1.
+        assert!(lum(0x808080) - lum(0x707070) < WORST_BAND);
+        assert!(glass::ink_contrast(Smoke, 0x808080, held.tint, held.smoke) < HELD_INK_MIN);
+        assert_eq!(same(held, worst(0x808080, 0x707070)), GlassChange::Redraw);
         // Glass that comes or goes redraws; none to none is nothing.
         assert_eq!(glass_measure_change(None, Some(base)), GlassChange::Redraw);
         assert_eq!(glass_measure_change(Some(base), None), GlassChange::Redraw);
