@@ -680,6 +680,10 @@ pub fn run(media_log_flag: bool, start: Start) {
             glass_measure_timer: false,
             glass_measurer: None,
             glass_measuring: None,
+            glass_exclusion_epoch: 0,
+            glass_last_measured: None,
+            glass_lost_worker: None,
+            glass_lost_logged: false,
             glass_affinity_seen: None,
             glass_smooth: GlassSmooth::default(),
             under: glass_env::Under::default(),
@@ -1248,6 +1252,20 @@ struct App {
     /// The capture rect of the measurement out with the worker, and when it
     /// was sent; `None` while no job is out.
     glass_measuring: Option<(ScreenRect, Instant)>,
+    /// Bumped on every change to the island's capture exclusion (an
+    /// Exclude, a Restore, Vale's recording starting or ending). A job
+    /// carries it, so a result grabbed under another exclusion is dropped
+    /// (`measurement_usable`).
+    glass_exclusion_epoch: u64,
+    /// When a measurement last became the backdrop, or the measure timer
+    /// was armed. Long ago while the timer runs, measurements stopped
+    /// arriving and the periodic capture takes over (`live_periodic`).
+    glass_last_measured: Option<Instant>,
+    /// A measure worker taken as lost, until it returns: while it has not,
+    /// a second lost worker is waited for instead of replaced.
+    glass_lost_worker: Option<std::thread::JoinHandle<()>>,
+    /// A lost measure worker was logged; it is logged once.
+    glass_lost_logged: bool,
     /// (live glass shows, Vale's recording owns the affinity) when the
     /// exclusion was last decided, so a frame that changes neither reads no
     /// affinity.
@@ -5337,12 +5355,14 @@ impl App {
             && !backdrop_covers(self.glass_rect, target, glass::pad(blur) / 2);
         let changed = outgrown || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under;
         // The measure timer replaces live glass's periodic capture: with it
-        // armed, this tick captures only on a change, as classic does.
-        let periodic = self.glass_env.live && !self.glass_measure_timer;
+        // armed, this tick captures only on a change, as classic does,
+        // unless measurements stopped arriving.
+        let now = Instant::now();
+        let periodic = live_periodic(self.glass_env.live, self.glass_measure_timer, self.glass_last_measured, now);
         if glass_policy::should_capture(
             Trigger::Tick,
             self.last_capture,
-            Instant::now(),
+            now,
             changed,
             periodic,
             slot_of(&self.drawn, self.eyes) == glass_policy::Slot::Panel,
@@ -5365,7 +5385,7 @@ impl App {
     /// touches the affinity.
     fn sync_glass_live(&mut self) {
         if self.glass_env.live {
-            let seen = (self.live_glass_shows(), self.screen.excluding());
+            let seen = glass_affinity_key(self.live_glass_shows(), *GLASS_CAPTURABLE, self.screen.excluding());
             if self.glass_affinity_seen != Some(seen) {
                 self.sync_glass_affinity();
             }
@@ -5385,11 +5405,19 @@ impl App {
             return;
         };
         let hwnd = win.hwnd();
-        let shows = self.live_glass_shows() && !*GLASS_CAPTURABLE;
-        let recording = self.screen.excluding();
-        self.glass_affinity_seen = Some((shows, recording));
+        let seen = glass_affinity_key(self.live_glass_shows(), *GLASS_CAPTURABLE, self.screen.excluding());
+        let (shows, recording) = seen;
+        if self.glass_affinity_seen.map(|(_, r)| r) != Some(recording) {
+            // The recording's Excluder took or gave back the affinity.
+            self.glass_exclusion_epoch += 1;
+        }
+        self.glass_affinity_seen = Some(seen);
         let now = crate::capture::win::excluded(hwnd).unwrap_or(false);
-        self.glass_excluded = match glass_policy::affinity_action(shows, recording, now) {
+        let action = glass_policy::affinity_action(shows, recording, now);
+        if action != glass_policy::AffinityAction::Leave {
+            self.glass_exclusion_epoch += 1;
+        }
+        self.glass_excluded = match action {
             glass_policy::AffinityAction::Exclude => {
                 let set = crate::capture::win::set_excluded(hwnd, true);
                 if set {
@@ -5418,6 +5446,8 @@ impl App {
         unsafe {
             if due {
                 SetTimer(Some(self.hwnd), TIMER_GLASS_MEASURE, glass_policy::MEASURE_MS, None);
+                // The wait for a first measurement starts now.
+                self.glass_last_measured = Some(Instant::now());
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_GLASS_MEASURE);
             }
@@ -5443,23 +5473,35 @@ impl App {
             self.on_glass_measured();
         }
         if let Some((_, sent_at)) = self.glass_measuring {
-            if sent_at.elapsed() < MEASURE_LOST {
+            // A worker that ended (not stuck) adds no thread when replaced.
+            let alive = self.glass_measurer.as_ref().is_some_and(|m| !m.thread.is_finished());
+            let earlier_stuck = alive && self.glass_lost_worker.as_ref().is_some_and(|w| !w.is_finished());
+            if measure_lost_action(sent_at.elapsed(), earlier_stuck) == LostWorker::Wait {
                 return;
             }
-            // No answer: the worker is stuck or gone. Start another.
-            self.glass_measurer = None;
+            // No answer: the worker is stuck (in GDI) or gone. Start
+            // another; this one ends once it returns, as its channels go.
+            if !self.glass_lost_logged {
+                eprintln!("vale: glass measure worker lost; starting another");
+                self.glass_lost_logged = true;
+            }
+            self.glass_lost_worker = self.glass_measurer.take().map(|m| m.thread);
             self.glass_measuring = None;
         }
         let started = Instant::now();
         // The exclusion is checked on every tick: Vale's recording may have
         // put `WDA_NONE` back when it ended.
         self.sync_glass_affinity();
+        // The test aid's own exclusion for the grab; Vale's recording, when
+        // it runs, owns the affinity and holds the island out already.
         if *GLASS_CAPTURABLE
+            && !self.screen.excluding()
             && let Some(win) = self.win.as_ref()
             && crate::capture::win::set_excluded(win.hwnd(), true)
         {
             crate::capture::win::wait_for_compositor();
             self.glass_excluded = true;
+            self.glass_exclusion_epoch += 1;
         }
         if !self.glass_excluded {
             return;
@@ -5475,7 +5517,7 @@ impl App {
         let Some(measurer) = self.glass_measurer.as_ref() else {
             return;
         };
-        let job = MeasureJob { rect, step: MEASURE_STEP, blur, saturate };
+        let job = MeasureJob { rect, step: MEASURE_STEP, blur, saturate, epoch: self.glass_exclusion_epoch };
         if measurer.jobs.send(job).is_err() {
             // The worker is gone; the next tick starts another.
             self.glass_measurer = None;
@@ -5503,8 +5545,15 @@ impl App {
         let Some(done) = measurer.done.try_iter().last() else {
             return;
         };
-        if *GLASS_CAPTURABLE && let Some(win) = self.win.as_ref() {
+        // The exclusion the grab ran under, read before the test aid's
+        // restore below ends it.
+        let (excluded, epoch) = (self.glass_excluded, self.glass_exclusion_epoch);
+        if *GLASS_CAPTURABLE
+            && !self.screen.excluding()
+            && let Some(win) = self.win.as_ref()
+        {
             crate::capture::win::set_excluded(win.hwnd(), false);
+            self.glass_exclusion_epoch += 1;
         }
         let Some((sent, _)) = self.glass_measuring.take() else {
             return;
@@ -5521,11 +5570,14 @@ impl App {
             current,
             morphing: self.anim.running,
             measuring: self.glass_measure_timer,
-            excluded: self.glass_excluded,
+            excluded,
+            epoch_sent: done.epoch,
+            epoch_now: epoch,
         });
         let Some(mut backdrop) = done.backdrop.filter(|_| usable) else {
             return;
         };
+        self.glass_last_measured = Some(started);
         if sent != self.glass_rect {
             self.glass_rect = sent;
             self.under = glass_env::under_island(win.hwnd(), sent);
@@ -8619,6 +8671,9 @@ impl App {
         // (1 for the panel, `view_fill` for the rest); no text shadow on it.
         let target = self.glass_frame_at(self.glass_at(now), theme::island_palette(&self.config).surface);
         let drawn_before = self.glass_smooth.drawn;
+        // Stepped before the returns below: a draw they skip is harmless,
+        // as the ease and fade run on the clock, so the next drawn frame
+        // shows where they are by then.
         let (glass, glass_fade) = self.glass_smooth.step(target, now);
         // The eq tick's skip below must not keep an eased or fading frame
         // off the screen.
@@ -8943,7 +8998,7 @@ impl App {
             glass,
             glass_fade,
         };
-        let glass_gen = self.backdrop.as_ref().map_or(0, |b| b.generation);
+        let glass_gen = key_glass_gen(self.glass_env.live, self.backdrop.as_ref().map(|b| b.generation));
         let key = eq_key(self.draw_gen, glass_gen, &frame, shape, opacity);
         if eq_tick && !glass_moved && !dirty::eq_draw_needed(self.eq_key.as_ref(), &key) {
             return;
@@ -9900,18 +9955,22 @@ fn slot_of(view: &View, eyes: bool) -> glass_policy::Slot {
 }
 
 /// A measurement for the glass measure worker: the screen rect to grab,
-/// how much the screen DC shrinks it, and the grade to build it with.
+/// how much the screen DC shrinks it, the grade to build it with, and the
+/// exclusion epoch it was sent under.
 struct MeasureJob {
     rect: ScreenRect,
     step: u32,
     blur: u8,
     saturate: f32,
+    epoch: u64,
 }
 
 /// The worker's answer to a `MeasureJob`: the backdrop built from the grab
-/// (`None` when GDI failed), with what the grab and the build took.
+/// (`None` when GDI failed), with what the grab and the build took, and the
+/// job's rect and epoch.
 struct Measured {
     rect: ScreenRect,
+    epoch: u64,
     backdrop: Option<Backdrop>,
     grab_us: u128,
     build_us: u128,
@@ -9924,6 +9983,7 @@ struct Measured {
 struct GlassMeasurer {
     jobs: Sender<MeasureJob>,
     done: Receiver<Measured>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl GlassMeasurer {
@@ -9936,7 +9996,7 @@ impl GlassMeasurer {
             .name("glass-measure".into())
             .spawn(move || {
                 for job in inbox {
-                    let MeasureJob { rect, step, blur, saturate } = job;
+                    let MeasureJob { rect, step, blur, saturate, epoch } = job;
                     let started = Instant::now();
                     let area = crate::capture::Rect::new(rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
                     let shot = crate::capture::win::grab_measure(area, step);
@@ -9947,6 +10007,7 @@ impl GlassMeasurer {
                     });
                     let measured = Measured {
                         rect,
+                        epoch,
                         backdrop,
                         grab_us: grabbed.saturating_duration_since(started).as_micros(),
                         build_us: grabbed.elapsed().as_micros(),
@@ -9965,7 +10026,7 @@ impl GlassMeasurer {
                 }
             });
         match spawned {
-            Ok(_) => Some(GlassMeasurer { jobs, done }),
+            Ok(thread) => Some(GlassMeasurer { jobs, done, thread }),
             Err(e) => {
                 eprintln!("vale: glass measure thread: {e}");
                 None
@@ -9975,8 +10036,9 @@ impl GlassMeasurer {
 }
 
 /// What `measurement_usable` weighs: the rect the result was grabbed for,
-/// the rect of the job out, the rect a grab would cover now, and the
-/// island's state now.
+/// the rect of the job out, the rect a grab would cover now, the island's
+/// state now, and the exclusion epoch the job was sent under and the one
+/// that holds now.
 #[derive(Clone, Copy, Debug)]
 struct MeasureCheck {
     done: ScreenRect,
@@ -9985,15 +10047,74 @@ struct MeasureCheck {
     morphing: bool,
     measuring: bool,
     excluded: bool,
+    epoch_sent: u64,
+    epoch_now: u64,
 }
 
 /// Whether a measurement that came back may become the backdrop: it is the
 /// job's own, the island's target has not moved since it was sent, no
 /// morph runs (polarity never moves mid-morph), live glass still measures
-/// and the island is still out of captures (else the grab may hold the
-/// island itself).
+/// and the island is still out of captures, with no change to that
+/// exclusion since the job was sent (else the grab may hold the island
+/// itself).
 fn measurement_usable(c: MeasureCheck) -> bool {
-    c.done == c.sent && c.sent == c.current && !c.morphing && c.measuring && c.excluded
+    c.done == c.sent
+        && c.sent == c.current
+        && !c.morphing
+        && c.measuring
+        && c.excluded
+        && c.epoch_sent == c.epoch_now
+}
+
+/// What `sync_glass_live` compares and `sync_glass_affinity` decides on:
+/// (the island should be out of captures for live glass, Vale's recording
+/// owns the affinity). The `DI_GLASS_CAPTURABLE` test aid keeps live glass
+/// in captures, so with it the first is never true.
+fn glass_affinity_key(live_glass_shows: bool, capturable: bool, recording: bool) -> (bool, bool) {
+    (live_glass_shows && !capturable, recording)
+}
+
+/// What a measure tick does about a job still out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LostWorker {
+    /// Wait for the answer.
+    Wait,
+    /// Take the worker as lost and start another.
+    Replace,
+}
+
+/// A job out for `waited`: lost after `MEASURE_LOST`, and then replaced,
+/// unless a worker lost earlier has not returned yet (`earlier_stuck`).
+/// So a worker stuck in GDI costs one more thread at most, not one a
+/// second.
+fn measure_lost_action(waited: Duration, earlier_stuck: bool) -> LostWorker {
+    if waited < MEASURE_LOST || earlier_stuck {
+        LostWorker::Wait
+    } else {
+        LostWorker::Replace
+    }
+}
+
+/// No measurement became the backdrop for this long while the measure timer
+/// runs: measuring is taken as failing (the exclusion cannot be set, the
+/// worker cannot start), and the periodic capture takes over.
+const MEASURE_STALE: Duration = Duration::from_secs(2);
+
+/// Whether `glass_tick` may capture periodically, with nothing changed
+/// under the island: live glass only, and not while measurements arrive.
+/// `last_measured` is when one last became the backdrop, or the timer was
+/// armed.
+fn live_periodic(live: bool, measure_timer: bool, last_measured: Option<Instant>, now: Instant) -> bool {
+    live && (!measure_timer
+        || last_measured.is_none_or(|t| now.saturating_duration_since(t) > MEASURE_STALE))
+}
+
+/// The backdrop generation for the equalizer tick's key: classic's, as it
+/// paints the backdrop. Live glass never paints one, and a measurement
+/// renews it every `glass_policy::MEASURE_MS`, which would redraw each tick
+/// for nothing; its glass frame decides those redraws instead.
+fn key_glass_gen(live: bool, generation: Option<u64>) -> u64 {
+    if live { 0 } else { generation.unwrap_or(0) }
 }
 
 /// What `glass_tick` looks at before it reads what sits under the island.
@@ -15331,7 +15452,16 @@ mod tests {
     #[test]
     fn a_measurement_is_taken_only_while_nothing_moved() {
         let r: ScreenRect = (900, 0, 1100, 40);
-        let ok = MeasureCheck { done: r, sent: r, current: r, morphing: false, measuring: true, excluded: true };
+        let ok = MeasureCheck {
+            done: r,
+            sent: r,
+            current: r,
+            morphing: false,
+            measuring: true,
+            excluded: true,
+            epoch_sent: 7,
+            epoch_now: 7,
+        };
         assert!(measurement_usable(ok));
         let panel: ScreenRect = (700, 0, 1300, 400);
         // The island opened (or closed) meanwhile: the grab covers the old shape.
@@ -15342,6 +15472,73 @@ mod tests {
         // Glass stopped showing, or the island shows in captures again.
         assert!(!measurement_usable(MeasureCheck { measuring: false, ..ok }));
         assert!(!measurement_usable(MeasureCheck { excluded: false, ..ok }));
+    }
+
+    #[test]
+    fn a_measurement_grabbed_under_another_exclusion_is_dropped() {
+        let r: ScreenRect = (900, 0, 1100, 40);
+        let ok = MeasureCheck {
+            done: r,
+            sent: r,
+            current: r,
+            morphing: false,
+            measuring: true,
+            excluded: true,
+            epoch_sent: 7,
+            epoch_now: 7,
+        };
+        assert!(measurement_usable(ok));
+        // Excluded again by now, but the exclusion went and came back while
+        // the grab ran (a restore, a recording that ended): it may hold the
+        // island itself.
+        assert!(!measurement_usable(MeasureCheck { epoch_now: 9, ..ok }));
+        assert!(!measurement_usable(MeasureCheck { epoch_now: 8, ..ok }));
+    }
+
+    #[test]
+    fn the_capturable_test_aid_never_asks_for_the_exclusion() {
+        assert_eq!(glass_affinity_key(true, false, false), (true, false));
+        assert_eq!(glass_affinity_key(false, false, true), (false, true));
+        // With the aid on, the key a frame compares is the one the exclusion
+        // was decided on, so frames do not decide it again each time.
+        for shows in [false, true] {
+            for recording in [false, true] {
+                assert_eq!(glass_affinity_key(shows, true, recording), (false, recording));
+            }
+        }
+    }
+
+    #[test]
+    fn a_stuck_measure_worker_is_replaced_once_at_most() {
+        let lost = MEASURE_LOST;
+        assert_eq!(measure_lost_action(lost - Duration::from_millis(1), false), LostWorker::Wait);
+        assert_eq!(measure_lost_action(lost, false), LostWorker::Replace);
+        // The worker lost before has not come back: wait for this one.
+        assert_eq!(measure_lost_action(lost * 5, true), LostWorker::Wait);
+    }
+
+    #[test]
+    fn the_periodic_capture_returns_when_measurements_stop() {
+        let now = Instant::now();
+        let ago = |ms| Some(now - Duration::from_millis(ms));
+        // Classic never captures periodically.
+        assert!(!live_periodic(false, false, None, now));
+        assert!(!live_periodic(false, true, ago(5_000), now));
+        // Live without the measure timer: as before.
+        assert!(live_periodic(true, false, ago(0), now));
+        // Measurements arrive: the timer replaces the periodic capture.
+        assert!(!live_periodic(true, true, ago(250), now));
+        assert!(!live_periodic(true, true, ago(2_000), now));
+        // None for over 2 s: the periodic capture takes over again.
+        assert!(live_periodic(true, true, ago(2_001), now));
+        assert!(live_periodic(true, true, None, now));
+    }
+
+    #[test]
+    fn a_live_measurement_does_not_wake_the_equalizer_tick() {
+        assert_eq!(key_glass_gen(false, Some(4)), 4);
+        assert_eq!(key_glass_gen(false, None), 0);
+        assert_eq!(key_glass_gen(true, Some(4)), key_glass_gen(true, Some(5)));
     }
 
     #[test]

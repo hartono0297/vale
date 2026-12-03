@@ -20,11 +20,19 @@ pub fn fade_t(elapsed: Duration) -> f32 {
 
 /// Blends two premultiplied BGRA buffers: `out = a + (b - a) * t`, rounded.
 /// Premultiplied pixels blend correctly byte by byte.
+///
+/// In integers, with `t` in 1/65536ths, so the loop vectorizes: exact for
+/// `t` 0 and 1 and any multiple of 1/65536, and within one byte of the
+/// float result for any other `t`.
 pub fn blend_premul(a: &[u8], b: &[u8], t: f32, out: &mut [u8]) {
+    const ONE: u32 = 1 << 16;
     debug_assert!(a.len() == b.len() && a.len() == out.len());
-    let t = t.clamp(0.0, 1.0);
+    let w = (t.clamp(0.0, 1.0) * ONE as f32).round() as u32;
+    let keep = ONE - w;
     for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-        *o = (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        // At most 255 * 2^16 + 2^15: fits a u32. Half rounds up, as
+        // `f32::round` does for these non-negative values.
+        *o = ((x as u32 * keep + y as u32 * w + ONE / 2) >> 16) as u8;
     }
 }
 
@@ -85,6 +93,38 @@ mod tests {
             let mid = (a[i] as i32 + b[i] as i32) / 2;
             assert!((out[i] as i32 - mid).abs() <= 1, "byte {i}");
         }
+    }
+
+    /// The float blend the integer one stands for.
+    fn blend_f32(x: u8, y: u8, t: f32) -> u8 {
+        (x as f32 + (y as f32 - x as f32) * t).round() as u8
+    }
+
+    #[test]
+    fn blend_rounds_as_the_float_formula() {
+        let a: Vec<u8> = (0..=255u8).flat_map(|x| [x; 256]).collect();
+        let b: Vec<u8> = (0..256).flat_map(|_| 0..=255u8).collect();
+        let mut out = vec![0u8; a.len()];
+        // Every byte pair: exact where `t` is a whole number of 1/65536ths.
+        for t in [0.0, 0.125, 0.25, 0.5, 0.75, 1.0] {
+            blend_premul(&a, &b, t, &mut out);
+            for i in 0..a.len() {
+                assert_eq!(out[i], blend_f32(a[i], b[i], t), "{} -> {} at {t}", a[i], b[i]);
+            }
+        }
+        // Any other `t`: never more than a byte off.
+        for t in [0.1, 0.333, 0.6180339, 0.9999] {
+            blend_premul(&a, &b, t, &mut out);
+            for i in 0..a.len() {
+                let want = blend_f32(a[i], b[i], t);
+                assert!(out[i].abs_diff(want) <= 1, "{} -> {} at {t}: {} vs {want}", a[i], b[i], out[i]);
+            }
+        }
+        // Out of range clamps.
+        blend_premul(&a, &b, -1.0, &mut out);
+        assert_eq!(out, a);
+        blend_premul(&a, &b, 2.0, &mut out);
+        assert_eq!(out, b);
     }
 
     #[test]

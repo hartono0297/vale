@@ -407,6 +407,19 @@ fn measure_size(area: Rect, step: u32) -> (i32, i32) {
     ((area.w / step).max(1), (area.h / step).max(1))
 }
 
+/// The source extent a `grab_measure` of `area` at `step` reads: the
+/// `measure_size` times `step`, clamped to `area` (an area narrower or
+/// shorter than one step is read whole, never past its edge). `None` for
+/// an empty area.
+fn measure_source(area: Rect, step: u32) -> Option<(i32, i32)> {
+    if area.w <= 0 || area.h <= 0 {
+        return None;
+    }
+    let step_px = step.max(1) as i32;
+    let (w, h) = measure_size(area, step);
+    Some(((w * step_px).min(area.w), (h * step_px).min(area.h)))
+}
+
 /// Copies `rect` (clipped to the virtual screen) shrunk by `step` on the
 /// screen DC (`StretchBlt` HALFTONE, which averages each block), for live
 /// glass's measuring. Each pixel of the result stands for `step` x `step`
@@ -421,7 +434,7 @@ pub fn grab_measure(rect: Rect, step: u32) -> Option<Frozen> {
     if area.is_empty() {
         return None;
     }
-    let step_px = step.max(1) as i32;
+    let (src_w, src_h) = measure_source(area, step)?;
     let (w, h) = measure_size(area, step);
     let mut bgra = vec![0u8; w as usize * h as usize * 4];
     let ok = unsafe {
@@ -447,8 +460,8 @@ pub fn grab_measure(rect: Rect, step: u32) -> Option<Frozen> {
                 Some(screen),
                 area.x,
                 area.y,
-                w * step_px,
-                h * step_px,
+                src_w,
+                src_h,
                 SRCCOPY | CAPTUREBLT,
             )
             .as_bool();
@@ -707,6 +720,19 @@ mod tests {
         // Never empty, and a step of 0 reads as 1.
         assert_eq!(measure_size(Rect::new(0, 0, 3, 2), 4), (1, 1));
         assert_eq!(measure_size(Rect::new(0, 0, 5, 6), 0), (5, 6));
+    }
+
+    #[test]
+    fn a_measure_never_reads_past_its_area() {
+        // Whole steps, as the size says.
+        assert_eq!(measure_source(Rect::new(10, 0, 870, 620), 4), Some((868, 620)));
+        assert_eq!(measure_source(Rect::new(0, 0, 5, 6), 0), Some((5, 6)));
+        // Narrower or shorter than one step: the area itself, not a step.
+        assert_eq!(measure_source(Rect::new(0, 0, 3, 2), 4), Some((3, 2)));
+        assert_eq!(measure_source(Rect::new(0, 0, 9, 3), 4), Some((8, 3)));
+        // Nothing to read.
+        assert_eq!(measure_source(Rect::new(0, 0, 0, 6), 4), None);
+        assert_eq!(measure_source(Rect::new(0, 0, 6, 0), 4), None);
     }
 
     #[test]

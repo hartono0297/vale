@@ -10187,6 +10187,13 @@ mod tests {
     /// The idle island with its clock on glass over mid grey, as the DIB
     /// holds it after `paint_to_surface`: `glass`, crossfaded from `fade`.
     fn fade_painted(glass: GlassFrame, fade: Option<(GlassFrame, f32)>) -> (Px, Plan) {
+        fade_painted_via(glass, fade, false)
+    }
+
+    /// `fade_painted`, but with `direct` the crossfade goes through
+    /// `paint_fade` and its blend whatever its `t` (`paint_to_surface`
+    /// paints a fade at 1 as the new glass alone).
+    fn fade_painted_via(glass: GlassFrame, fade: Option<(GlassFrame, f32)>, direct: bool) -> (Px, Plan) {
         let s = shape_for(Style::Notch, ShapeKind::Idle);
         let mut r = renderer();
         r.set_backdrop(Some(Arc::new(flat_backdrop(0x808080, 4, 1))));
@@ -10197,7 +10204,10 @@ mod tests {
             f.glass_fade = fade;
         }, |frame| {
             r.palette = frame.palette;
-            let plan = r.paint_to_surface(Style::Notch, s, frame, 1.0, Plan::Full).unwrap();
+            let plan = match frame.glass_fade.filter(|_| direct) {
+                Some((old, t)) => r.paint_fade(Style::Notch, s, frame, 1.0, old, t).unwrap(),
+                None => r.paint_to_surface(Style::Notch, s, frame, 1.0, Plan::Full).unwrap(),
+            };
             let surface = r.surface.as_ref().unwrap();
             let (w, h) = (size.cx as usize, size.cy as usize);
             // SAFETY: the DIB holds `w * h` BGRA pixels while `surface` lives.
@@ -10214,6 +10224,9 @@ mod tests {
         // The two ends are each frame alone.
         assert_eq!(gap(&fade_painted(new, Some((old, 0.0))).0, &old_px), (0, 0));
         assert!(gap(&fade_painted(new, Some((old, 1.0))).0, &new_px).0 <= 1);
+        // The blend itself at its ends: all old at 0, all new at 1.
+        assert_eq!(gap(&fade_painted_via(new, Some((old, 0.0)), true).0, &old_px), (0, 0));
+        assert_eq!(gap(&fade_painted_via(new, Some((old, 1.0)), true).0, &new_px), (0, 0));
         // Half way every byte lies between the two, and on the ink (the
         // pixel they differ most on) and the tint (the island's middle,
         // left of the clock) strictly so.
