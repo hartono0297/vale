@@ -7656,6 +7656,7 @@ impl App {
                 .map(MonitorRow::from_display)
                 .collect(),
             glass_fallback: self.glass_env.fallback(),
+            glass_live: self.glass_env.live,
             ..settings::Model::from_config(&self.config)
         }
     }
