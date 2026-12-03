@@ -1,5 +1,4 @@
-use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, POINT, SIZE};
-use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Foundation::{COLORREF, ERROR_CLASS_ALREADY_EXISTS, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY,
     MONITORINFO, MonitorFromPoint, RGN_OR, SetWindowRgn,
@@ -7,7 +6,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, LoadCursorW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, LoadCursorW,
     RegisterClassExW, GWL_EXSTYLE, GetWindowLongPtrW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED,
@@ -175,8 +174,8 @@ impl IslandWindow {
                 live,
             };
             // Nothing takes clicks before the first frame.
-            if island.is_live() {
-                island.set_region(Some(&[]));
+            if island.is_live() && !island.set_region(Some(&[])) {
+                eprintln!("vale: the empty click region could not be set");
             }
             Ok(island)
         }
@@ -196,7 +195,7 @@ impl IslandWindow {
             match set_up {
                 Ok(live) => Ok((hwnd, live)),
                 Err(error) => {
-                    let _ = DestroyWindow(hwnd);
+                    discard(hwnd);
                     Err(error)
                 }
             }
@@ -217,11 +216,11 @@ impl IslandWindow {
     /// bottom)`), so clicks outside fall to the window below. `None` removes
     /// the region; `Some(&[])` is an empty one. Live mode only: classic takes
     /// its hit-testing from the alpha of `UpdateLayeredWindow`.
-    pub fn set_region(&self, rects: Option<&[(i32, i32, i32, i32)]>) {
+    /// True when the region was applied.
+    pub fn set_region(&self, rects: Option<&[(i32, i32, i32, i32)]>) -> bool {
         unsafe {
             let Some(rects) = rects else {
-                SetWindowRgn(self.hwnd, None, true);
-                return;
+                return SetWindowRgn(self.hwnd, None, true) != 0;
             };
             let region = CreateRectRgn(0, 0, 0, 0);
             let mut ok = !region.is_invalid();
@@ -234,7 +233,9 @@ impl IslandWindow {
             // The system owns the region once SetWindowRgn succeeds.
             if !ok || SetWindowRgn(self.hwnd, Some(region), true) == 0 {
                 let _ = DeleteObject(region.into());
+                return false;
             }
+            true
         }
     }
 
@@ -391,6 +392,16 @@ impl IslandWindow {
     }
 }
 
+/// Destroys a window that never became the island. Its class window
+/// procedure is the app's, whose `WM_DESTROY` shuts services down and quits
+/// the message loop, so the window gets the default procedure first.
+fn discard(hwnd: HWND) {
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, DefWindowProcW as usize as isize);
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
 /// Where `SetWindowPos` puts the island in the window order: topmost, or the
 /// bottom (which also takes away the topmost style).
 fn order(front: bool) -> HWND {
@@ -473,6 +484,54 @@ fn placement(target: Option<&Display>, tall: bool) -> Placement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::UI::WindowsAndMessaging::{WM_DESTROY, WM_NCDESTROY};
+
+    static DESTROYED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn flagging_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        if msg == WM_DESTROY || msg == WM_NCDESTROY {
+            DESTROYED.store(true, Ordering::SeqCst);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    #[test]
+    fn discarding_a_window_skips_the_app_procedure() {
+        unsafe {
+            let instance = GetModuleHandleW(None).unwrap().into();
+            let class = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(flagging_proc),
+                hInstance: instance,
+                lpszClassName: w!("ValeDiscardTest"),
+                ..Default::default()
+            };
+            RegisterClassExW(&class);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("ValeDiscardTest"),
+                w!("t"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+            .unwrap();
+            discard(hwnd);
+        }
+        assert!(!DESTROYED.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn forcing_classic_wins_over_a_working_composition() {
