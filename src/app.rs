@@ -390,6 +390,14 @@ const DISPLAYS_MS: u32 = 600;
 /// live frame re-arms or cancels it. 71 is the next id no feature uses.
 const TIMER_REGION_SETTLE: usize = 71;
 const REGION_SETTLE_MS: u32 = 32;
+/// One-shot, a little over `render::LIVE_RETRY_MS` after a live frame that
+/// did not reach the window because the composition tree is broken
+/// (`Renderer::live_pending`): the whole frame is drawn again, which tries
+/// the rebuild. Without it a broken tree waits for some other frame. The
+/// margin keeps a timer that fires a tick early from finding the wait not
+/// over yet. 72 is the next id no feature uses.
+const TIMER_LIVE_RETRY: usize = 72;
+const LIVE_RETRY_MS: u32 = crate::ui::render::LIVE_RETRY_MS + 50;
 /// Repeating, 1 s: the Mixer page asks the audio thread for the volumes while
 /// it shows (`sync_mixer`). Nothing runs with the page shut.
 const TIMER_MIXER: usize = 26;
@@ -6546,6 +6554,11 @@ impl App {
                     self.renderer.settle_region(win);
                 }
             }
+            TIMER_LIVE_RETRY => {
+                let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_LIVE_RETRY) };
+                self.renderer.invalidate();
+                self.draw(Instant::now());
+            }
             TIMER_MASCOT_PLAY => self.on_mascot_play_timer(),
             TIMER_MASCOT_HOUR => self.on_hour_timer(),
             TIMER_SLEEP_REMINDER => self.on_sleep_timer(),
@@ -8611,7 +8624,10 @@ impl App {
                 false
             }
         };
-        // Live: a region still wider than this frame narrows once frames stop.
+        // Live: a region still wider than this frame narrows once frames
+        // stop; a frame a broken tree kept off the screen is drawn again
+        // later, and does not count as drawn meanwhile.
+        let pending = win.is_live() && self.renderer.live_pending();
         if drawn && win.is_live() {
             unsafe {
                 if self.renderer.region_settle_due() {
@@ -8619,9 +8635,12 @@ impl App {
                 } else {
                     let _ = KillTimer(Some(self.hwnd), TIMER_REGION_SETTLE);
                 }
+                if pending {
+                    SetTimer(Some(self.hwnd), TIMER_LIVE_RETRY, LIVE_RETRY_MS, None);
+                }
             }
         }
-        self.eq_key = drawn.then_some(key);
+        self.eq_key = (drawn && !pending).then_some(key);
         // The IME composes where the panel drew the caret.
         if focused && let (Some(input), Some(caret)) = (input, self.renderer.cli_caret()) {
             input.set_ime_caret(caret);

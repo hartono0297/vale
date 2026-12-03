@@ -1175,7 +1175,9 @@ pub struct Renderer {
     /// Live: when presenting last failed and the composition tree could not
     /// be rebuilt; the next try waits `LIVE_RETRY` from then.
     live_broken: Option<Instant>,
-    /// A live presenting failure was logged; later ones are not.
+    /// A live presenting failure was logged. Only the first one is, on
+    /// purpose: a tree that stays broken is retried every `LIVE_RETRY`, and
+    /// logging each try would fill the log with the same line.
     live_logged: bool,
 }
 
@@ -1219,8 +1221,31 @@ enum GlassMask {
     Hide,
 }
 
-/// How long a broken composition tree waits before the next rebuild.
-const LIVE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a broken composition tree waits before the next rebuild, in ms
+/// (the app's retry timer waits as long).
+pub const LIVE_RETRY_MS: u32 = 1_000;
+const LIVE_RETRY: std::time::Duration = std::time::Duration::from_millis(LIVE_RETRY_MS as u64);
+
+/// This frame's drawn-pixel mask (alpha above 0) from the full frame
+/// `bgra` (`w` x `h`): on a dirty plan only the uploaded rows (`rect`'s top
+/// to bottom) are read again over `prev`; otherwise, or when `prev` is
+/// another size, the whole frame is.
+fn frame_mask(
+    prev: Option<&Mask>,
+    bgra: &[u8],
+    (w, h): (u32, u32),
+    plan: Plan,
+    rect: (i32, i32, i32, i32),
+) -> Mask {
+    match (prev, plan) {
+        (Some(m), Plan::Dirty(_)) if m.size() == (w, h) => {
+            let mut m = m.clone();
+            m.update_rows(bgra, rect.1.max(0) as u32, rect.3.max(0) as u32);
+            m
+        }
+        _ => Mask::from_bgra(bgra, w, h),
+    }
+}
 
 /// The click region a live frame puts on the window: this frame's drawn
 /// pixels and the previous frame's, each grown by a pixel, so a pixel drawn
@@ -1820,10 +1845,16 @@ impl Renderer {
     /// Returns whether the frame may be remembered as presented: false while
     /// the composition tree is broken, so the next frame is drawn in full.
     fn present_live(&mut self, win: &IslandWindow, opacity: f32, plan: Plan) -> Result<bool> {
+        let size = self.surface.as_ref().expect("surface ensured by the caller").size;
+        let (w, h) = (size.cx.max(0) as u32, size.cy.max(0) as u32);
+        // A broken tree waiting out `LIVE_RETRY` shows nothing, so the mask
+        // is not even filled; the app's retry timer draws again after it.
+        if self.live_waiting(Instant::now()) {
+            self.live_down(win, (w, h));
+            return Ok(false);
+        }
         let glass = self.glass_mask_step()?;
         let surface = self.surface.as_ref().expect("surface ensured by the caller");
-        let size = surface.size;
-        let (w, h) = (size.cx.max(0) as u32, size.cy.max(0) as u32);
         // SAFETY: the DIB holds `w * h` BGRA pixels and lives as long as
         // `surface`, which nothing below replaces; only this thread writes
         // it, and not while the slice is read.
@@ -1836,27 +1867,48 @@ impl Renderer {
         };
         let rect = upload_rect(dirty, size.cx, size.cy);
         if !self.show_live(win, bgra, size, rect, opacity, &glass) {
-            // Whatever the window shows now, the next sending puts it right.
-            self.mask_stale = true;
+            self.live_down(win, (w, h));
             return Ok(false);
         }
-        self.glass_mask_key = self.glass_drawn.take().map(|(key, _)| key);
-        self.mask_stale = false;
+        self.glass_mask_sent();
         // The drawn pixels: only the uploaded rows changed on a dirty frame.
         let prev = self.mask.take();
-        let this = match (&prev, plan) {
-            (Some(m), Plan::Dirty(_)) if m.size() == (w, h) => {
-                let mut m = m.clone();
-                m.update_rows(bgra, rect.1.max(0) as u32, rect.3.max(0) as u32);
-                m
-            }
-            _ => Mask::from_bgra(bgra, w, h),
-        };
+        let this = frame_mask(prev.as_ref(), bgra, (w, h), plan, rect);
         let next = next_region(prev.as_ref(), &this, opacity);
         self.mask = Some(this);
         self.live_opacity = opacity;
         self.apply_region(win, next);
         Ok(true)
+    }
+
+    /// A broken composition tree still waits out `LIVE_RETRY` at `now`.
+    fn live_waiting(&self, now: Instant) -> bool {
+        self.live_broken
+            .is_some_and(|at| now.duration_since(at) < LIVE_RETRY)
+    }
+
+    /// Live: the composition tree is broken, so nothing shows; the app arms
+    /// its retry timer and keeps the frame from counting as drawn.
+    pub fn live_pending(&self) -> bool {
+        self.live && self.live_broken.is_some()
+    }
+
+    /// A live frame did not reach the window. Whatever the window shows now,
+    /// the next sending puts the glass mask right; with the tree broken the
+    /// island is invisible, so it takes no clicks either (the window region
+    /// needs no composition tree).
+    fn live_down(&mut self, win: &IslandWindow, (w, h): (u32, u32)) {
+        self.mask_stale = true;
+        if self.live_broken.is_some() {
+            self.apply_region(win, Mask::empty(w, h));
+        }
+    }
+
+    /// The glass mask step's change reached the window: it now matches this
+    /// frame's island (or is hidden).
+    fn glass_mask_sent(&mut self) {
+        self.glass_mask_key = self.glass_drawn.take().map(|(key, _)| key);
+        self.mask_stale = false;
     }
 
     /// What this frame does to the glass mask: drawn again when the island
@@ -1901,7 +1953,6 @@ impl Renderer {
             }
         };
         let sent = match self.live_broken {
-            Some(at) if now.duration_since(at) < LIVE_RETRY => return false,
             Some(_) => live.rebuild(win.hwnd()).and_then(|()| send(&mut live)),
             None => send(&mut live).or_else(|error| {
                 self.log_live(&error);
@@ -1938,8 +1989,12 @@ impl Renderer {
         self.applied = win.set_region(Some(&next.rects())).then_some(next);
     }
 
-    /// The click region once nothing moves: this frame's own, alone.
+    /// The click region once nothing moves: this frame's own, alone. None
+    /// while the tree is broken, which keeps the region empty.
     fn settled(&self) -> Option<Mask> {
+        if self.live_broken.is_some() {
+            return None;
+        }
         self.mask.as_ref().map(|m| next_region(None, m, self.live_opacity))
     }
 
@@ -8904,6 +8959,132 @@ mod tests {
         let m = mask_of(20, 10, &[(2, 0, 18, 8)]);
         let applied = next_region(None, &m, 1.0);
         assert_eq!(next_region(Some(&m), &m, 1.0), applied);
+    }
+
+    /// A renderer with `glass_drawn` noted for the Notch idle shape at 1.25
+    /// on a canvas of `size`, `played` or not.
+    fn noted_glass(r: &mut Renderer, size: SIZE, played: bool) -> MaskKey {
+        let s = shape_for(Style::Notch, ShapeKind::Idle);
+        let island = r.shape_geometry(Style::Notch, s).unwrap();
+        let key = MaskKey {
+            style: Style::Notch,
+            shape: [s.x, s.y, s.w, s.h, s.radius].map(f32::to_bits),
+            shoulder: r.shoulder(s).to_bits(),
+            played,
+            scale: r.scale.to_bits(),
+            size,
+        };
+        r.glass_drawn = Some((key, island));
+        key
+    }
+
+    fn step_name(step: &GlassMask) -> &'static str {
+        match step {
+            GlassMask::Same => "same",
+            GlassMask::Show(_) => "show",
+            GlassMask::Hide => "hide",
+        }
+    }
+
+    #[test]
+    fn glass_mask_is_sent_when_the_island_changes_and_hidden_once() {
+        let mut r = renderer();
+        r.scale = 1.25;
+        let size = SIZE { cx: 300, cy: 60 };
+        // Nothing shown, nothing drawn: nothing to do.
+        assert_eq!(step_name(&r.glass_mask_step().unwrap()), "same");
+        // Glass appears: the mask is drawn, at the window's size, with the
+        // island in it.
+        let key = noted_glass(&mut r, size, false);
+        let GlassMask::Show(px) = r.glass_mask_step().unwrap() else { panic!("a new island shows") };
+        assert_eq!(px.len(), 300 * 60 * 4);
+        assert!(px.chunks(4).any(|p| p[3] == 255));
+        r.glass_mask_sent();
+        assert_eq!(r.glass_mask_key, Some(key));
+        // The same island next frame: left as it is.
+        noted_glass(&mut r, size, false);
+        assert_eq!(step_name(&r.glass_mask_step().unwrap()), "same");
+        r.glass_mask_sent();
+        // Another size is another island.
+        noted_glass(&mut r, SIZE { cx: 320, cy: 60 }, false);
+        assert_eq!(step_name(&r.glass_mask_step().unwrap()), "show");
+        r.glass_mask_sent();
+        // Glass goes: hidden once, then left alone.
+        assert_eq!(step_name(&r.glass_mask_step().unwrap()), "hide");
+        r.glass_mask_sent();
+        assert_eq!(r.glass_mask_key, None);
+        assert_eq!(step_name(&r.glass_mask_step().unwrap()), "same");
+    }
+
+    #[test]
+    fn a_played_island_and_a_failed_present_always_resend_the_mask() {
+        let mut r = renderer();
+        r.scale = 1.0;
+        let size = SIZE { cx: 300, cy: 60 };
+        // A mascot's outline moves every frame: never left as it is.
+        for _ in 0..2 {
+            noted_glass(&mut r, size, true);
+            assert_eq!(step_name(&r.glass_mask_step().unwrap()), "show");
+            r.glass_mask_sent();
+        }
+        // A resting island after a failed present: sent again although the
+        // key matches.
+        noted_glass(&mut r, size, false);
+        r.glass_mask_step().unwrap();
+        r.glass_mask_sent();
+        noted_glass(&mut r, size, false);
+        r.mask_stale = true;
+        assert_eq!(step_name(&r.glass_mask_step().unwrap()), "show");
+        r.glass_mask_sent();
+        assert!(!r.mask_stale);
+        // Without glass, a failure hides it again, even with no key kept.
+        r.glass_drawn = None;
+        r.glass_mask_key = None;
+        r.mask_stale = true;
+        assert_eq!(step_name(&r.glass_mask_step().unwrap()), "hide");
+    }
+
+    #[test]
+    fn a_dirty_frame_reads_only_the_uploaded_rows_into_the_mask() {
+        let (w, h) = (6u32, 4u32);
+        let frame = |on: &[(u32, u32)]| {
+            let mut bgra = vec![0u8; (w * h * 4) as usize];
+            for &(x, y) in on {
+                bgra[((y * w + x) * 4 + 3) as usize] = 255;
+            }
+            bgra
+        };
+        let before = Mask::from_bgra(&frame(&[(0, 0), (0, 1), (0, 3)]), w, h);
+        // Every row changed in the new frame, but only rows 1..3 were uploaded.
+        let after = frame(&[(5, 0), (5, 1), (5, 2), (5, 3)]);
+        let dirty = Plan::Dirty(dirty::RectI { left: 2, top: 1, right: 6, bottom: 3 });
+        let rect = upload_rect(Some((2, 1, 6, 3)), w as i32, h as i32);
+        let got = frame_mask(Some(&before), &after, (w, h), dirty, rect);
+        assert_eq!(got.rects(), vec![(0, 0, 1, 1), (5, 1, 6, 3), (0, 3, 1, 4)]);
+        // A full plan, or a previous mask of another size, reads it all.
+        let whole = Mask::from_bgra(&after, w, h);
+        assert_eq!(frame_mask(Some(&before), &after, (w, h), Plan::Full, (0, 0, 6, 4)), whole);
+        let other = Mask::empty(3, 3);
+        assert_eq!(frame_mask(Some(&other), &after, (w, h), dirty, rect), whole);
+        assert_eq!(frame_mask(None, &after, (w, h), dirty, rect), whole);
+    }
+
+    #[test]
+    fn a_broken_tree_waits_and_keeps_the_region_empty() {
+        let mut r = renderer();
+        r.live = true;
+        assert!(!r.live_pending());
+        let now = Instant::now();
+        r.live_broken = Some(now);
+        assert!(r.live_pending() && r.live_waiting(now));
+        assert!(!r.live_waiting(now + LIVE_RETRY));
+        // The region was emptied: no settle brings the old one back.
+        r.mask = Some(mask_of(20, 10, &[(2, 0, 18, 8)]));
+        r.live_opacity = 1.0;
+        r.applied = Some(Mask::empty(20, 10));
+        assert!(!r.region_settle_due());
+        r.live_broken = None;
+        assert!(r.region_settle_due());
     }
 
     #[test]
