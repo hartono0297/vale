@@ -101,6 +101,16 @@ features = [
     "Web_Http",
     "Web_Http_Filters",
     "Web_Http_Headers",
+    # Live glass (src/ui/live.rs): Windows.UI.Composition on the island window.
+    "UI",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "System",
+    "Foundation_Numerics",
+    "Win32_System_WinRT_Composition",
+    # The glass is an alpha mask effect over the host backdrop.
+    "Graphics_Effects",
+    "Win32_System_WinRT_Graphics_Direct2D",
 ]
 
 [build-dependencies]

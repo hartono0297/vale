@@ -168,9 +168,10 @@ pub fn rim_stops(rim: f32) -> [(f32, f32); 4] {
     [(0.0, 0.0), (RIM_FROM, 0.0), (RIM_FULL, rim), (1.0, rim)]
 }
 
-/// What a glass frame asks of the renderer (`render::Frame::glass`). It is
-/// drawn only while the renderer holds a backdrop (`Renderer::set_backdrop`);
-/// without one the island draws as if `glass` were `None`.
+/// What a glass frame asks of the renderer (`render::Frame::glass`). A
+/// classic island draws it only while the renderer holds a backdrop
+/// (`Renderer::set_backdrop`); without one it draws as if `glass` were
+/// `None`. A live island draws it either way (`unmeasured`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassFrame {
     /// How far the fill is glass (0..=1), morphing like the fill: the solid
@@ -288,6 +289,30 @@ pub fn frame_of(share: f32, face: bool, t: &Tints, accent: Accent) -> Option<Gla
         smoke: t.key.smoke,
         accent,
     })
+}
+
+/// Live glass with no snapshot measured under it yet: the live backdrop
+/// shows at once, but nothing says how light it is. Smoke at `TINT_CAP`, its
+/// worst pixel taken as the island's own surface, keeps the cream ink at
+/// least as readable as the solid smoke island.
+pub fn unmeasured(smoke: u32, accent: Accent, share: f32) -> GlassFrame {
+    GlassFrame {
+        share,
+        polarity: Polarity::Smoke,
+        tint: TINT_CAP,
+        panel_tint: TINT_CAP,
+        small_worst: smoke,
+        panel_worst: smoke,
+        smoke,
+        accent,
+    }
+}
+
+/// Whether a glass frame is `unmeasured`: live glass whose small shape has
+/// no extremes yet. A classic island draws no glass without a snapshot, and
+/// a live one that measured once keeps those extremes.
+pub fn is_unmeasured(live: bool, small: Option<Extremes>) -> bool {
+    live && small.is_none()
 }
 
 /// The tint drawn while the island morphs between a small state and the
@@ -544,9 +569,20 @@ pub fn sample_backdrop(w: u32, h: u32) -> Vec<u8> {
 }
 
 pub fn build_backdrop(shot: &[u8], w: u32, h: u32, origin: (i32, i32), glass_blur: u8, generation: u64) -> Backdrop {
+    build_backdrop_graded(shot, w, h, origin, glass_blur, generation, SATURATE)
+}
+
+/// The blur and saturation a snapshot backdrop is built with. Live glass is
+/// blurred and saturated by the compositor, so its snapshot is only the
+/// fallback for text colour and gets the default blur and no extra saturation.
+pub fn snapshot_grade(live: bool, blur: u8) -> (u8, f32) {
+    if live { (GLASS_BLUR_DEFAULT, 1.0) } else { (blur, SATURATE) }
+}
+
+pub fn build_backdrop_graded(shot: &[u8], w: u32, h: u32, origin: (i32, i32), glass_blur: u8, generation: u64, saturate: f32) -> Backdrop {
     let (bw, bh, mut bgra) = downscale(shot, w, h, DOWNSCALE);
     box_blur3(&mut bgra, bw, bh, blur_radius(glass_blur));
-    grade(&mut bgra, SATURATE, BRIGHTEN);
+    grade(&mut bgra, saturate, BRIGHTEN);
     let Extremes { darkest, lightest } = extremes(&bgra);
     Backdrop { w: bw, h: bh, bgra, origin, step: DOWNSCALE as f32, darkest, lightest, generation }
 }
@@ -883,5 +919,41 @@ mod tests {
         let mut grey = vec![128u8, 128, 128, 255];
         grade(&mut grey, SATURATE, BRIGHTEN);
         assert_eq!(&grey[..3], &[128, 128, 128]);
+    }
+
+    #[test]
+    fn snapshot_grade_depends_on_live() {
+        assert_eq!(snapshot_grade(false, 33), (33, SATURATE));
+        assert_eq!(snapshot_grade(true, 33), (GLASS_BLUR_DEFAULT, 1.0));
+    }
+
+    #[test]
+    fn a_lower_saturate_keeps_the_backdrop_less_colourful() {
+        let px = [200u8, 120, 60, 255].repeat(16 * 16);
+        let spread = |b: &Backdrop| {
+            let p = &b.bgra[..3];
+            p.iter().max().unwrap() - p.iter().min().unwrap()
+        };
+        let plain = build_backdrop_graded(&px, 16, 16, (0, 0), 8, 1, 1.0);
+        let vivid = build_backdrop_graded(&px, 16, 16, (0, 0), 8, 1, SATURATE);
+        assert!(spread(&plain) < spread(&vivid));
+    }
+
+    #[test]
+    fn unmeasured_glass_is_smoke_at_the_cap() {
+        let g = unmeasured(0x1C1B1F, Accent::default(), 0.4);
+        assert_eq!(g.polarity, Polarity::Smoke);
+        assert_eq!((g.tint, g.panel_tint), (TINT_CAP, TINT_CAP));
+        assert_eq!((g.small_worst, g.panel_worst), (0x1C1B1F, 0x1C1B1F));
+        assert_eq!((g.smoke, g.share, g.accent), (0x1C1B1F, 0.4, Accent::default()));
+    }
+
+    #[test]
+    fn only_live_glass_with_nothing_measured_is_unmeasured() {
+        let e = Extremes { darkest: 0, lightest: 0xFFFFFF };
+        assert!(is_unmeasured(true, None));
+        assert!(!is_unmeasured(true, Some(e)));
+        assert!(!is_unmeasured(false, None));
+        assert!(!is_unmeasured(false, Some(e)));
     }
 }

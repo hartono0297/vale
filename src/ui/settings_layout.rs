@@ -1555,6 +1555,8 @@ pub struct State<'a> {
     /// transparency off, high contrast or a failed capture): the Isi notch
     /// row says so.
     pub glass_fallback: bool,
+    /// Kaca is presented live: the blur is fixed, so there is no Buram row.
+    pub glass_live: bool,
     /// "Warna notch" as stored (Face stays Face while the mascot is off).
     pub notch_style: NotchStyle,
     /// "Monitor": the saved choice and the screens connected now.
@@ -3172,7 +3174,8 @@ fn monitor_block(b: &mut Builder, card: Rect, s: &State, entries: &[MonitorEntry
 
 /// The closed island's size and background: width and height sliders, a
 /// reset to 190 x 34, "Solid", "Tembus" or "Kaca", and then the rows each
-/// fill owns: Opasitas (Tembus), Bagian kaca, Kepekatan kaca and Buram (Kaca).
+/// fill owns: Opasitas (Tembus), Bagian kaca, Kepekatan kaca and Buram (Kaca,
+/// except live, where the blur is fixed and the row is gone).
 /// A row that does not apply fades and takes no clicks, and under Jadi muka
 /// (always solid) every row below Isi notch does.
 fn notch_card(b: &mut Builder, s: &State) {
@@ -3213,6 +3216,9 @@ fn notch_card(b: &mut Builder, s: &State) {
     );
     let slider_x = b.g.right - SLIDER_VALUE_W - GAP - SLIDER_W;
     let tint_lines = b.wrap(&b.t(Key::GlassTintDesc), Font::Desc, row_text_w(probe, slider_x));
+    // Live Kaca blurs by a fixed amount: a Buram slider would do nothing, so
+    // its row is not there and takes no height.
+    let buram = !s.glass_live;
     let heights = [
         ROW_H,
         ROW_H,
@@ -3221,7 +3227,7 @@ fn notch_card(b: &mut Builder, s: &State) {
         ROW_H,
         ROW_H,
         wrapped_row_h(tint_lines.len()),
-        ROW_H,
+        if buram { ROW_H } else { 0.0 },
     ];
     let card = b.card(block + heights.iter().sum::<f32>());
     monitor_block(b, card, s, &entries);
@@ -3317,16 +3323,18 @@ fn notch_card(b: &mut Builder, s: &State) {
     b.row_text_lines(card, rows[6], b.t(Key::GlassTint), tint_lines, Tone::Secondary, x);
     b.divider(card, rows[6]);
 
-    let x = b.slider(
-        b.g.right,
-        cy(7),
-        SliderId::GlassBlur,
-        i32::from(s.glass_blur),
-        plain_value(s.glass_blur),
-        glass_on,
-    );
-    b.row_text(card, rows[7], b.t(Key::GlassBlur), None, false, x);
-    b.divider(card, rows[7]);
+    if buram {
+        let x = b.slider(
+            b.g.right,
+            cy(7),
+            SliderId::GlassBlur,
+            i32::from(s.glass_blur),
+            plain_value(s.glass_blur),
+            glass_on,
+        );
+        b.row_text(card, rows[7], b.t(Key::GlassBlur), None, false, x);
+        b.divider(card, rows[7]);
+    }
 }
 
 fn page_key(p: Page) -> Key {
@@ -6799,6 +6807,7 @@ mod tests {
                         glass_tint: if locked { GLASS_TINT_MAX } else { GLASS_TINT_MIN },
                         glass_blur: if locked { GLASS_BLUR_MAX } else { GLASS_BLUR_MIN },
                         glass_fallback: locked,
+                        glass_live: out.len() % 3 == 2,
                         notch_style: NotchStyle::ALL[out.len() % NotchStyle::ALL.len()],
                         // Locked: three screens and a saved one that is gone;
                         // otherwise the primary with no list.
@@ -13518,6 +13527,7 @@ mod tests {
                 notch_style: NotchStyle::Plain,
                 glass_tint: 20,
                 glass_blur: 36,
+                glass_live: false,
                 ..states()[0].clone()
             };
             // A long description is laid out as consecutive lines.
@@ -13555,6 +13565,32 @@ mod tests {
                 c,
                 Control::Slider { id: SliderId::NotchOpacity, enabled: false, .. }
             )));
+
+            // Live Kaca blurs by a fixed amount: no Buram row, a card one
+            // row shorter, and the rest as in classic.
+            let card_h = |s: &State| {
+                let l = layout(Section::Appearance, s, &Estimate);
+                let card = l.cards.iter().find(|c| {
+                    l.controls.iter().any(|k| {
+                        matches!(k, Control::Slider { id: SliderId::GlassTint, track, .. }
+                            if track.y > c.y && track.y < c.y + c.h)
+                    })
+                });
+                card.expect("the notch card").h
+            };
+            let live = State { glass_live: true, ..glass.clone() };
+            let (_, on, sliders, texts) = glass_rows(&live);
+            assert!(on);
+            assert_eq!(sliders, [(SliderId::GlassTint, true)]);
+            assert!(!has(&texts, Key::GlassBlur));
+            assert!(!texts.iter().any(|t| t == "36"));
+            let l = layout(Section::Appearance, &live, &Estimate);
+            let hits: Vec<Hit> = l.hits().into_iter().map(|(h, _)| h).collect();
+            assert!(!hits.contains(&Hit::Slider(SliderId::GlassBlur)));
+            assert_eq!(card_h(&glass) - card_h(&live), ROW_H);
+            let (_, _, classic, texts) = glass_rows(&glass);
+            assert_eq!(classic.len(), 2);
+            assert!(has(&texts, Key::GlassBlur));
 
             // Kaca with the fallback active says it turns solid.
             let off = State { glass_fallback: true, ..glass.clone() };

@@ -601,6 +601,9 @@ pub struct Model {
     /// high contrast or a failed capture). The app fills it with each model
     /// it sends; the Isi notch row and the preview read it.
     pub glass_fallback: bool,
+    /// The island window presents Kaca live (the app fills it): the blur is
+    /// fixed there, so Settings has no Buram row and the preview uses it.
+    pub glass_live: bool,
     pub notch_style: NotchStyle,
     /// The screen the notch shows on, and the screens connected now (the
     /// island fills `monitors`; `from_config` leaves it empty).
@@ -721,6 +724,7 @@ impl Model {
             glass_tint: cfg.glass_tint,
             glass_blur: cfg.glass_blur,
             glass_fallback: false,
+            glass_live: false,
             notch_style: cfg.notch_style,
             notch_monitor: cfg.notch_monitor.clone(),
             monitors: Vec::new(),
@@ -1891,6 +1895,7 @@ impl Settings {
             glass_tint: m.glass_tint,
             glass_blur: m.glass_blur,
             glass_fallback: m.glass_fallback,
+            glass_live: m.glass_live,
             notch_style: m.notch_style,
             notch_monitor: m.notch_monitor.clone(),
             monitors: &m.monitors,
@@ -2379,6 +2384,7 @@ impl Settings {
                 self.model.notch_opacity,
             ),
             glass: self.glass_preview(),
+            glass_live: self.model.glass_live,
             accent: self.model.accent,
             notch_style: self.model.notch_style,
             notch_tint: super::notch_colour::tint(

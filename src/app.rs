@@ -129,7 +129,7 @@ use crate::ui::notch_colour;
 use crate::ui::notch_fill;
 use crate::ui::glass::{
     self, Backdrop, Extremes, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN,
-    Polarity, ScreenRect, build_backdrop, shape_union,
+    Polarity, ScreenRect, build_backdrop_graded, shape_union,
 };
 use crate::ui::glass_policy::{self, Trigger};
 use crate::ui::panel_layout::{CliHead, STRIP_H, cli_layout};
@@ -384,6 +384,20 @@ const TIMER_TYPING: usize = 40;
 /// never polls. 41 is the next id the other features leave alone.
 const TIMER_DISPLAYS: usize = 41;
 const DISPLAYS_MS: u32 = 600;
+/// One-shot, `REGION_SETTLE_MS` after a live frame whose click region still
+/// holds the frame before it (the last frame of a shrink): the region narrows
+/// to the frame on the window alone (`Renderer::settle_region`). The next
+/// live frame re-arms or cancels it. 71 is the next id no feature uses.
+const TIMER_REGION_SETTLE: usize = 71;
+const REGION_SETTLE_MS: u32 = 32;
+/// One-shot, a little over `render::LIVE_RETRY_MS` after a live frame that
+/// did not reach the window because the composition tree is broken
+/// (`Renderer::live_pending`): the whole frame is drawn again, which tries
+/// the rebuild. Without it a broken tree waits for some other frame. The
+/// margin keeps a timer that fires a tick early from finding the wait not
+/// over yet. 72 is the next id no feature uses.
+const TIMER_LIVE_RETRY: usize = 72;
+const LIVE_RETRY_MS: u32 = crate::ui::render::LIVE_RETRY_MS + 50;
 /// Repeating, 1 s: the Mixer page asks the audio thread for the volumes while
 /// it shows (`sync_mixer`). Nothing runs with the page shut.
 const TIMER_MIXER: usize = 26;
@@ -532,6 +546,8 @@ pub fn run(media_log_flag: bool, start: Start) {
     let target = notch_monitor::resolve(&config.notch_monitor, &displays).map(|i| &displays[i]);
     let placed = target.cloned();
     let win = IslandWindow::create(Some(wnd_proc), target).expect("create island window");
+    // Decided once with the window, which keeps its mode for the process.
+    let live = win.is_live();
     let mut renderer = Renderer::new().expect("create renderer");
     // Before the first draw: the typeface of the notch and the panel.
     if let Err(error) = renderer.set_ui_font(config.font) {
@@ -641,6 +657,7 @@ pub fn run(media_log_flag: bool, start: Start) {
                 high_contrast: glass_env::high_contrast_on(),
                 saver: energy_saver_on(),
                 capture_failed: false,
+                live,
             },
             peek_mix: PeekMix::at_rest(0.0),
             animations: client_animations_on(),
@@ -937,6 +954,15 @@ fn terminate_process() -> ! {
 /// Takes `App` out of `APP` and drops it (its `Renderer`, the CLI inputs, the
 /// window, the stores). Outside the borrow, so a destructor that sends a
 /// window message finds no app instead of a held borrow.
+///
+/// In live mode the window owns `Live`: its composition tree, the D3D11
+/// device (WARP when there is no GPU) and the Direct2D device on it. They go
+/// here, first in `end_process` (before `release_graphics`), while the
+/// thread's dispatcher queue (`live::ensure_dispatcher_queue`) still exists.
+/// That queue sits in a thread-local that nothing drops before the end:
+/// `TerminateProcess` runs no TLS destructors, so composition objects never
+/// outlive it. Only the `process::exit` that should not be reached would
+/// drop it, and by then `App` is gone.
 fn drop_app() {
     let app = APP.with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()));
     drop(app);
@@ -5128,6 +5154,13 @@ impl App {
         self.set_glass_env(env);
     }
 
+    /// The blur and saturation the snapshot is built with
+    /// (`glass::snapshot_grade`). Every capture rect is padded for this same
+    /// blur, so `glass::pad` matches the backdrop it holds.
+    fn glass_grade(&self) -> (u8, f32) {
+        glass::snapshot_grade(self.glass_env.live, self.config.glass_blur)
+    }
+
     /// Lets go of the backdrop (nothing glass shows, or it must be captured
     /// again).
     fn drop_backdrop(&mut self) {
@@ -5146,7 +5179,8 @@ impl App {
             return false;
         };
         let hwnd = win.hwnd();
-        let rect = glass_capture_rect(win, shape, self.config.glass_blur);
+        let (blur, saturate) = self.glass_grade();
+        let rect = glass_capture_rect(win, shape, blur);
         let area = crate::capture::Rect::new(rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
         let shot = crate::capture::win::grab_region(area, hwnd);
         self.last_capture = Some(Instant::now());
@@ -5156,13 +5190,14 @@ impl App {
         match shot {
             Some(shot) => {
                 self.glass_gen += 1;
-                let backdrop = Arc::new(build_backdrop(
+                let backdrop = Arc::new(build_backdrop_graded(
                     shot.bgra(),
                     shot.w(),
                     shot.h(),
                     shot.origin,
-                    self.config.glass_blur,
+                    blur,
                     self.glass_gen,
+                    saturate,
                 ));
                 self.renderer.set_backdrop(Some(Arc::clone(&backdrop)));
                 self.backdrop = Some(backdrop);
@@ -5190,7 +5225,7 @@ impl App {
         if self.backdrop.is_none() {
             return true;
         }
-        let blur = self.config.glass_blur;
+        let (blur, _) = self.glass_grade();
         let rect = glass_capture_rect(win, span, blur);
         !backdrop_covers(self.glass_rect, rect, glass::pad(blur) / 2)
             || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under
@@ -5203,7 +5238,14 @@ impl App {
             return;
         }
         let now = Instant::now();
-        if !glass_policy::should_capture(trigger, self.last_capture, now, true) {
+        if !glass_policy::should_capture(
+            trigger,
+            self.last_capture,
+            now,
+            true,
+            self.glass_env.live,
+            slot_of(&self.drawn, self.eyes) == glass_policy::Slot::Panel,
+        ) {
             return;
         }
         let (shape, _) = self.anim.frame(now);
@@ -5223,7 +5265,7 @@ impl App {
             return;
         };
         let due = glass_tick_due(GlassTickGate {
-            live: self.backdrop.is_some() || self.glass_env.capture_failed,
+            held: self.backdrop.is_some() || self.glass_env.capture_failed,
             settled: !self.anim.running,
             shown: self.anim.to_opacity == 1.0,
             away: self.screen_away(),
@@ -5234,12 +5276,19 @@ impl App {
             return;
         }
         let to = self.anim.to;
-        let blur = self.config.glass_blur;
+        let (blur, _) = self.glass_grade();
         let target = glass_capture_rect(win, to, blur);
         let outgrown = self.backdrop.is_some()
             && !backdrop_covers(self.glass_rect, target, glass::pad(blur) / 2);
         let changed = outgrown || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under;
-        if glass_policy::should_capture(Trigger::Tick, self.last_capture, Instant::now(), changed) {
+        if glass_policy::should_capture(
+            Trigger::Tick,
+            self.last_capture,
+            Instant::now(),
+            changed,
+            self.glass_env.live,
+            slot_of(&self.drawn, self.eyes) == glass_policy::Slot::Panel,
+        ) {
             self.capture_backdrop(to, Trigger::Tick);
             self.on_fill_changed();
         }
@@ -6533,6 +6582,17 @@ impl App {
             TIMER_BEHIND => self.on_behind_timer(),
             TIMER_POINTER => self.on_pointer_timer(),
             TIMER_TYPING => self.on_typing_timer(),
+            TIMER_REGION_SETTLE => {
+                let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_REGION_SETTLE) };
+                if let Some(win) = &self.win {
+                    self.renderer.settle_region(win);
+                }
+            }
+            TIMER_LIVE_RETRY => {
+                let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_LIVE_RETRY) };
+                self.renderer.invalidate();
+                self.draw(Instant::now());
+            }
             TIMER_MASCOT_PLAY => self.on_mascot_play_timer(),
             TIMER_MASCOT_HOUR => self.on_hour_timer(),
             TIMER_SLEEP_REMINDER => self.on_sleep_timer(),
@@ -7610,6 +7670,7 @@ impl App {
                 .map(MonitorRow::from_display)
                 .collect(),
             glass_fallback: self.glass_env.fallback(),
+            glass_live: self.glass_env.live,
             ..settings::Model::from_config(&self.config)
         }
     }
@@ -8277,11 +8338,16 @@ impl App {
         // (1 for the panel, `view_fill` for the rest); no text shadow on it.
         let share = self.glass_at(now);
         let face = self.notch_style() == NotchStyle::Face;
-        let glass = if share > 0.0 && !face {
+        let small = self.glass_small.map(|(_, _, e)| e);
+        let glass = if share > 0.0 && !face && glass::is_unmeasured(self.glass_env.live, small) {
+            // Live glass shows before any snapshot was measured under it.
+            Some(glass::unmeasured(palette.surface, self.config.accent, share))
+        } else if share > 0.0 && !face {
             let key = glass::TintKey {
-                // Before the first decision: frost, the shipped look.
+                // Unreached once extremes exist (the first ones decide at once); live
+                // glass with none measured takes `unmeasured` above.
                 polarity: self.glass_polarity.unwrap_or(Polarity::Frost),
-                small: self.glass_small.map(|(_, _, e)| e),
+                small,
                 panel: self.glass_panel.map(|(_, _, e)| e),
                 smoke: palette.surface,
                 slider: self.config.glass_tint,
@@ -8598,7 +8664,23 @@ impl App {
                 false
             }
         };
-        self.eq_key = drawn.then_some(key);
+        // Live: a region still wider than this frame narrows once frames
+        // stop; a frame a broken tree kept off the screen is drawn again
+        // later, and does not count as drawn meanwhile.
+        let pending = win.is_live() && self.renderer.live_pending();
+        if drawn && win.is_live() {
+            unsafe {
+                if self.renderer.region_settle_due() {
+                    SetTimer(Some(self.hwnd), TIMER_REGION_SETTLE, REGION_SETTLE_MS, None);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_REGION_SETTLE);
+                }
+                if pending {
+                    SetTimer(Some(self.hwnd), TIMER_LIVE_RETRY, LIVE_RETRY_MS, None);
+                }
+            }
+        }
+        self.eq_key = (drawn && !pending).then_some(key);
         // The IME composes where the panel drew the caret.
         if focused && let (Some(input), Some(caret)) = (input, self.renderer.cli_caret()) {
             input.set_ime_caret(caret);
@@ -9527,7 +9609,7 @@ fn slot_of(view: &View, eyes: bool) -> glass_policy::Slot {
 #[derive(Clone, Copy, Debug)]
 struct GlassTickGate {
     /// A backdrop is held, or a failed capture waits for a retry.
-    live: bool,
+    held: bool,
     /// No morph runs (the morph captures for itself).
     settled: bool,
     /// The island is on screen (not hidden or fading out).
@@ -9543,7 +9625,7 @@ struct GlassTickGate {
 /// The `TIMER_SYSTEM` glass check runs only for a settled, shown glass
 /// island on top of the windows with someone at the screen.
 fn glass_tick_due(g: GlassTickGate) -> bool {
-    g.live && g.settled && g.shown && !g.away && g.wanted && g.front
+    g.held && g.settled && g.shown && !g.away && g.wanted && g.front
 }
 
 /// What `glass_rects` looks at: the glass part, whether a panel is the drawn
@@ -14738,7 +14820,7 @@ mod tests {
     #[test]
     fn the_glass_tick_waits_while_the_island_is_lowered() {
         let on = GlassTickGate {
-            live: true,
+            held: true,
             settled: true,
             shown: true,
             away: false,
@@ -14749,7 +14831,7 @@ mod tests {
         // Lowered behind the windows ("Di belakang jendela"): no look, no
         // capture; the raise captures.
         assert!(!glass_tick_due(GlassTickGate { front: false, ..on }));
-        assert!(!glass_tick_due(GlassTickGate { live: false, ..on }));
+        assert!(!glass_tick_due(GlassTickGate { held: false, ..on }));
         assert!(!glass_tick_due(GlassTickGate { settled: false, ..on }));
         assert!(!glass_tick_due(GlassTickGate { shown: false, ..on }));
         assert!(!glass_tick_due(GlassTickGate { away: true, ..on }));

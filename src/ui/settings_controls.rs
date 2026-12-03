@@ -116,6 +116,9 @@ pub struct Scene<'a> {
     /// when the island is not drawing as glass (another fill, Jadi muka, or
     /// Kaca's fallback to Solid). `accent` is what its palette is made for.
     pub glass: Option<(u8, u8)>,
+    /// Kaca is live in the real island: its blur is the fixed one, so the
+    /// preview grades its sample the same way (`glass::snapshot_grade`).
+    pub glass_live: bool,
     pub accent: Accent,
     /// "Warna notch" as stored, and the colour Gradasi takes from the coat
     /// (`notch_colour::tint`); Jadi muka needs the mascot, else it is Gradasi.
@@ -177,11 +180,18 @@ pub struct Gfx {
     target: Option<Target>,
 }
 
-/// `glass::sample_backdrop` through `build_backdrop` at `key` = (width,
-/// height in physical px, blur), and that backdrop as a bitmap of the
-/// target (dropped with it).
+/// The cache key of a preview sample: the blur it is really built with
+/// (live fixes it, whatever the slider says) and whether it is live, which
+/// also changes the saturation.
+fn glass_sample_key(w: u32, h: u32, blur: u8, live: bool) -> (u32, u32, u8, bool) {
+    (w, h, super::glass::snapshot_grade(live, blur).0, live)
+}
+
+/// `glass::sample_backdrop` through `build_backdrop_graded` at `key` = (width,
+/// height in physical px, blur, live; see `glass_sample_key`), and that
+/// backdrop as a bitmap of the target (dropped with it).
 struct GlassSample {
-    key: (u32, u32, u8),
+    key: (u32, u32, u8, bool),
     backdrop: super::glass::Backdrop,
     bitmap: Option<ID2D1Bitmap>,
 }
@@ -1790,7 +1800,7 @@ impl Painter<'_> {
             None
         } else {
             s.glass
-                .and_then(|(tint, blur)| self.glass_paint(screen, s.island, s.accent, tint, blur))
+                .and_then(|(tint, blur)| self.glass_paint(screen, s.island, s.accent, tint, blur, s.glass_live))
         };
         let pal = match &glass {
             Some(g) => g.palette,
@@ -2006,7 +2016,15 @@ impl Painter<'_> {
     /// once per (size, blur), and what the notch over it is painted with: the
     /// backdrop, the tint and the palette for text on it. `None` when the
     /// preview has no size.
-    fn glass_paint(&self, screen: Rect, island: Palette, accent: Accent, tint: u8, blur: u8) -> Option<GlassPaint> {
+    fn glass_paint(
+        &self,
+        screen: Rect,
+        island: Palette,
+        accent: Accent,
+        tint: u8,
+        blur: u8,
+        live: bool,
+    ) -> Option<GlassPaint> {
         use super::glass;
         let (mut dpi_x, mut dpi_y) = (96.0f32, 96.0f32);
         unsafe { self.rt.GetDpi(&mut dpi_x, &mut dpi_y) };
@@ -2015,11 +2033,12 @@ impl Painter<'_> {
         if w == 0 || h == 0 {
             return None;
         }
-        let key = (w, h, blur);
+        let key = glass_sample_key(w, h, blur, live);
         let mut cache = self.gfx.glass_sample.borrow_mut();
         if cache.as_ref().is_none_or(|c| c.key != key) {
             let shot = glass::sample_backdrop(w, h);
-            let backdrop = glass::build_backdrop(&shot, w, h, (0, 0), blur, 0);
+            let (blur, saturate) = glass::snapshot_grade(live, blur);
+            let backdrop = glass::build_backdrop_graded(&shot, w, h, (0, 0), blur, 0, saturate);
             let bitmap = self.bgra_bitmap(backdrop.w, backdrop.h, &backdrop.bgra);
             *cache = Some(GlassSample { key, backdrop, bitmap });
         }
@@ -2960,6 +2979,19 @@ mod tests {
         let light = Extremes { darkest: 0xD0D0D0, lightest: 0xFFFFFF };
         assert_eq!(glass_look(dark, island, Accent::default(), 0).polarity, Polarity::Smoke);
         assert_eq!(glass_look(light, island, Accent::default(), 0).polarity, Polarity::Frost);
+    }
+
+    /// Live Kaca blurs by a fixed amount, so the preview ignores the slider
+    /// then and its cached sample is told apart from the classic one.
+    #[test]
+    fn preview_sample_is_graded_by_live() {
+        assert_eq!(glass_sample_key(240, 160, 8, true), glass_sample_key(240, 160, 48, true));
+        assert_eq!(glass_sample_key(240, 160, 48, true).2, glass::GLASS_BLUR_DEFAULT);
+        assert_eq!(glass_sample_key(240, 160, 48, false).2, 48);
+        assert_ne!(
+            glass_sample_key(240, 160, glass::GLASS_BLUR_DEFAULT, true),
+            glass_sample_key(240, 160, glass::GLASS_BLUR_DEFAULT, false)
+        );
     }
 
     /// Inside the left and right edges (past the 1 dip rim) the island is
