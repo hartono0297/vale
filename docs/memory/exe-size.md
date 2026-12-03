@@ -499,3 +499,4 @@ checksum checked against `vale.exe.sha256` at release time):
 | v5.6.3 (024542d) | 6,313,984 (+20,992: shelf folders as a streamed zip on the phone link, sticky resize from every edge) |
 | v5.6.4 (028f21a) | 6,322,688 (+8,704: sleep reminder, sticky peek follows the mascot, sticky notes settings page) |
 | v5.7.0 (0e4d281) | 6,360,576 (+37,888: the corgi, a fourth mascot with three stories; Bandana for every mascot) |
+| v5.8.0 (cd88499) | 6,479,872 (+119,296: Kaca, the glass notch fill: snapshot and live composition glass, two more `windows` crate features) |
