@@ -129,7 +129,7 @@ use crate::ui::notch_colour;
 use crate::ui::notch_fill;
 use crate::ui::glass::{
     self, Backdrop, Extremes, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN,
-    Polarity, ScreenRect, build_backdrop, shape_union,
+    Polarity, ScreenRect, build_backdrop_graded, shape_union,
 };
 use crate::ui::glass_policy::{self, Trigger};
 use crate::ui::panel_layout::{CliHead, STRIP_H, cli_layout};
@@ -546,6 +546,8 @@ pub fn run(media_log_flag: bool, start: Start) {
     let target = notch_monitor::resolve(&config.notch_monitor, &displays).map(|i| &displays[i]);
     let placed = target.cloned();
     let win = IslandWindow::create(Some(wnd_proc), target).expect("create island window");
+    // Decided once with the window, which keeps its mode for the process.
+    let live = win.is_live();
     let mut renderer = Renderer::new().expect("create renderer");
     // Before the first draw: the typeface of the notch and the panel.
     if let Err(error) = renderer.set_ui_font(config.font) {
@@ -655,7 +657,7 @@ pub fn run(media_log_flag: bool, start: Start) {
                 high_contrast: glass_env::high_contrast_on(),
                 saver: energy_saver_on(),
                 capture_failed: false,
-                live: false,
+                live,
             },
             peek_mix: PeekMix::at_rest(0.0),
             animations: client_animations_on(),
@@ -952,6 +954,15 @@ fn terminate_process() -> ! {
 /// Takes `App` out of `APP` and drops it (its `Renderer`, the CLI inputs, the
 /// window, the stores). Outside the borrow, so a destructor that sends a
 /// window message finds no app instead of a held borrow.
+///
+/// In live mode the window owns `Live`: its composition tree, the D3D11
+/// device (WARP when there is no GPU) and the Direct2D device on it. They go
+/// here, first in `end_process` (before `release_graphics`), while the
+/// thread's dispatcher queue (`live::ensure_dispatcher_queue`) still exists.
+/// That queue sits in a thread-local that nothing drops before the end:
+/// `TerminateProcess` runs no TLS destructors, so composition objects never
+/// outlive it. Only the `process::exit` that should not be reached would
+/// drop it, and by then `App` is gone.
 fn drop_app() {
     let app = APP.with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()));
     drop(app);
@@ -5143,6 +5154,13 @@ impl App {
         self.set_glass_env(env);
     }
 
+    /// The blur and saturation the snapshot is built with
+    /// (`glass::snapshot_grade`). Every capture rect is padded for this same
+    /// blur, so `glass::pad` matches the backdrop it holds.
+    fn glass_grade(&self) -> (u8, f32) {
+        glass::snapshot_grade(self.glass_env.live, self.config.glass_blur)
+    }
+
     /// Lets go of the backdrop (nothing glass shows, or it must be captured
     /// again).
     fn drop_backdrop(&mut self) {
@@ -5161,7 +5179,8 @@ impl App {
             return false;
         };
         let hwnd = win.hwnd();
-        let rect = glass_capture_rect(win, shape, self.config.glass_blur);
+        let (blur, saturate) = self.glass_grade();
+        let rect = glass_capture_rect(win, shape, blur);
         let area = crate::capture::Rect::new(rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
         let shot = crate::capture::win::grab_region(area, hwnd);
         self.last_capture = Some(Instant::now());
@@ -5171,13 +5190,14 @@ impl App {
         match shot {
             Some(shot) => {
                 self.glass_gen += 1;
-                let backdrop = Arc::new(build_backdrop(
+                let backdrop = Arc::new(build_backdrop_graded(
                     shot.bgra(),
                     shot.w(),
                     shot.h(),
                     shot.origin,
-                    self.config.glass_blur,
+                    blur,
                     self.glass_gen,
+                    saturate,
                 ));
                 self.renderer.set_backdrop(Some(Arc::clone(&backdrop)));
                 self.backdrop = Some(backdrop);
@@ -5205,7 +5225,7 @@ impl App {
         if self.backdrop.is_none() {
             return true;
         }
-        let blur = self.config.glass_blur;
+        let (blur, _) = self.glass_grade();
         let rect = glass_capture_rect(win, span, blur);
         !backdrop_covers(self.glass_rect, rect, glass::pad(blur) / 2)
             || glass_env::under_island(win.hwnd(), self.glass_rect) != self.under
@@ -5249,7 +5269,7 @@ impl App {
             return;
         }
         let to = self.anim.to;
-        let blur = self.config.glass_blur;
+        let (blur, _) = self.glass_grade();
         let target = glass_capture_rect(win, to, blur);
         let outgrown = self.backdrop.is_some()
             && !backdrop_covers(self.glass_rect, target, glass::pad(blur) / 2);
@@ -8303,11 +8323,15 @@ impl App {
         // (1 for the panel, `view_fill` for the rest); no text shadow on it.
         let share = self.glass_at(now);
         let face = self.notch_style() == NotchStyle::Face;
-        let glass = if share > 0.0 && !face {
+        let small = self.glass_small.map(|(_, _, e)| e);
+        let glass = if share > 0.0 && !face && glass::is_unmeasured(self.glass_env.live, small) {
+            // Live glass shows before any snapshot was measured under it.
+            Some(glass::unmeasured(palette.surface, self.config.accent, share))
+        } else if share > 0.0 && !face {
             let key = glass::TintKey {
                 // Before the first decision: frost, the shipped look.
                 polarity: self.glass_polarity.unwrap_or(Polarity::Frost),
-                small: self.glass_small.map(|(_, _, e)| e),
+                small,
                 panel: self.glass_panel.map(|(_, _, e)| e),
                 smoke: palette.surface,
                 slider: self.config.glass_tint,

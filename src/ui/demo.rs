@@ -3188,6 +3188,10 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
         .unwrap_or(GLASS_BLUR_DEFAULT)
         .clamp(GLASS_BLUR_MIN, GLASS_BLUR_MAX);
     let accent = Accent::from_name(&name("DI_ACCENT")).unwrap_or_default();
+    // As the island: a live window ignores a failed grab, grades the grab for
+    // measuring only, and shows unmeasured smoke until one worked.
+    let glass_live = win.is_live();
+    let (glass_blur, glass_saturate) = glass::snapshot_grade(glass_live, glass_blur);
     let mut glass_backdrop: Option<std::sync::Arc<Backdrop>> = None;
     let mut glass_failed = false;
     let mut glass_step: Option<usize> = None;
@@ -3322,13 +3326,14 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 match crate::capture::win::grab_region(area, win.hwnd()) {
                     Some(shot) => {
                         glass_gen += 1;
-                        let b = std::sync::Arc::new(glass::build_backdrop(
+                        let b = std::sync::Arc::new(glass::build_backdrop_graded(
                             shot.bgra(),
                             shot.w(),
                             shot.h(),
                             shot.origin,
                             glass_blur,
                             glass_gen,
+                            glass_saturate,
                         ));
                         renderer.set_backdrop(Some(std::sync::Arc::clone(&b)));
                         glass_backdrop = Some(b);
@@ -3368,8 +3373,14 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
             let glass_share = if glass_on {
                 let prev_face = notch_colour::effective_style(notch_style, prev.robot.is_some())
                     == NotchStyle::Face;
+                let fallback = glass_policy::Env {
+                    capture_failed: glass_failed,
+                    live: glass_live,
+                    ..Default::default()
+                }
+                .fallback();
                 let of = |sc: &Scene, f: bool| {
-                    f32::from(u8::from(scene_is_glass(sc, glass_part, f, glass_failed)))
+                    f32::from(u8::from(scene_is_glass(sc, glass_part, f, fallback)))
                 };
                 notch_fill::morph_fill(of(&prev, prev_face), of(&scene, face), ease_out_back(t))
             } else {
@@ -3898,7 +3909,12 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     let minute = scene.clock.and_then(|c| c.chars().last());
                     demo_play(scene.play, style, shape, cat, layout, minute)
                 }),
-                glass: {
+                glass: if glass_share > 0.0
+                    && !face
+                    && glass::is_unmeasured(glass_live, glass_extremes.map(|(small, _)| small))
+                {
+                    Some(glass::unmeasured(palette.surface, accent, glass_share))
+                } else {
                     let key = glass::TintKey {
                         polarity: glass_polarity.unwrap_or(glass::Polarity::Frost),
                         small: glass_extremes.map(|(small, _)| small),
@@ -5080,15 +5096,15 @@ fn demo_capture_rect(win: &IslandWindow, shape: ShapeRect, glass_blur: u8) -> gl
 }
 
 /// Whether the scene's own view is glass: Kaca named by `DI_NOTCH_FILL`, the
-/// scene not a `transparent` one, the part and the style allowing it, and the
-/// last capture not failed.
-fn scene_is_glass(scene: &Scene, part: GlassPart, face: bool, failed: bool) -> bool {
+/// scene not a `transparent` one, the part and the style allowing it, and no
+/// fallback (`glass_policy::Env::fallback`: a failed capture, unless live).
+fn scene_is_glass(scene: &Scene, part: GlassPart, face: bool, fallback: bool) -> bool {
     let fill = if scene.transparent {
         NotchFill::Transparent
     } else {
         demo_fill_name(std::env::var("DI_NOTCH_FILL").ok().as_deref())
     };
-    glass_policy::is_glass(fill, part, face, failed, demo_slot(scene.view))
+    glass_policy::is_glass(fill, part, face, fallback, demo_slot(scene.view))
 }
 
 fn scene(scenes: &[Scene], step: usize) -> (Style, Scene) {
