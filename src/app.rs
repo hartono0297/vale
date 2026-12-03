@@ -131,6 +131,7 @@ use crate::ui::glass::{
     self, Backdrop, Extremes, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_TINT_MAX, GLASS_TINT_MIN,
     Polarity, ScreenRect, build_backdrop_graded, shape_union,
 };
+use crate::ui::glass_fade;
 use crate::ui::glass_policy::{self, Trigger};
 use crate::ui::panel_layout::{CliHead, STRIP_H, cli_layout};
 use crate::ui::panel_tips::{self, TipCtx};
@@ -417,6 +418,11 @@ const MEASURE_LOST: Duration = Duration::from_secs(1);
 /// to check the 2 ms budget on a release build.
 static GLASS_COST_LOG: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("DI_GLASS_COST").is_some());
+/// Test aid: `DI_GLASS_CAPTURABLE` set keeps live glass in screen captures,
+/// so a screen grab can watch the island. Each measure grab then hides the
+/// island for itself, as classic's capture does, until its result is back.
+static GLASS_CAPTURABLE: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("DI_GLASS_CAPTURABLE").is_some());
 /// Repeating, 1 s: the Mixer page asks the audio thread for the volumes while
 /// it shows (`sync_mixer`). Nothing runs with the page shut.
 const TIMER_MIXER: usize = 26;
@@ -675,6 +681,7 @@ pub fn run(media_log_flag: bool, start: Start) {
             glass_measurer: None,
             glass_measuring: None,
             glass_affinity_seen: None,
+            glass_smooth: GlassSmooth::default(),
             under: glass_env::Under::default(),
             last_capture: None,
             glass_env: glass_policy::Env {
@@ -1245,6 +1252,9 @@ struct App {
     /// exclusion was last decided, so a frame that changes neither reads no
     /// affinity.
     glass_affinity_seen: Option<(bool, bool)>,
+    /// The tints painted, eased toward the measured ones, and a polarity
+    /// flip's crossfade (`GlassSmooth`).
+    glass_smooth: GlassSmooth,
     under: glass_env::Under,
     last_capture: Option<Instant>,
     /// What makes Kaca draw as Solid (transparency off, high contrast,
@@ -4868,8 +4878,9 @@ impl App {
     }
 
     /// A morph, page slide or fade, sub-view reveal, lyric crossfade or
-    /// scroll, robot lift/bounce, or the island's rise from behind a window
-    /// runs at `now`.
+    /// scroll, robot lift/bounce, the island's rise from behind a window,
+    /// or Kaca's tint easing or polarity crossfade (`GlassSmooth`) runs at
+    /// `now`.
     fn animating_at(&self, now: Instant) -> bool {
         self.anim.running
             || self.rise.is_some_and(|r| r.running(now))
@@ -4889,6 +4900,7 @@ impl App {
             || self.dock.moving()
             || self.widgets_moving(now)
             || self.play.is_some()
+            || self.glass_smooth.moving()
     }
 
     /// The window is `TALL_WINDOW_H` tall while the enlarged CLI panel shows
@@ -5373,7 +5385,7 @@ impl App {
             return;
         };
         let hwnd = win.hwnd();
-        let shows = self.live_glass_shows();
+        let shows = self.live_glass_shows() && !*GLASS_CAPTURABLE;
         let recording = self.screen.excluding();
         self.glass_affinity_seen = Some((shows, recording));
         let now = crate::capture::win::excluded(hwnd).unwrap_or(false);
@@ -5442,6 +5454,13 @@ impl App {
         // The exclusion is checked on every tick: Vale's recording may have
         // put `WDA_NONE` back when it ended.
         self.sync_glass_affinity();
+        if *GLASS_CAPTURABLE
+            && let Some(win) = self.win.as_ref()
+            && crate::capture::win::set_excluded(win.hwnd(), true)
+        {
+            crate::capture::win::wait_for_compositor();
+            self.glass_excluded = true;
+        }
         if !self.glass_excluded {
             return;
         }
@@ -5484,6 +5503,9 @@ impl App {
         let Some(done) = measurer.done.try_iter().last() else {
             return;
         };
+        if *GLASS_CAPTURABLE && let Some(win) = self.win.as_ref() {
+            crate::capture::win::set_excluded(win.hwnd(), false);
+        }
         let Some((sent, _)) = self.glass_measuring.take() else {
             return;
         };
@@ -8595,7 +8617,15 @@ impl App {
         self.glass_frame_sync(now);
         // Kaca: the glass layer goes over the fill, which keeps its alpha
         // (1 for the panel, `view_fill` for the rest); no text shadow on it.
-        let glass = self.glass_frame_at(self.glass_at(now), theme::island_palette(&self.config).surface);
+        let target = self.glass_frame_at(self.glass_at(now), theme::island_palette(&self.config).surface);
+        let drawn_before = self.glass_smooth.drawn;
+        let (glass, glass_fade) = self.glass_smooth.step(target, now);
+        // The eq tick's skip below must not keep an eased or fading frame
+        // off the screen.
+        let glass_moved = glass != drawn_before || glass_fade.is_some();
+        if self.glass_smooth.moving() {
+            self.ensure_clock();
+        }
         let Some(win) = &self.win else { return };
         let (shape, opacity) = self.anim.frame(now);
         let (shape, opacity) = rise_frame(shape, opacity, self.rise.as_ref(), now);
@@ -8911,10 +8941,11 @@ impl App {
             full_redraw,
             play: self.play_frame(now, shape, idle_layout, minute),
             glass,
+            glass_fade,
         };
         let glass_gen = self.backdrop.as_ref().map_or(0, |b| b.generation);
         let key = eq_key(self.draw_gen, glass_gen, &frame, shape, opacity);
-        if eq_tick && !dirty::eq_draw_needed(self.eq_key.as_ref(), &key) {
+        if eq_tick && !glass_moved && !dirty::eq_draw_needed(self.eq_key.as_ref(), &key) {
             return;
         }
         let drawn = match self
@@ -10014,6 +10045,98 @@ fn glass_flip_gate(held: Option<Polarity>, decided: Polarity, live: bool, last_f
     match held {
         Some(h) if h != decided && live && !glass_policy::flip_allowed(last_flip, now) => h,
         _ => decided,
+    }
+}
+
+/// The crossfade after a frame with `next` glass, given the `running` one
+/// (the glass it fades from and its start) and the glass `drawn` last. A
+/// polarity flip between two glass frames fades from `drawn` from `now`.
+/// One mid-fade snaps the running fade to its end first: `drawn` is that
+/// fade's new side, so the cut is what the running fade had left. Glass
+/// that goes ends any fade.
+fn glass_fade_next(
+    running: Option<(glass::GlassFrame, Instant)>,
+    drawn: Option<glass::GlassFrame>,
+    next: Option<glass::GlassFrame>,
+    now: Instant,
+) -> Option<(glass::GlassFrame, Instant)> {
+    match (drawn, next) {
+        (_, None) => None,
+        (Some(d), Some(n)) if d.polarity != n.polarity => Some((d, now)),
+        _ => running,
+    }
+}
+
+/// Kaca's smoothing between frames. The tints painted ease toward the ones
+/// measured (`glass_fade::ease_toward`, over the time between frames), and a
+/// polarity flip crossfades from the glass drawn before it. Classic glass
+/// goes the same way: one path for both.
+#[derive(Default)]
+struct GlassSmooth {
+    /// The glass the last frame drew, eased tints included.
+    drawn: Option<glass::GlassFrame>,
+    /// A running crossfade: the glass it fades from and when it started.
+    fade: Option<(glass::GlassFrame, Instant)>,
+    /// When the last frame eased the tints; `None` once they arrived, so the
+    /// first frame after a new target starts from the tint drawn rather than
+    /// jumping by the time the island sat still.
+    eased_at: Option<Instant>,
+}
+
+impl GlassSmooth {
+    /// The glass to draw at `now` for the measured `target`, and the
+    /// crossfade (the glass it fades from, at the frame's share, and its
+    /// `fade_t`) while one runs. A fade that reached its end is dropped, so
+    /// its last frame is drawn as the new glass alone.
+    fn step(
+        &mut self,
+        target: Option<glass::GlassFrame>,
+        now: Instant,
+    ) -> (Option<glass::GlassFrame>, Option<(glass::GlassFrame, f32)>) {
+        self.fade = glass_fade_next(self.fade, self.drawn, target, now);
+        let shown = target.map(|g| match self.drawn {
+            Some(d) if d.polarity == g.polarity => {
+                let dt = self.eased_at.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+                // A step that lands within the snap is drawn at the target,
+                // since no further frame is asked for to finish it.
+                let ease = |from: f32, to: f32| {
+                    let v = glass_fade::ease_toward(from, to, dt);
+                    if glass_fade::easing(v, to) { v } else { to }
+                };
+                glass::GlassFrame {
+                    tint: ease(d.tint, g.tint),
+                    panel_tint: ease(d.panel_tint, g.panel_tint),
+                    ..g
+                }
+            }
+            // New glass, or a flip, which the crossfade carries: one
+            // polarity's tint means nothing to the other's.
+            _ => g,
+        });
+        let easing = match (shown, target) {
+            (Some(s), Some(g)) => {
+                glass_fade::easing(s.tint, g.tint) || glass_fade::easing(s.panel_tint, g.panel_tint)
+            }
+            _ => false,
+        };
+        self.eased_at = easing.then_some(now);
+        self.drawn = shown;
+        let fade = match (self.fade, shown) {
+            (Some((old, at)), Some(g)) => {
+                let t = glass_fade::fade_t(now.saturating_duration_since(at));
+                (t < 1.0).then_some((glass::GlassFrame { share: g.share, ..old }, t))
+            }
+            _ => None,
+        };
+        if fade.is_none() {
+            self.fade = None;
+        }
+        (shown, fade)
+    }
+
+    /// The tints are still easing or a crossfade runs: frames are due.
+    fn moving(&self) -> bool {
+        self.fade.is_some() || self.eased_at.is_some()
     }
 }
 
@@ -15236,6 +15359,127 @@ mod tests {
         assert_eq!(glass_flip_gate(None, Frost, true, ago(10), now), Frost);
         // Classic flips as today.
         assert_eq!(glass_flip_gate(Some(Smoke), Frost, false, ago(10), now), Frost);
+    }
+
+    /// A glass frame of `polarity` tinted `tint` both closed and open.
+    fn glass_tinted(polarity: Polarity, tint: f32) -> glass::GlassFrame {
+        glass::GlassFrame {
+            polarity,
+            tint,
+            panel_tint: tint,
+            ..glass::unmeasured(0x17120F, theme::Accent::default(), 1.0)
+        }
+    }
+
+    #[test]
+    fn a_polarity_flip_starts_a_fade_from_the_frame_drawn() {
+        use Polarity::{Frost, Smoke};
+        let now = Instant::now();
+        let smoke = glass_tinted(Smoke, 0.5);
+        let frost = glass_tinted(Frost, 0.3);
+        // A flip between two glass frames fades from the one drawn.
+        assert_eq!(glass_fade_next(None, Some(smoke), Some(frost), now), Some((smoke, now)));
+        // No flip, nothing starts; a running fade carries on.
+        assert_eq!(glass_fade_next(None, Some(smoke), Some(smoke), now), None);
+        let running = Some((frost, now - Duration::from_millis(50)));
+        assert_eq!(glass_fade_next(running, Some(smoke), Some(smoke), now), running);
+        // Glass that was not drawn, or goes, has nothing to fade.
+        assert_eq!(glass_fade_next(None, None, Some(frost), now), None);
+        assert_eq!(glass_fade_next(running, Some(smoke), None, now), None);
+        // A flip mid-fade snaps the running one to its end (the frame drawn
+        // is its new side) and fades on from there.
+        assert_eq!(glass_fade_next(running, Some(smoke), Some(frost), now), Some((smoke, now)));
+    }
+
+    #[test]
+    fn a_fade_runs_its_time_then_clears() {
+        use Polarity::{Frost, Smoke};
+        let t0 = Instant::now();
+        let mut s = GlassSmooth::default();
+        let (smoke, frost) = (glass_tinted(Smoke, 0.5), glass_tinted(Frost, 0.3));
+        assert_eq!(s.step(Some(smoke), t0), (Some(smoke), None));
+        assert!(!s.moving());
+        // The flip: the new frame drawn as it is, the old one faded from.
+        let (g, fade) = s.step(Some(frost), t0);
+        assert_eq!(g, Some(frost));
+        assert_eq!(fade, Some((smoke, 0.0)));
+        assert!(s.moving(), "frames are asked for while the fade runs");
+        let (_, fade) = s.step(Some(frost), t0 + Duration::from_millis(90));
+        let t = fade.expect("still fading").1;
+        assert!(t > 0.5 && t < 1.0, "{t}");
+        // Its end: drawn as the new frame alone, and the frames stop.
+        let end = t0 + Duration::from_millis(glass_fade::FADE_MS);
+        assert_eq!(s.step(Some(frost), end), (Some(frost), None));
+        assert!(!s.moving());
+    }
+
+    #[test]
+    fn the_fade_follows_the_glass_share() {
+        use Polarity::{Frost, Smoke};
+        let t0 = Instant::now();
+        let mut s = GlassSmooth::default();
+        s.step(Some(glass_tinted(Smoke, 0.5)), t0);
+        let half = glass::GlassFrame { share: 0.5, ..glass_tinted(Frost, 0.3) };
+        let (_, fade) = s.step(Some(half), t0);
+        assert_eq!(fade.map(|(old, _)| (old.share, old.polarity)), Some((0.5, Smoke)));
+    }
+
+    #[test]
+    fn a_tint_change_eases_and_asks_for_frames_until_it_lands() {
+        use Polarity::Frost;
+        let t0 = Instant::now();
+        let mut s = GlassSmooth::default();
+        s.step(Some(glass_tinted(Frost, 0.2)), t0);
+        assert!(!s.moving());
+        // The new target: the first frame after the change starts from the
+        // tint drawn, and asks for more.
+        let target = glass_tinted(Frost, 0.6);
+        let (g, fade) = s.step(Some(target), t0 + Duration::from_secs(5));
+        assert_eq!(fade, None);
+        assert_eq!(g.map(|g| g.tint), Some(0.2), "no jump after a long rest");
+        assert!(s.moving());
+        // Frames 16 ms apart close the gap, never past it, and stop once there.
+        let mut at = t0 + Duration::from_secs(5);
+        let mut last = 0.2;
+        let mut frames = 0;
+        while s.moving() {
+            at += Duration::from_millis(16);
+            let g = s.step(Some(target), at).0.unwrap();
+            assert!(g.tint > last || g.tint == 0.6, "{} after {last}", g.tint);
+            assert!(g.tint <= 0.6 && g.panel_tint == g.tint);
+            last = g.tint;
+            frames += 1;
+            assert!(frames < 40, "still easing after {frames} frames");
+        }
+        assert_eq!(last, 0.6);
+        // About 180 ms to most of the way.
+        assert!((10..=30).contains(&frames), "{frames} frames");
+    }
+
+    #[test]
+    fn a_flip_takes_the_new_tints_at_once() {
+        use Polarity::{Frost, Smoke};
+        let t0 = Instant::now();
+        let mut s = GlassSmooth::default();
+        s.step(Some(glass_tinted(Smoke, 0.7)), t0);
+        // The crossfade carries the change; smoke's tint means nothing to frost.
+        let (g, _) = s.step(Some(glass_tinted(Frost, 0.2)), t0 + Duration::from_millis(16));
+        assert_eq!(g.map(|g| g.tint), Some(0.2));
+    }
+
+    #[test]
+    fn glass_that_goes_forgets_the_smoothing() {
+        use Polarity::{Frost, Smoke};
+        let t0 = Instant::now();
+        let mut s = GlassSmooth::default();
+        s.step(Some(glass_tinted(Smoke, 0.7)), t0);
+        s.step(Some(glass_tinted(Frost, 0.2)), t0);
+        assert_eq!(s.step(None, t0), (None, None));
+        assert!(!s.moving());
+        // Glass back: drawn as it is, with no fade from before.
+        let back = glass_tinted(Smoke, 0.4);
+        assert_eq!(s.step(Some(back), t0), (Some(back), None));
+        assert!(!s.moving());
     }
 
     #[test]

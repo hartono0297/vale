@@ -3928,6 +3928,8 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     };
                     glass::frame_of(glass_share, face, &glass::Tints::cached(&mut glass_tints, key), accent)
                 },
+                // The demo jumps between scenes: a polarity flip shows at once.
+                glass_fade: None,
             };
             if let Err(error) = renderer.draw(&win, style, shape, &frame, opacity) {
                 eprintln!("demo: draw failed: {error}");

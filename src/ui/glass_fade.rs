@@ -1,9 +1,6 @@
 //! Pure maths for the seamless glass: the crossfade between two polarities,
 //! the byte blend behind it, and the easing of the tint strength.
 
-// Nothing calls these yet; the wiring tasks remove this allow.
-#![allow(dead_code)]
-
 use std::time::Duration;
 
 /// How long a polarity crossfade takes.
