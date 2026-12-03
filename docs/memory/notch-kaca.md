@@ -274,3 +274,10 @@ Demo: `$env:DI_NOTCH_FILL="glass"` with `--demo`, which exists only in
 - Battery saver on a laptop: Windows 11 Energy Saver may not raise
   `GUID_POWER_SAVING_STATUS`; the 30 s battery tick is the backup.
 - Album-art text and the lyric on glass.
+- Solid fills that still use the notch palette's navy on smoke:
+  - the Pomodoro ring track;
+  - the album-art box on Musik;
+  - the Mixer slider rails.
+
+  They read fine but look less like glass. This was noted in the live check
+  on 2026-12-03 and has not been decided yet.
