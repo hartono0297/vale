@@ -4913,6 +4913,11 @@ impl App {
     /// or Kaca's tint easing or polarity crossfade (`GlassSmooth`) runs at
     /// `now`.
     fn animating_at(&self, now: Instant) -> bool {
+        self.animating_except_glass(now) || self.glass_smooth.moving()
+    }
+
+    /// `animating_at` without Kaca's own motion (`GlassSmooth`).
+    fn animating_except_glass(&self, now: Instant) -> bool {
         self.anim.running
             || self.rise.is_some_and(|r| r.running(now))
             || self.system_easing(now)
@@ -4931,7 +4936,6 @@ impl App {
             || self.dock.moving()
             || self.widgets_moving(now)
             || self.play.is_some()
-            || self.glass_smooth.moving()
     }
 
     /// The window is `TALL_WINDOW_H` tall while the enlarged CLI panel shows
@@ -7032,6 +7036,15 @@ impl App {
         };
         clock.ack();
         let now = Instant::now();
+        // A polarity fade that nothing else accompanies draws at 30 fps; the
+        // clock keeps ticking.
+        if !fade_frame_due(
+            self.glass_smooth.fade_only() && !self.animating_except_glass(now),
+            self.glass_smooth.fade_over(now),
+            self.glass_smooth.fade_drawn.map(|at| now.saturating_duration_since(at)),
+        ) {
+            return;
+        }
         // The cat's look eases to this frame before it is drawn, so the frame
         // that reaches the target is the last one the clock draws for it.
         self.advance_look(now);
@@ -10310,6 +10323,8 @@ struct GlassSmooth {
     /// first frame after a new target starts from the tint drawn rather than
     /// jumping by the time the island sat still.
     eased_at: Option<Instant>,
+    /// When the last frame drawn under the running crossfade was drawn.
+    fade_drawn: Option<Instant>,
 }
 
 impl GlassSmooth {
@@ -10366,7 +10381,19 @@ impl GlassSmooth {
         if fade.is_none() {
             self.fade = None;
         }
+        self.fade_drawn = fade.map(|_| now);
         (shown, fade)
+    }
+
+    /// A crossfade runs and the tints are not easing.
+    fn fade_only(&self) -> bool {
+        self.fade.is_some() && self.eased_at.is_none()
+    }
+
+    /// The running crossfade reached its end by `now`: its next frame is the last.
+    fn fade_over(&self, now: Instant) -> bool {
+        self.fade
+            .is_some_and(|(_, at)| now.saturating_duration_since(at) >= Duration::from_millis(glass_fade::FADE_MS))
     }
 
     /// The tints are still easing or a crossfade runs: frames are due.
@@ -10391,6 +10418,21 @@ impl GlassSmooth {
             self.eased_at = Some(now);
         }
     }
+}
+
+/// The least time between two frames of a polarity crossfade that runs alone.
+/// Each fade frame paints the island twice (old glass and new), which over a
+/// moving backdrop is most of Kaca's CPU at the display's rate; 30 fps is
+/// smooth for a 180 ms crossfade.
+const FADE_FRAME_MS: u64 = 33;
+
+/// Whether a clock tick draws. Only a crossfade that nothing else animates
+/// (`fade_only`) waits for `FADE_FRAME_MS` since the last frame (`since_last`,
+/// `None` before its first); its last frame (`fade_over`) is always drawn.
+fn fade_frame_due(fade_only: bool, fade_over: bool, since_last: Option<Duration>) -> bool {
+    !fade_only
+        || fade_over
+        || since_last.is_none_or(|d| d >= Duration::from_millis(FADE_FRAME_MS))
 }
 
 /// How far a new tint must sit from the one painted before it eases; a
@@ -16081,6 +16123,16 @@ mod tests {
         let end = t0 + Duration::from_millis(glass_fade::FADE_MS);
         assert_eq!(s.step(Some(frost), end), (Some(frost), None));
         assert!(!s.moving());
+    }
+
+    #[test]
+    fn a_lone_fade_draws_at_30_fps_and_always_draws_its_end() {
+        let ms = |n| Some(Duration::from_millis(n));
+        assert!(!fade_frame_due(true, false, ms(20)));
+        assert!(fade_frame_due(true, false, ms(33)));
+        assert!(fade_frame_due(true, false, None));
+        assert!(fade_frame_due(true, true, ms(5)));
+        assert!(fade_frame_due(false, false, ms(5)));
     }
 
     #[test]
