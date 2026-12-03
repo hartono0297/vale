@@ -408,7 +408,8 @@ const LIVE_RETRY_MS: u32 = crate::ui::render::LIVE_RETRY_MS + 50;
 /// id no feature uses.
 const TIMER_GLASS_MEASURE: usize = 73;
 /// How much the screen DC shrinks a measure grab: the full build's own
-/// `glass::DOWNSCALE`, so the measurement is graded exactly like a capture.
+/// `glass::DOWNSCALE`, so the measurement lands within 0.02 luminance of a
+/// capture.
 const MEASURE_STEP: u32 = glass::DOWNSCALE;
 /// A measure job unanswered this long is taken as lost, and the worker is
 /// started again.
@@ -4747,6 +4748,15 @@ impl App {
             if !hiding && self.glass_wanted(&self.drawn) {
                 let span = if from_visible { shape_union(shape, to) } else { to };
                 if self.morph_needs_capture(span) {
+                    // Live: the island is taken out of captures first, as
+                    // the morph's first frame would, so the grab finds it
+                    // excluded and waits on no DWM frame of its own, and
+                    // that first frame then changes nothing.
+                    if let Some(key) =
+                        morph_affinity_key(self.glass_env.live, *GLASS_CAPTURABLE, self.screen.excluding())
+                    {
+                        self.sync_glass_affinity_for(key);
+                    }
                     self.capture_backdrop(span, Trigger::Morph);
                 }
             }
@@ -5401,11 +5411,17 @@ impl App {
     /// windows it changed when it ends. Setting the exclusion waits one DWM
     /// frame, so the grab right after it is already clean.
     fn sync_glass_affinity(&mut self) {
+        let seen = glass_affinity_key(self.live_glass_shows(), *GLASS_CAPTURABLE, self.screen.excluding());
+        self.sync_glass_affinity_for(seen);
+    }
+
+    /// `sync_glass_affinity` for the key `seen` (`glass_affinity_key`):
+    /// a morph toward glass passes the one its first frame will read.
+    fn sync_glass_affinity_for(&mut self, seen: (bool, bool)) {
         let Some(win) = self.win.as_ref() else {
             return;
         };
         let hwnd = win.hwnd();
-        let seen = glass_affinity_key(self.live_glass_shows(), *GLASS_CAPTURABLE, self.screen.excluding());
         let (shows, recording) = seen;
         if self.glass_affinity_seen.map(|(_, r)| r) != Some(recording) {
             // The recording's Excluder took or gave back the affinity.
@@ -5485,7 +5501,8 @@ impl App {
                 eprintln!("vale: glass measure worker lost; starting another");
                 self.glass_lost_logged = true;
             }
-            self.glass_lost_worker = self.glass_measurer.take().map(|m| m.thread);
+            let replaced = self.glass_measurer.take().map(|m| m.thread);
+            self.glass_lost_worker = keep_lost(self.glass_lost_worker.take(), replaced, |w| !w.is_finished());
             self.glass_measuring = None;
         }
         let started = Instant::now();
@@ -5546,8 +5563,15 @@ impl App {
             return;
         };
         // The exclusion the grab ran under, read before the test aid's
-        // restore below ends it.
-        let (excluded, epoch) = (self.glass_excluded, self.glass_exclusion_epoch);
+        // restore below ends it, and checked on the window itself (one
+        // `GetWindowDisplayAffinity`): something outside Vale may have put
+        // `WDA_NONE` back since it was set.
+        let excluded = self.glass_excluded
+            && self
+                .win
+                .as_ref()
+                .is_some_and(|w| crate::capture::win::excluded(w.hwnd()) == Some(true));
+        let epoch = self.glass_exclusion_epoch;
         if *GLASS_CAPTURABLE
             && !self.screen.excluding()
             && let Some(win) = self.win.as_ref()
@@ -5578,32 +5602,75 @@ impl App {
             return;
         };
         self.glass_last_measured = Some(started);
-        if sent != self.glass_rect {
+        // A usable measurement is a working capture, as in `capture_backdrop`.
+        let was_fallback = self.glass_env.fallback();
+        self.glass_env.capture_failed = false;
+        if self.glass_env.fallback() != was_fallback {
+            self.sync_settings();
+        }
+        let moved = sent != self.glass_rect;
+        if moved && let Some(win) = self.win.as_ref() {
             self.glass_rect = sent;
             self.under = glass_env::under_island(win.hwnd(), sent);
         }
         let smoke = theme::island_palette(&self.config).surface;
         let share = self.glass_at(started);
         let before = self.glass_frame_at(share, smoke);
+        // What the measurement replaces, put back when it changes nothing
+        // the eye could tell.
+        let kept = (
+            self.backdrop.clone(),
+            self.glass_small,
+            self.glass_panel,
+            self.glass_polarity,
+            self.glass_decided,
+            self.glass_smoke,
+            self.glass_last_flip,
+        );
         self.glass_gen += 1;
         backdrop.generation = self.glass_gen;
         let size = (backdrop.w, backdrop.h);
         self.backdrop = Some(Arc::new(backdrop));
         self.sync_glass_extremes(true);
         let after = self.glass_frame_at(share, smoke);
-        let redraw = before != after && !self.animating();
+        let change = glass_measure_change(before, after);
+        if change == GlassChange::Same && !moved {
+            // Noise (a moving backdrop's small wander): the glass held
+            // stays, so the next measurement is weighed against it too and
+            // a slow drift still lands once it adds up.
+            (
+                self.backdrop,
+                self.glass_small,
+                self.glass_panel,
+                self.glass_polarity,
+                self.glass_decided,
+                self.glass_smoke,
+                self.glass_last_flip,
+            ) = kept;
+        }
+        // A running clock draws the change on its next frame.
+        let animating = self.animating();
         if *GLASS_COST_LOG {
             eprintln!(
-                "vale: glass measure {}x{} worker grab {} us, build {} us; ui {} us, redraw {redraw}",
+                "vale: glass measure {}x{} worker grab {} us, build {} us; ui {} us, {change:?}{}",
                 size.0,
                 size.1,
                 done.grab_us,
                 done.build_us,
                 started.elapsed().as_micros(),
+                if animating { " (animating)" } else { "" },
             );
         }
-        if redraw {
-            self.draw(Instant::now());
+        match change {
+            GlassChange::Same => {}
+            // Only the tints moved: the clock eases them from now, and its
+            // first frame already moves.
+            GlassChange::Ease => {
+                self.glass_smooth.start_ease(Instant::now());
+                self.ensure_clock();
+            }
+            GlassChange::Redraw if !animating => self.draw(Instant::now()),
+            GlassChange::Redraw => {}
         }
     }
 
@@ -10074,6 +10141,14 @@ fn glass_affinity_key(live_glass_shows: bool, capturable: bool, recording: bool)
     (live_glass_shows && !capturable, recording)
 }
 
+/// The affinity key a morph toward a glass view sets before its capture
+/// (`refresh`): the one its first frame reads once the island shows glass
+/// (`glass_affinity_key` with glass showing). `None` in classic mode, which
+/// never touches the affinity.
+fn morph_affinity_key(live: bool, capturable: bool, recording: bool) -> Option<(bool, bool)> {
+    live.then(|| glass_affinity_key(true, capturable, recording))
+}
+
 /// What a measure tick does about a job still out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LostWorker {
@@ -10085,13 +10160,25 @@ enum LostWorker {
 
 /// A job out for `waited`: lost after `MEASURE_LOST`, and then replaced,
 /// unless a worker lost earlier has not returned yet (`earlier_stuck`).
-/// So a worker stuck in GDI costs one more thread at most, not one a
-/// second.
+/// With `keep_lost` holding that earlier one, a worker stuck in GDI costs
+/// one more thread at most (two in all), not one a second.
 fn measure_lost_action(waited: Duration, earlier_stuck: bool) -> LostWorker {
     if waited < MEASURE_LOST || earlier_stuck {
         LostWorker::Wait
     } else {
         LostWorker::Replace
+    }
+}
+
+/// The lost worker to hold once the current one (`replaced`) is replaced:
+/// the earlier lost one while it still runs (stuck in GDI), else the one
+/// replaced now. A replace happens only when the two are not both running,
+/// so this holds the one that may still be stuck, and `measure_lost_action`
+/// waits on it: at most two measure threads at a time.
+fn keep_lost<T>(earlier: Option<T>, replaced: Option<T>, running: impl Fn(&T) -> bool) -> Option<T> {
+    match earlier {
+        Some(e) if running(&e) => Some(e),
+        _ => replaced,
     }
 }
 
@@ -10258,6 +10345,67 @@ impl GlassSmooth {
     /// The tints are still easing or a crossfade runs: frames are due.
     fn moving(&self) -> bool {
         self.fade.is_some() || self.eased_at.is_some()
+    }
+
+    /// A new target only moved the tints (`GlassChange::Ease`): the ease
+    /// counts from `now`, so the clock's first frame after it already
+    /// moves instead of drawing the old tints once more. Nothing while no
+    /// glass is drawn (there is nothing to ease from) or an ease runs.
+    fn start_ease(&mut self, now: Instant) {
+        if self.drawn.is_some() && self.eased_at.is_none() {
+            self.eased_at = Some(now);
+        }
+    }
+}
+
+/// What a live measurement does to the island (`on_glass_measured`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GlassChange {
+    /// Nothing the eye could tell: the measurement is dropped, nothing is
+    /// drawn.
+    Same,
+    /// Only the tints moved past `TINT_BAND`: the frame clock eases them.
+    Ease,
+    /// Glass came or went, or the polarity, a worst pixel (past
+    /// `WORST_BAND`), the share, the surface or the accent changed: a frame
+    /// now (the worst pixels and the palette snap; a flip crossfades).
+    Redraw,
+}
+
+/// How far, in hundredths, a measured tint may sit from the held one and
+/// still count as noise. The tints come in 0.01 steps (`glass::need`), so
+/// a backdrop wandering by a level or two moves them a step either way.
+const TINT_BAND: f32 = 2.0;
+
+/// How far a worst pixel's relative luminance may move and still count as
+/// noise: the measure grab itself lands within 0.02 of a capture
+/// (`MEASURE_STEP`), so a smaller move cannot be told from its sampling.
+const WORST_BAND: f32 = 0.02;
+
+/// Whether a measurement that turned the glass `held` into `next` is worth
+/// a frame. Live glass measures every 250 ms; over a video or a scrolling
+/// page nearly every measurement differs a little, and drawing each would
+/// paint the whole island several times a second.
+fn glass_measure_change(held: Option<glass::GlassFrame>, next: Option<glass::GlassFrame>) -> GlassChange {
+    let (h, n) = match (held, next) {
+        (None, None) => return GlassChange::Same,
+        (Some(h), Some(n)) => (h, n),
+        _ => return GlassChange::Redraw,
+    };
+    let worst_moved = |a: u32, b: u32| (glass::luminance(a) - glass::luminance(b)).abs() > WORST_BAND;
+    let tint_moved = |a: f32, b: f32| ((a - b).abs() * 100.0).round() > TINT_BAND;
+    if h.polarity != n.polarity
+        || h.share != n.share
+        || h.smoke != n.smoke
+        || h.accent != n.accent
+        || worst_moved(h.small_worst, n.small_worst)
+        || worst_moved(h.panel_worst, n.panel_worst)
+    {
+        GlassChange::Redraw
+    } else if tint_moved(h.tint, n.tint) || tint_moved(h.panel_tint, n.panel_tint) {
+        GlassChange::Ease
+    } else {
+        GlassChange::Same
     }
 }
 
@@ -15565,6 +15713,133 @@ mod tests {
             tint,
             panel_tint: tint,
             ..glass::unmeasured(0x17120F, theme::Accent::default(), 1.0)
+        }
+    }
+
+    /// A smoke frame of `share` 1 made from these backdrop extremes, as
+    /// `glass_frame_at` makes it.
+    fn glass_over(darkest: u32, lightest: u32) -> Option<glass::GlassFrame> {
+        let e = glass::Extremes { darkest, lightest };
+        let key = glass::TintKey {
+            polarity: Polarity::Smoke,
+            small: Some(e),
+            panel: Some(e),
+            smoke: 0x17120F,
+            slider: 0,
+        };
+        glass::frame_of(1.0, false, &glass::Tints::new(key), theme::Accent::default())
+    }
+
+    #[test]
+    fn a_noisy_backdrop_settles_after_the_first_measurement() {
+        // A grey backdrop whose pixels wander by a level or two between
+        // measurements, as video noise or the measure grab's sampling gives.
+        let noisy = [
+            (0x404040, 0xB0B0B0),
+            (0x414141, 0xB1B1B1),
+            (0x3F3F3F, 0xAFAFAF),
+            (0x404141, 0xB2B2B2),
+            (0x3E3F3F, 0xB0B1B0),
+            (0x424242, 0xAEAEAE),
+            (0x404040, 0xB1B2B1),
+        ];
+        let t0 = Instant::now();
+        let mut smooth = GlassSmooth::default();
+        let mut held = None;
+        for (i, &(dark, light)) in noisy.iter().enumerate() {
+            let now = t0 + Duration::from_millis(250 * i as u64);
+            let next = glass_over(dark, light);
+            let change = glass_measure_change(held, next);
+            if i == 0 {
+                assert_eq!(change, GlassChange::Redraw);
+            } else {
+                assert_eq!(change, GlassChange::Same, "measurement {i}: {held:?} vs {next:?}");
+            }
+            if change != GlassChange::Same {
+                held = next;
+            }
+            // Any frame drawn meanwhile draws the held glass, and nothing
+            // keeps the clock running.
+            smooth.step(held, now);
+            assert!(!smooth.moving(), "measurement {i}");
+        }
+    }
+
+    #[test]
+    fn a_measurement_redraws_eases_or_does_nothing() {
+        use Polarity::{Frost, Smoke};
+        let base = glass_tinted(Smoke, 0.30);
+        let same = |a, b| glass_measure_change(Some(a), Some(b));
+        // Tints within 0.02 of the held ones are noise.
+        assert_eq!(same(base, glass_tinted(Smoke, 0.32)), GlassChange::Same);
+        assert_eq!(same(base, glass_tinted(Smoke, 0.28)), GlassChange::Same);
+        let panel = glass::GlassFrame { panel_tint: 0.32, ..base };
+        assert_eq!(same(base, panel), GlassChange::Same);
+        // More than that eases, on the tint or the panel's.
+        assert_eq!(same(base, glass_tinted(Smoke, 0.33)), GlassChange::Ease);
+        assert_eq!(same(base, glass::GlassFrame { panel_tint: 0.36, ..base }), GlassChange::Ease);
+        // A flip always redraws (it crossfades).
+        assert_eq!(same(base, glass_tinted(Frost, 0.30)), GlassChange::Redraw);
+        // The worst pixels snap: a luminance move past 0.02 redraws, one
+        // within it is noise.
+        let worst = |small: u32, panel: u32| glass::GlassFrame { small_worst: small, panel_worst: panel, ..base };
+        let grey = worst(0xB0B0B0, 0xB0B0B0);
+        assert_eq!(same(grey, worst(0xB2B2B2, 0xAEAEAE)), GlassChange::Same);
+        assert_eq!(same(grey, worst(0xC0C0C0, 0xB0B0B0)), GlassChange::Redraw);
+        assert_eq!(same(grey, worst(0xB0B0B0, 0x909090)), GlassChange::Redraw);
+        // Glass that comes or goes redraws; none to none is nothing.
+        assert_eq!(glass_measure_change(None, Some(base)), GlassChange::Redraw);
+        assert_eq!(glass_measure_change(Some(base), None), GlassChange::Redraw);
+        assert_eq!(glass_measure_change(None, None), GlassChange::Same);
+        // So does another share, surface or accent.
+        assert_eq!(same(base, glass::GlassFrame { share: 0.5, ..base }), GlassChange::Redraw);
+        assert_eq!(same(base, glass::GlassFrame { smoke: 0x202020, ..base }), GlassChange::Redraw);
+    }
+
+    #[test]
+    fn an_eased_measurement_starts_from_when_it_arrived() {
+        use Polarity::Smoke;
+        let t0 = Instant::now();
+        let mut s = GlassSmooth::default();
+        s.step(Some(glass_tinted(Smoke, 0.30)), t0);
+        assert!(!s.moving());
+        // The measurement only starts the clock; its first frame a tick later
+        // already moves.
+        s.start_ease(t0);
+        assert!(s.moving());
+        let (g, _) = s.step(Some(glass_tinted(Smoke, 0.40)), t0 + Duration::from_millis(16));
+        let tint = g.expect("glass").tint;
+        assert!(tint > 0.30 && tint < 0.40, "{tint}");
+        // No glass drawn yet: nothing to ease from.
+        let mut fresh = GlassSmooth::default();
+        fresh.start_ease(t0);
+        assert!(!fresh.moving());
+    }
+
+    #[test]
+    fn a_replaced_worker_keeps_the_one_still_stuck() {
+        let running = |&(_, r): &(u8, bool)| r;
+        // An earlier lost worker still in GDI stays held, so a dead
+        // current one is not counted in its place: two threads at most.
+        assert_eq!(keep_lost(Some((1, true)), Some((2, false)), running), Some((1, true)));
+        // Once it returned, the worker replaced now is the one held.
+        assert_eq!(keep_lost(Some((1, false)), Some((2, true)), running), Some((2, true)));
+        assert_eq!(keep_lost(None, Some((2, true)), running), Some((2, true)));
+        assert_eq!(keep_lost(None, None, running), None);
+    }
+
+    #[test]
+    fn a_live_morph_excludes_the_island_before_it_captures() {
+        // Classic glass never touches the affinity.
+        assert_eq!(morph_affinity_key(false, false, false), None);
+        // Live: the key the first frame of the morph reads (glass shows,
+        // the island on screen), so that frame changes nothing and the
+        // morph's capture finds the island already excluded.
+        for (capturable, recording) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(
+                morph_affinity_key(true, capturable, recording),
+                Some(glass_affinity_key(true, capturable, recording)),
+            );
         }
     }
 

@@ -484,6 +484,13 @@ static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
     })
 });
 
+/// The relative luminance of an `0xRRGGBB` colour (WCAG), 0..=1.
+pub fn luminance(rgb: u32) -> f32 {
+    let lin = &*LINEAR;
+    let c = |s: u32| lin[((rgb >> s) & 0xFF) as usize];
+    0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0)
+}
+
 /// The pixels with the lowest and the highest relative luminance, in one
 /// pass; the first one wins a tie.
 fn extremes_of<'a>(pixels: impl Iterator<Item = &'a [u8]>) -> Extremes {

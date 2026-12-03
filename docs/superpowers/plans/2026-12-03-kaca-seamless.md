@@ -47,7 +47,9 @@ glass modules.
 ## Global Constraints
 
 - **Classic mode stays exactly as today**, including its capture tick, the
-  affinity toggle per grab, and no exclusion.
+  affinity toggle per grab, and no exclusion. The tint easing and the
+  polarity crossfade (`GlassSmooth`) apply in both modes, classic included:
+  one smoothing path, intended.
 - **Exclusion.** In live mode, while live glass shows (`glass_wanted &&
   shown && !fallback`; panel-only part while the island is closed counts as
   not showing), the island's affinity is `WDA_EXCLUDEFROMCAPTURE`.

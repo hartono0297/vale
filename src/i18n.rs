@@ -517,7 +517,7 @@ keys! {
     NotchOpacity => "Opasitas", "Opacity";
     NotchFillGlass => "Kaca", "Glass";
     NotchFillGlassDesc => "Panel dan notifikasi jadi kaca terang", "The panel and notices turn to light glass";
-    NotchFillGlassHidden => "Selama Kaca aktif, notch tidak ikut di screenshot dan rekaman layar.", "While Kaca is on, the notch stays out of screenshots and screen recordings.";
+    NotchFillGlassHidden => "Selama Kaca aktif, notch tidak ikut di screenshot dan rekaman layar", "While Kaca is on, the notch stays out of screenshots and screen recordings";
     NotchFillGlassOff => "Sementara solid: penghemat baterai, kontras tinggi, atau transparansi Windows mati", "Solid for now: battery saver, high contrast, or Windows transparency is off";
     GlassPart => "Bagian kaca", "Glass on";
     GlassPartAll => "Semua", "Everything";

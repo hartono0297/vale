@@ -3210,9 +3210,12 @@ fn notch_card(b: &mut Builder, s: &State) {
         h: 0.0,
     };
     // Live Kaca is kept out of screenshots and recordings; say so once, only
-    // when the fill is Kaca, the island shows live and Jadi muka is not on.
+    // when the fill is Kaca on everything (with the panel and notices alone
+    // the closed notch is captured), the island shows live and Jadi muka is
+    // not on. Joined as the card's other two-sentence descriptions are, with
+    // no full stop at the end.
     let mut fill_desc = b.t(desc_key);
-    if glass && s.glass_live && !face && !s.glass_fallback {
+    if glass && s.glass_part == GlassPart::All && s.glass_live && !face && !s.glass_fallback {
         fill_desc = format!("{fill_desc}. {}", b.t(Key::NotchFillGlassHidden));
     }
     let fill_lines = b.wrap(
@@ -13584,7 +13587,7 @@ mod tests {
                 });
                 card.expect("the notch card").h
             };
-            let live = State { glass_live: true, ..glass.clone() };
+            let live = State { glass_live: true, glass_part: GlassPart::All, ..glass.clone() };
             let (_, on, sliders, texts) = glass_rows(&live);
             assert!(on);
             assert_eq!(sliders, [(SliderId::GlassTint, true)]);
@@ -13616,6 +13619,14 @@ mod tests {
             let (_, _, _, off_texts) =
                 glass_rows(&State { glass_fallback: true, glass_live: true, ..glass.clone() });
             assert!(!has(&off_texts, note));
+            // Glass on the panel and notices only: the closed notch is
+            // captured, so the note would be untrue.
+            let (_, _, _, panel_texts) =
+                glass_rows(&State { glass_part: GlassPart::PanelNotices, ..live.clone() });
+            assert!(!has(&panel_texts, note));
+            // Joined like the card's other descriptions: no trailing period.
+            let joined = live_texts.join(" ");
+            assert!(!joined.contains(&format!("{}.", text(lang, note))), "{joined}");
             // The note wraps to extra description lines; the card grows by
             // whole lines on top of the missing Buram row.
             let step = wrapped_row_h(2) - wrapped_row_h(1);
@@ -13663,11 +13674,11 @@ mod tests {
         );
         assert_eq!(
             text(Lang::Id, Key::NotchFillGlassHidden),
-            "Selama Kaca aktif, notch tidak ikut di screenshot dan rekaman layar."
+            "Selama Kaca aktif, notch tidak ikut di screenshot dan rekaman layar"
         );
         assert_eq!(
             text(Lang::En, Key::NotchFillGlassHidden),
-            "While Kaca is on, the notch stays out of screenshots and screen recordings."
+            "While Kaca is on, the notch stays out of screenshots and screen recordings"
         );
         for key in [
             Key::NotchFillGlassHidden,
