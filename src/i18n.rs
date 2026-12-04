@@ -484,6 +484,12 @@ keys! {
     SecPomodoro => "Pomodoro", "Pomodoro";
     SecIntegrations => "Integrasi", "Integrations";
     SecAbout => "Tentang", "About";
+    // Settings search.
+    SettingsSearchHint => "Cari pengaturan", "Search settings";
+    SearchTip => "Cari pengaturan (Ctrl+F)", "Search settings (Ctrl+F)";
+    SearchClear => "Hapus pencarian", "Clear search";
+    SettingsSearchEmptyHint => "Coba kata lain, misalnya notch atau lirik", "Try another word, like notch or lyrics";
+    SearchKeys => "↑ ↓ pilih · Enter buka · Esc hapus", "↑ ↓ select · Enter open · Esc clear";
     PreviewTrack => "Sedang diputar", "Now playing";
     IslandStyle => "Gaya island", "Island style";
     IslandStyleDesc => "Bentuk island di atas layar", "Its shape at the top of the screen";
@@ -2327,6 +2333,23 @@ pub fn tr_used(lang: Lang, mb: u64) -> String {
     text(lang, Key::TrUsed).replace("{mb}", &mb.to_string())
 }
 
+/// The Settings search's result count: "1 hasil" / "12 results".
+pub fn search_count(lang: Lang, n: usize) -> String {
+    match lang {
+        Lang::Id => format!("{n} hasil"),
+        Lang::En if n == 1 => "1 result".to_owned(),
+        Lang::En => format!("{n} results"),
+    }
+}
+
+/// The Settings search's empty title: `Tidak ada pengaturan untuk "xyz"`.
+pub fn search_empty(lang: Lang, query: &str) -> String {
+    match lang {
+        Lang::Id => format!("Tidak ada pengaturan untuk \"{query}\""),
+        Lang::En => format!("No settings match \"{query}\""),
+    }
+}
+
 /// "220 / 555 MB": a model download's progress (the same in both languages).
 pub fn tr_progress(done_mb: u64, total_mb: u64) -> String {
     format!("{done_mb} / {total_mb} MB")
@@ -3698,6 +3721,18 @@ pub fn duration_label(lang: Lang, minutes: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_texts_in_both_languages() {
+        assert_eq!(text(Lang::Id, Key::SettingsSearchHint), "Cari pengaturan");
+        assert_eq!(text(Lang::En, Key::SettingsSearchHint), "Search settings");
+        assert_eq!(search_count(Lang::Id, 1), "1 hasil");
+        assert_eq!(search_count(Lang::En, 1), "1 result");
+        assert_eq!(search_count(Lang::Id, 12), "12 hasil");
+        assert_eq!(search_count(Lang::En, 12), "12 results");
+        assert_eq!(search_empty(Lang::Id, "xyz"), "Tidak ada pengaturan untuk \"xyz\"");
+        assert_eq!(search_empty(Lang::En, "xyz"), "No settings match \"xyz\"");
+    }
 
     #[test]
     fn step_one_offers_the_copied_link() {
