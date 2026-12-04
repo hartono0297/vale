@@ -1,6 +1,7 @@
 //! "Ambil teks": reads the text in a screenshot with the Windows OCR engine.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,7 @@ use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBit
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::Foundation::ERROR_TIMEOUT;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::core::{Error, Result};
 
 use crate::capture::Shot;
@@ -82,20 +83,38 @@ pub(crate) fn tell_text(outcome: OcrOutcome) {
     }
 }
 
+/// A read is running: another request meanwhile (a held key, a double click)
+/// is ignored.
+static READING: AtomicBool = AtomicBool::new(false);
+
+/// True when this caller won the right to read.
+fn begin(flag: &AtomicBool) -> bool {
+    flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+}
+
 /// Reads the picture as it is drawn (marks and pixelation included) on a
-/// worker thread and tells the sink.
+/// worker thread and tells the sink. Ignored while a read is running.
 pub fn spawn_read(base: Arc<Shot>, doc: Vec<Annotation>) {
+    if !begin(&READING) {
+        return;
+    }
     let spawned = std::thread::Builder::new().name("vale-ocr".into()).spawn(move || {
-        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let inited = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        // Only guards debug and test builds: release is `panic = "abort"`.
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match input_pixels(&base, &doc) {
                 Some(bgra) => read_text(base.w, base.h, &bgra),
                 None => OcrOutcome::Failed,
             }
         }));
+        if inited {
+            unsafe { CoUninitialize() };
+        }
+        READING.store(false, Ordering::Release);
         tell_text(read.unwrap_or(OcrOutcome::Failed));
     });
     if spawned.is_err() {
+        READING.store(false, Ordering::Release);
         tell_text(OcrOutcome::Failed);
     }
 }
@@ -110,8 +129,7 @@ pub(crate) fn outcome_from_lines(lines: &[String]) -> OcrOutcome {
     if kept.is_empty() {
         return OcrOutcome::Empty;
     }
-    OcrOutcome::Text { text: kept.join("
-"), lines: kept.len() }
+    OcrOutcome::Text { text: kept.join("\n"), lines: kept.len() }
 }
 
 /// `w` x `h` scaled down, keeping its shape, until the longer side is at most
@@ -156,7 +174,10 @@ pub(crate) fn read_text(w: u32, h: u32, bgra: &[u8]) -> OcrOutcome {
     };
     match recognise(&engine, w, h, bgra) {
         Ok(lines) => outcome_from_lines(&lines),
-        Err(_) => OcrOutcome::Failed,
+        Err(e) => {
+            eprintln!("vale: the text could not be read: {e}");
+            OcrOutcome::Failed
+        }
     }
 }
 
@@ -222,6 +243,14 @@ mod tests {
         assert_eq!(fit_within(1000, 7800, 2600), (333, 2600));
         let src: Vec<u8> = (0..8u8).flat_map(|i| [i; 4]).collect();
         assert_eq!(shrink_bgra(4, 2, &src, (2, 1)), [0, 0, 0, 0, 2, 2, 2, 2]);
+    }
+    #[test]
+    fn only_one_read_runs_at_a_time() {
+        let flag = AtomicBool::new(false);
+        assert!(begin(&flag));
+        assert!(!begin(&flag));
+        flag.store(false, Ordering::Release);
+        assert!(begin(&flag));
     }
     #[test]
     fn telling_without_a_sink_does_nothing() {

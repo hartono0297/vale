@@ -1338,8 +1338,8 @@ impl Paint<'_> {
             _ => (0xFFFFFF, 0xF2F2F2, 0.10),
         };
         let mut alpha = 1.0;
-        // Copy is inert in the demo.
-        if demo && btn == Btn::Copy {
+        // Copy and Ambil teks are inert in the demo.
+        if demo && matches!(btn, Btn::Copy | Btn::Text) {
             alpha = 0.5;
         }
         fill_round(self.rt, self.brush, r, 8.0 * ui, fill, base * alpha);

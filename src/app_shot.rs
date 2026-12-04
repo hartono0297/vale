@@ -1151,6 +1151,9 @@ impl App {
             self.clip.own_sequence = Some(seq);
             copied = true;
         }
+        // The capture overlay may still count as fullscreen (see `fullscreen_now`);
+        // the state also holds the card for a moment if it does.
+        self.fullscreen_now();
         self.apply(Event::Notice(text_notice(&outcome, copied)), now);
     }
 

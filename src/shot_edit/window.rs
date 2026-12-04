@@ -1756,6 +1756,16 @@ fn is_key_repeat(lparam: isize) -> bool {
     lparam & (1 << 30) != 0
 }
 
+/// Ctrl+C copies, Ctrl+Shift+C reads the text. A held Ctrl+Shift+C reads once,
+/// not at the repeat rate.
+fn ctrl_c_hit(shift: bool, repeat: bool) -> Option<Hit> {
+    match (shift, repeat) {
+        (true, true) => None,
+        (true, false) => Some(Hit::Text),
+        (false, _) => Some(Hit::Copy),
+    }
+}
+
 fn on_key(hwnd: HWND, vk: u16, repeat: bool) {
     let ctrl = key_down(VK_CONTROL.0);
     let shift = key_down(VK_SHIFT.0);
@@ -1790,7 +1800,11 @@ fn on_key(hwnd: HWND, vk: u16, repeat: bool) {
                     Hit::RotateRight
                 },
             ),
-            0x43 => do_hit(hwnd, if shift { Hit::Text } else { Hit::Copy }),
+            0x43 => {
+                if let Some(hit) = ctrl_c_hit(shift, repeat) {
+                    do_hit(hwnd, hit);
+                }
+            }
             0x53 => do_hit(hwnd, Hit::Save),
             _ => {}
         }
@@ -2803,6 +2817,14 @@ mod tests {
         assert_eq!(rc_t(r), (-600, 680, 0, 1080));
         let r = refit_rect((-2000, -10), (600, 400), work);
         assert_eq!((r.left, r.top), (-1920, 0));
+    }
+
+    #[test]
+    fn a_held_ctrl_shift_c_reads_once() {
+        assert_eq!(ctrl_c_hit(true, false), Some(Hit::Text));
+        assert_eq!(ctrl_c_hit(true, true), None);
+        assert_eq!(ctrl_c_hit(false, false), Some(Hit::Copy));
+        assert_eq!(ctrl_c_hit(false, true), Some(Hit::Copy));
     }
 
     #[test]
