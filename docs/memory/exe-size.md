@@ -500,3 +500,15 @@ checksum checked against `vale.exe.sha256` at release time):
 | v5.6.4 (028f21a) | 6,322,688 (+8,704: sleep reminder, sticky peek follows the mascot, sticky notes settings page) |
 | v5.7.0 (0e4d281) | 6,360,576 (+37,888: the corgi, a fourth mascot with three stories; Bandana for every mascot) |
 | v5.8.0 (cd88499) | 6,479,872 (+119,296: Kaca, the glass notch fill: snapshot and live composition glass, two more `windows` crate features) |
+
+## Image to text (2026-12-04)
+
+`cargo build --release --locked`, same target dir, [[image-to-text]]:
+
+| Build | Bytes |
+|---|---|
+| c1cb2c7 (main before the merge) | 6,509,568 |
+| f730685 (after the merge) | 6,526,976 (+17,408, +17.0 KiB, +0.27 %) |
+
+Three new `windows` crate features (`Media_Ocr`, `Graphics_Imaging`,
+`Globalization`); no new crate.
