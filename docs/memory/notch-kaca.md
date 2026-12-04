@@ -226,7 +226,9 @@ colours: the tinted worst pixel and the opposite extreme (`glass_far`).
 it.
 
 Raised fills are thin glass, with a hairline edge so buttons, tiles and the
-lit Hari/Minggu/Bulan segment stay visible on a white or black backdrop:
+lit Hari/Minggu/Bulan segment stay visible on a white or black backdrop. The
+white 1 px top highlight they also had was removed on 2026-12-04 (the owner:
+"jelek banget"); `raised_fills_have_no_top_line_on_glass` guards it:
 
 | | fill | hairline |
 |---|---|---|
@@ -248,7 +250,8 @@ turns any colour that fails into the polarity's ink.
 share. Plates and the panel palette stay on while panel content is drawn.
 
 **Mascots.** A coat under 3:1 on the glass gets a 1 dip edge at 0.55 in the
-polarity's ink (INK on frost, cream on smoke) instead of the dark halo.
+polarity's ink (INK on frost, cream on smoke). Since 2026-12-04 the same edge,
+in black, replaces the dark box on Tembus too ([[notch-size-and-fill]]).
 
 **Jadi muka and the eyes pill** are always Solid. Under Face, Kaca acts as
 Solid everywhere, with no captures.
