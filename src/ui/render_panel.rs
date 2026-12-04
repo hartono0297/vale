@@ -506,7 +506,7 @@ impl Renderer {
         }
         let mask = self.shape_geometry(style, shape)?;
         self.push_mask(&mask, fade);
-        let painted = self.paint_panel_content(rest, frame, frame.page, settled, false);
+        let painted = self.with_panel_fill(frame, |r| r.paint_panel_content(rest, frame, frame.page, settled, false));
         self.set_offset(0.0);
         let target = self.target.as_ref().expect("target ensured by paint");
         unsafe { target.rt.PopLayer() };
@@ -536,11 +536,25 @@ impl Renderer {
         }
         let mask = self.shape_geometry(style, shape)?;
         self.push_mask(&mask, fade);
-        let painted = self.paint_panel_content(rest, frame, page, false, true);
+        let painted = self.with_panel_fill(frame, |r| r.paint_panel_content(rest, frame, page, false, true));
         self.set_offset(0.0);
         let target = self.target.as_ref().expect("target ensured by paint");
         unsafe { target.rt.PopLayer() };
         painted
+    }
+
+    /// `paint` with the panel's content on the island's fill as it is
+    /// (`Frame::fill_alpha`, 1 on Solid and Kaca): see-through on Tembus, its
+    /// text with the shadow the notch has (chips and buttons with a fill of
+    /// their own switch it off, `solid_ink`) and its raised fills thinned
+    /// with it (`set_color`).
+    fn with_panel_fill<R>(&mut self, frame: &Frame, paint: impl FnOnce(&mut Self) -> R) -> R {
+        let held = self.legible.replace(frame.legibility.clamp(0.0, 1.0));
+        self.see_through.set(frame.fill_alpha.clamp(0.0, 1.0));
+        let out = paint(self);
+        self.see_through.set(1.0);
+        self.legible.set(held);
+        out
     }
 
     /// One page at `offset` and `alpha`; an opacity layer only below 1.
@@ -762,7 +776,7 @@ impl Renderer {
                 w: last.right() - first.x + 2.0 * DOCK_PILL_SIDE,
                 h: first.bottom() + DOCK_PILL_PAD - top,
             };
-            self.set_color(p.surface, e);
+            self.set_color(p.surface, e * self.see_through.get());
             self.fill_round(pill, (pill.h / 2.0).min(DOCK_PILL_RADIUS));
         }
         for (i, dot) in dots.iter().enumerate() {

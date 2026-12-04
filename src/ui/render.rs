@@ -1073,10 +1073,14 @@ pub struct Renderer {
     /// alpha, `paint_face_edge`), gone back over the edge pieces once they
     /// are painted; `None` where the island draws none.
     face_line: std::cell::Cell<Option<(u32, f32, f32)>>,
-    /// The dark shadow strength (0..1) the compact views' and notices'
-    /// text, icons, equalizer, lyric and Bata are drawn with
-    /// (`Frame::legibility`); 0 everywhere else, always for the panel.
+    /// The dark shadow strength (0..1) the compact views', notices' and
+    /// the panel's text, icons, equalizer, lyric and Bata are drawn with
+    /// (`Frame::legibility`); 0 everywhere else.
     legible: std::cell::Cell<f32>,
+    /// The fill alpha of the panel being painted on a see-through island
+    /// (`with_panel_fill`), which its raised and track fills are drawn at a
+    /// share of (`set_color`); 1 everywhere else.
+    see_through: std::cell::Cell<f32>,
     /// The cat's colour and accessory for this frame (`Frame::cat`).
     cat: std::cell::Cell<CatLook>,
     /// The Gradasi `paint_island` filled the island with this frame (the
@@ -1563,6 +1567,7 @@ impl Renderer {
                 face_outline: std::cell::RefCell::new(None),
                 face_line: std::cell::Cell::new(None),
                 legible: std::cell::Cell::new(0.0),
+                see_through: std::cell::Cell::new(1.0),
                 notch_grad: std::cell::Cell::new(None),
                 notch_halo: std::cell::Cell::new(false),
                 glass_behind: std::cell::Cell::new(None),
@@ -3704,8 +3709,8 @@ impl Renderer {
             shape,
             kind: notch_colour::face_kind(view).unwrap_or(ShapeKind::Idle),
         }));
-        // Only the compact views and notices carry the shadow, never the
-        // panel that is closing out of them; Jadi muka's solid face needs
+        // The compact views and notices carry the shadow (the panel
+        // closing out of them set its own); Jadi muka's solid face needs
         // none.
         // No shadow on light glass: its text is dark.
         let legibility = if light.is_some() { 0.0 } else { frame.legibility.clamp(0.0, 1.0) };
@@ -5797,7 +5802,8 @@ impl Renderer {
                 &target.brush,
             );
         }
-        if self.plates_on.get() {
+        // The see-through panel notes its fills too, for the text on them.
+        if self.plates_on.get() || self.see_through.get() < 1.0 {
             self.plate_fill(r, radius);
         }
     }
@@ -5881,7 +5887,8 @@ impl Renderer {
 
     /// What a glyph in `bounds` reads against on the glass panel, over the
     /// worst backdrop pixel the tint was made for and over the far end: the
-    /// fill drawn under it, else the panel's bare glass.
+    /// fill drawn under it, else the panel's bare glass. On the see-through
+    /// panel the bare panel over a white wallpaper.
     fn plate_bg(&self, bounds: Rect) -> [u32; 2] {
         self.plated
             .borrow()
@@ -5895,7 +5902,8 @@ impl Renderer {
             })
             .map_or_else(
                 || {
-                    let behind = self.glass_behind.get().unwrap_or(self.palette.surface);
+                    let bare = super::notch_fill::see_through_worst(self.palette.surface, self.see_through.get());
+                    let behind = self.glass_behind.get().unwrap_or(bare);
                     [behind, self.glass_far.get().unwrap_or(behind)]
                 },
                 |(_, bg)| *bg,
@@ -6129,9 +6137,17 @@ impl Renderer {
         self.text_colored(text, format, area, self.palette.secondary, 1.0);
     }
 
-    /// Sets the shared brush for the fills that follow.
+    /// Sets the shared brush for the fills that follow. On a see-through
+    /// panel the palette's raised and track fills take its fill alpha
+    /// (`see_through`), so a tile is no opaque plate on it.
     fn set_color(&self, rgb: u32, alpha: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
+        let p = &self.palette;
+        let alpha = if [p.raised, p.raised_hi, p.track, p.column].contains(&rgb) {
+            alpha * self.see_through.get()
+        } else {
+            alpha
+        };
         unsafe { target.brush.SetColor(&color(rgb, alpha)) };
         self.raised_next.set(None);
     }
@@ -6268,7 +6284,10 @@ impl Renderer {
             return;
         };
         let (mut rgb, mut alpha) = (rgb, alpha);
-        if self.plates_on.get() {
+        // The glass panel and the see-through one judge each text against
+        // what is under it; the tests log every text, solid ones too.
+        let see_through = !self.plates_on.get() && self.see_through.get() < 1.0;
+        if self.plates_on.get() || see_through || cfg!(test) {
             let mut m = DWRITE_TEXT_METRICS::default();
             if unsafe { layout.GetMetrics(&mut m) }.is_ok() {
                 let ink = Rect {
@@ -6277,7 +6296,15 @@ impl Renderer {
                     w: m.width.min(area.w - m.left).max(0.0),
                     h: m.height.min(area.h - m.top).max(0.0),
                 };
-                (rgb, alpha) = self.glass_ink(rgb, alpha, ink, 4.5);
+                if self.plates_on.get() {
+                    (rgb, alpha) = self.glass_ink(rgb, alpha, ink, 4.5);
+                } else if see_through {
+                    // Grey and accent text lifted to read over a white
+                    // wallpaper as it reads on the solid panel.
+                    let (text, surface) = (self.palette.text, self.palette.surface);
+                    let under = self.plate_bg(ink)[0];
+                    (rgb, alpha) = super::notch_fill::see_through_ink(rgb, alpha, text, surface, under);
+                }
                 #[cfg(test)]
                 self.text_log.borrow_mut().push((self.on_screen(ink), rgb, alpha, false));
             }
@@ -6295,7 +6322,7 @@ impl Renderer {
     /// (`legible` > 0) a dark shadow goes under it first, so it reads on a
     /// light wallpaper: a 1 px black outline in four directions at 0.35 and
     /// the text again one px lower at 0.55, both scaled by the strength and
-    /// the text's own alpha. With `legible` 0 (a solid island, every panel)
+    /// the text's own alpha. With `legible` 0 (a solid island, glass)
     /// it is the one plain draw, as before.
     fn text_legible(
         &self,
@@ -9871,6 +9898,185 @@ mod tests {
                     assert!(!hugs, "[{name}] {page:?} {polarity:?}: a plate round a glyph at {plate:?}");
                 }
             }
+        }
+    }
+
+    /// The panel `page` with `tweak` applied on a see-through island: its
+    /// fill at `fill`, with the shadow the app draws for it. The renderer
+    /// after the paint and the pixels as painted (not yet over a backdrop).
+    fn see_through_panel_paint(page: Page, fill: f32, tweak: &dyn Fn(&mut Frame)) -> (Renderer, Px) {
+        let s = shape_for(Style::Notch, panel_kind(page, false, false));
+        let mut r = renderer();
+        let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
+        let px = with_frame_tweaked(None, None, None, fill, |f| {
+            f.view = leak(View::Panel(page));
+            f.page = page;
+            f.legibility = crate::ui::notch_fill::legibility(fill);
+            tweak(f);
+        }, |frame| {
+            r.palette = frame.palette;
+            painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+        });
+        (r, px)
+    }
+
+    /// `px` (premultiplied) laid over a flat `rgb` backdrop.
+    fn over(px: &Px, rgb: u32) -> Px {
+        let bg = [rgb & 0xFF, (rgb >> 8) & 0xFF, (rgb >> 16) & 0xFF];
+        let bgra = px
+            .bgra
+            .chunks(4)
+            .flat_map(|p| {
+                let a = u32::from(p[3]);
+                let ch = |i: usize| (u32::from(p[i]) + bg[i] * (255 - a) / 255).min(255) as u8;
+                [ch(0), ch(1), ch(2), 255]
+            })
+            .collect();
+        Px { w: px.w, h: px.h, bgra }
+    }
+
+    /// Every panel case see-through at `fill` over white against the same
+    /// case on the solid panel: how many texts were judged, and those that
+    /// read at 4.5:1 on the solid panel but not see-through (against the
+    /// pixel beside them). Looks dimmed on purpose (other-month days, the
+    /// terminal's quiet lines, a disabled row) are under 4.5:1 on the solid
+    /// panel too, so they are left out.
+    fn see_through_panel_audit(fill: f32) -> (usize, Vec<String>) {
+        let (mut checked, mut bad) = (0, Vec::new());
+        for (name, page, tweak) in every_panel_case() {
+            let (solid_r, solid) = see_through_panel_paint(page, 1.0, &*tweak);
+            let (r, raw) = see_through_panel_paint(page, fill, &*tweak);
+            let px = over(&raw, 0xFFFFFF);
+            let (solid_log, log) = (solid_r.text_log.borrow().clone(), r.text_log.borrow().clone());
+            assert_eq!(solid_log.len(), log.len(), "[{name}] the same texts both ways");
+            // How `rgb` at `alpha` reads beside `bounds` on `px`, or `None`
+            // off the island (`least` alpha) or off the canvas.
+            let reads = |px: &Px, island: &Px, least: f32, (bounds, rgb, alpha): (Rect, u32, f32)| {
+                let (x, y) = (bounds.x - 2.0, bounds.y + bounds.h / 2.0);
+                if x < 0.0 || y < 0.0 || bounds.w < 1.0 || x as usize >= px.w || y as usize >= px.h {
+                    return None;
+                }
+                if island.alpha(x as usize, y as usize) < least {
+                    return None;
+                }
+                let sample = rgb_at(px, 1.0, x, y);
+                Some((notch_colour::contrast(mix(sample, rgb, alpha), sample), sample))
+            };
+            for (&(sb, srgb, sa, icon), &(b, rgb, a, _)) in solid_log.iter().zip(&log) {
+                if icon {
+                    continue;
+                }
+                let Some((was, _)) = reads(&solid, &solid, 252.0, (sb, srgb, sa)) else {
+                    continue;
+                };
+                let Some((c, sample)) = reads(&px, &raw, fill * 255.0 - 3.0, (b, rgb, a)) else {
+                    continue;
+                };
+                if was < 4.5 {
+                    continue;
+                }
+                checked += 1;
+                if c < 4.5 {
+                    bad.push(format!("[{name}] {page:?}: {rgb:06X} at {a} on {sample:06X} = {c:.2} (solid {was:.2}) at {b:?}"));
+                }
+            }
+        }
+        (checked, bad)
+    }
+
+    #[test]
+    fn see_through_panel_text_reads_on_white() {
+        // Tembus at its floor over a white wallpaper, the worst case: every
+        // text that reads at 4.5:1 on the solid panel, on every page, still
+        // does.
+        let (checked, bad) = see_through_panel_audit(crate::ui::notch_fill::PANEL_FLOOR);
+        assert!(checked > 300, "only {checked} were looked at");
+        assert!(bad.is_empty(), "{} of {checked} under 4.5:1:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    #[test]
+    fn see_through_panel_tiles_are_not_opaque() {
+        // A Pintasan tile on a red wallpaper: the red shows through it on
+        // Tembus, where the solid panel's tile is the raised colour alone.
+        use crate::model::Shortcut;
+        use crate::tiles::Tile;
+        let tiles = vec![Tile::Builtin(Shortcut::Screenshot), Tile::Builtin(Shortcut::Calculator)];
+        let s = shape_for(Style::Notch, panel_kind(Page::Shortcuts, false, false));
+        let tile = crate::ui::panel_layout::shortcuts_layout(s, false, &tiles).tiles[0].1;
+        // Inside the tile, clear of its glyph and label.
+        let (x, y) = (tile.x + 5.0, tile.y + tile.h / 2.0);
+        let red = |fill: f32| {
+            let (_, raw) = see_through_panel_paint(Page::Shortcuts, fill, &|f| f.tiles = tiles.clone());
+            rgb_at(&over(&raw, 0xFF0000), 1.0, x, y) >> 16
+        };
+        let (solid, see) = (red(1.0), red(crate::ui::notch_fill::PANEL_FLOOR));
+        assert!(see >= solid + 5, "the tile's red: {see} see-through vs {solid} solid");
+    }
+
+    /// Writes Pintasan, Kalender and Musik on Tembus 30 % over a light and a
+    /// dark wallpaper, and Musik part-way through closing into the notch, as
+    /// PNGs into the folder `DI_SEE_THROUGH_SHOTS` names, to look at by eye.
+    /// Nothing without it.
+    #[test]
+    #[ignore]
+    fn dump_see_through_pages() {
+        use crate::config::NotchFill;
+        use crate::model::Shortcut;
+        use crate::tiles::Tile;
+        use crate::ui::notch_fill::{fill_alpha, legibility, morph_fill, panel_fill_alpha};
+        let Ok(dir) = std::env::var("DI_SEE_THROUGH_SHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let notch = fill_alpha(NotchFill::Transparent, 30);
+        let panel = panel_fill_alpha(NotchFill::Transparent, 30);
+        let tiles = vec![
+            Tile::Builtin(Shortcut::Screenshot),
+            Tile::Builtin(Shortcut::Clipboard),
+            Tile::Builtin(Shortcut::Search),
+            Tile::Builtin(Shortcut::Calculator),
+        ];
+        let cases = populated_panel_cases();
+        let find = |n: &str| &cases.iter().find(|(name, ..)| *name == n).expect("a case").2;
+        let shortcuts = move |f: &mut Frame| f.tiles = tiles.clone();
+        let pages: [(&str, Page, &dyn Fn(&mut Frame)); 3] = [
+            ("shortcuts", Page::Shortcuts, &shortcuts),
+            ("calendar", Page::Calendar, &**find("calendar month")),
+            ("music", Page::Media, &**find("media")),
+        ];
+        let write = |file: String, px: &Px| {
+            let png = crate::screenshot::win::encode_png(px.w as u32, px.h as u32, &px.bgra).expect("a PNG");
+            std::fs::write(dir.join(file), png).unwrap();
+        };
+        for (behind, rgb) in [("light", 0xE9E4DA), ("dark", 0x26303A)] {
+            for (name, page, tweak) in pages {
+                let (_, raw) = see_through_panel_paint(page, panel, tweak);
+                write(format!("{name}-{behind}.png"), &over(&raw, rgb));
+            }
+            // Closing into the notch, 85 % of the way: the fill on its way
+            // from the panel's to the notch's, the page fading out.
+            let rest = shape_for(Style::Notch, panel_kind(Page::Media, false, false));
+            let idle = shape_for(Style::Notch, ShapeKind::Idle);
+            let t = 0.85;
+            let lerp = |a: f32, b: f32| a + (b - a) * t;
+            let shape = ShapeRect { x: lerp(rest.x, idle.x), w: lerp(rest.w, idle.w), h: lerp(rest.h, idle.h), ..rest };
+            let fill = morph_fill(panel, notch, t);
+            let mut r = renderer();
+            let dip = (rest.x + rest.w + 24.0, rest.y + rest.h + 24.0);
+            let raw = with_frame_tweaked(None, None, None, fill, |f| {
+                find("media")(f);
+                f.view = leak(View::Idle);
+                f.page = Page::Media;
+                f.legibility = legibility(fill);
+                f.transit.leaving = Some(Page::Media);
+                f.transit.fade_floor_h = idle.h;
+                f.transit.content_alpha = 0.3;
+            }, |frame| {
+                r.palette = frame.palette;
+                painted(&mut r, dip, |r| r.paint_island(Style::Notch, shape, frame).unwrap())
+            });
+            write(format!("music-closing-{behind}.png"), &over(&raw, rgb));
         }
     }
 
