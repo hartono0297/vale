@@ -86,7 +86,7 @@ use super::play::stories::{
     path_box, whistle_arcs,
 };
 use super::robot::{
-    Expr, EyesPose, GRID, Pose, RobotPainter, eyes_area, eyes_centre, eyes_offset_in,
+    Expr, EyesPose, GLASS_EDGE_ALPHA, GRID, Pose, RobotPainter, eyes_area, eyes_centre, eyes_offset_in,
     face_pose_in, face_unit,
 };
 use super::shelf_motion::ShelfMotion;
@@ -1073,10 +1073,20 @@ pub struct Renderer {
     /// alpha, `paint_face_edge`), gone back over the edge pieces once they
     /// are painted; `None` where the island draws none.
     face_line: std::cell::Cell<Option<(u32, f32, f32)>>,
-    /// The dark shadow strength (0..1) the compact views' and notices'
-    /// text, icons, equalizer, lyric and Bata are drawn with
-    /// (`Frame::legibility`); 0 everywhere else, always for the panel.
+    /// The dark shadow strength (0..1) the compact views', notices' and
+    /// the panel's text, icons, equalizer, lyric and Bata are drawn with
+    /// (`Frame::legibility`); 0 everywhere else.
     legible: std::cell::Cell<f32>,
+    /// The fill alpha of the panel being painted on a see-through island
+    /// (`with_panel_fill`), which its raised and track fills are drawn at a
+    /// share of (`set_color`); 1 everywhere else.
+    see_through: std::cell::Cell<f32>,
+    /// What the see-through panel's text is judged against while it is
+    /// painted: the panel's lightest fill colour and the alpha it rests at
+    /// (`with_panel_fill`); `None` everywhere else.
+    ink_ground: std::cell::Cell<Option<(u32, f32)>>,
+    /// `notch_fill::see_through_ink` results for that panel (`panel_ink`).
+    ink_memo: std::cell::RefCell<InkMemo>,
     /// The cat's colour and accessory for this frame (`Frame::cat`).
     cat: std::cell::Cell<CatLook>,
     /// The Gradasi `paint_island` filled the island with this frame (the
@@ -1135,8 +1145,8 @@ pub struct Renderer {
     /// (`paint_island`): the CLI's terminal stays dark and keeps its colours.
     dark_palette: std::cell::Cell<Option<Palette>>,
     /// The next `fill_round` is a raised fill on glass, at this share of its
-    /// full strength: it gets the top highlight, faded by it, and counts as
-    /// a plate.
+    /// full strength: it gets a hairline, faded by it, and counts as a
+    /// plate.
     raised_next: std::cell::Cell<Option<f32>>,
     /// The fills the panel has drawn so far (page space), each with the
     /// colours it comes out as over the glass's two ends (`plate_bg`): what
@@ -1563,6 +1573,9 @@ impl Renderer {
                 face_outline: std::cell::RefCell::new(None),
                 face_line: std::cell::Cell::new(None),
                 legible: std::cell::Cell::new(0.0),
+                see_through: std::cell::Cell::new(1.0),
+                ink_ground: std::cell::Cell::new(None),
+                ink_memo: std::cell::RefCell::new(InkMemo::default()),
                 notch_grad: std::cell::Cell::new(None),
                 notch_halo: std::cell::Cell::new(false),
                 glass_behind: std::cell::Cell::new(None),
@@ -3407,7 +3420,7 @@ impl Renderer {
         Ok(brush)
     }
 
-    /// How strong the mascot's dark halo is: the see-through one
+    /// How strong the mascot's thin dark edge is: the see-through one
     /// (`legible`), or under Gradasi a coat under 3:1 on the island's bottom
     /// colour gets it in full, scaled by a story's share (`halo_scale`).
     fn halo_strength(&self) -> f32 {
@@ -3704,8 +3717,8 @@ impl Renderer {
             shape,
             kind: notch_colour::face_kind(view).unwrap_or(ShapeKind::Idle),
         }));
-        // Only the compact views and notices carry the shadow, never the
-        // panel that is closing out of them; Jadi muka's solid face needs
+        // The compact views and notices carry the shadow (the panel
+        // closing out of them set its own); Jadi muka's solid face needs
         // none.
         // No shadow on light glass: its text is dark.
         let legibility = if light.is_some() { 0.0 } else { frame.legibility.clamp(0.0, 1.0) };
@@ -3969,7 +3982,7 @@ impl Renderer {
     /// coat and the accessory come along. Inside the island's clip, like the
     /// resting mascot.
     ///
-    /// Its see-through halo at `halo` of its strength. It leaves the
+    /// Its see-through edge at `halo` of its strength. It leaves the
     /// strength lowered: nothing after the slot head in the view reads it,
     /// and a head held back for a fade is painted with it. Head and halo fade
     /// together by the shot's `alpha`.
@@ -4717,56 +4730,17 @@ impl Renderer {
     /// a fade).
     fn paint_robot_at(&self, area: Rect, robot: RobotFrame, alpha: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
-        // On a see-through island: a soft dark halo round the mascot (the
-        // cat's head, the falk's egg and crest, the octopus's mantle and
-        // arms), so the face reads on a light wallpaper; under Gradasi also
-        // a coat that would not read on the bottom colour (`halo_strength`).
-        let strength = self.halo_strength();
-        if strength > 0.0 {
-            // The halo follows the dance's nod.
-            let (head, radius) = super::mascot::mascot_box(
-                self.cat.get().mascot,
-                Rect {
-                    y: area.y + robot.pose.nod_dip,
-                    ..area
-                },
-                robot.expr,
-                &robot.pose,
-            );
-            // The typing cat's laptop gets the same halo.
-            let laptop = (robot.expr == Expr::Typing).then(|| {
-                (
-                    super::robot::laptop_rect(area),
-                    1.5 * area.w / super::robot::GRID,
-                )
-            });
-            let grown = |r: Rect, grow: f32| Rect {
-                x: r.x - grow,
-                y: r.y - grow,
-                w: r.w + 2.0 * grow,
-                h: r.h + 2.0 * grow,
-            };
-            for (grow, weight) in [(3.0, 0.10), (1.5, 0.18)] {
-                self.set_color(0x000000, weight * strength * alpha);
-                let head = (grown(head, grow), radius + grow);
-                match laptop {
-                    // One fill of the union, so where the two meet is not
-                    // darkened twice.
-                    Some((laptop, corner)) => {
-                        let laptop = (grown(laptop, grow), corner + grow);
-                        if self.fill_round_union(head, laptop).is_err() {
-                            self.fill_round(head.0, head.1);
-                        }
-                    }
-                    None => self.fill_round(head.0, head.1),
-                }
-            }
-        }
-        // On glass a coat under 3:1 on what is behind gets a thin edge in the
-        // polarity's ink round its silhouette (the painters stroke it).
+        // A coat that would not read gets a thin edge round its silhouette
+        // (the painters stroke it): on glass in the polarity's ink, on a
+        // see-through island or under Gradasi (`halo_strength`) in black,
+        // fading with the opacity and a story's share.
         let look = self.cat.get();
+        let strength = self.halo_strength();
         let edge = match (self.glass_behind.get(), self.glass_polarity.get()) {
-            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.head_rgb(), behind) => Some(p.ink()),
+            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.head_rgb(), behind) => {
+                Some((p.ink(), GLASS_EDGE_ALPHA))
+            }
+            _ if strength > 0.0 => Some((0x000000, GLASS_EDGE_ALPHA * strength)),
             _ => None,
         };
         self.robot.set_edge(edge);
@@ -5820,29 +5794,6 @@ impl Renderer {
         }
     }
 
-    /// Fills the union of two rounded rects (rect, radius) once with the
-    /// shared brush's current color, so a translucent fill is not doubled
-    /// where they overlap.
-    fn fill_round_union(&self, a: (Rect, f32), b: (Rect, f32)) -> Result<()> {
-        let target = self.target.as_ref().expect("target ensured by paint");
-        let round = |(r, radius): (Rect, f32)| D2D1_ROUNDED_RECT {
-            rect: d2d_rect(r),
-            radiusX: radius,
-            radiusY: radius,
-        };
-        unsafe {
-            let a = self.d2d.CreateRoundedRectangleGeometry(&round(a))?;
-            let b = self.d2d.CreateRoundedRectangleGeometry(&round(b))?;
-            let path = self.d2d.CreatePathGeometry()?;
-            let sink = path.Open()?;
-            // Finer than the default 0.25: the halo's corners are a few dip.
-            a.CombineWithGeometry(&b, D2D1_COMBINE_MODE_UNION, None, 0.05, &sink)?;
-            sink.Close()?;
-            target.rt.FillGeometry(&path, &target.brush, None);
-        }
-        Ok(())
-    }
-
     /// Fills a rounded rect with the shared brush's current color.
     fn fill_round(&self, r: Rect, radius: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
@@ -5859,7 +5810,8 @@ impl Renderer {
                 &target.brush,
             );
         }
-        if self.plates_on.get() {
+        // The see-through panel notes its fills too, for the text on them.
+        if self.plates_on.get() || self.ink_ground.get().is_some() {
             self.plate_fill(r, radius);
         }
     }
@@ -5894,7 +5846,7 @@ impl Renderer {
     }
 
     /// Glass panel only, after a rounded fill of `r`: a raised fill (from
-    /// `set_raised`) gets its 1 dip hairline and top highlight. Every fill is
+    /// `set_raised`) gets its 1 dip hairline. Every fill is
     /// noted with the colours it comes out as over what is under it, which
     /// the text on it reads against; a wash too faint to see is not, but a
     /// raised fill is however far it has faded (its label fades with it).
@@ -5931,26 +5883,17 @@ impl Renderer {
                 target.brush.SetColor(&c);
             }
         }
-        if let Some(rel) = raised
-            && r.w > 2.0 * radius
-            && r.h > 2.0
-        {
-            let highlight = match self.glass_polarity.get() {
-                Some(glass::Polarity::Smoke) => RAISED_LIGHT_SMOKE,
-                _ => RAISED_LIGHT_FROST,
-            };
-            let inset = radius.min(r.h / 2.0) * 0.6;
-            let line = Rect { x: r.x + inset, y: r.y, w: r.w - 2.0 * inset, h: 1.0 };
-            unsafe {
-                // The highlight fades with the fill it sits on.
-                target.brush.SetColor(&color(0xFFFFFF, highlight * rel));
-                target.rt.FillRectangle(&d2d_rect(line), &target.brush);
-                target.brush.SetColor(&c);
-            }
-        }
         if raised.is_some() || alpha >= GLASS_WASH_MIN {
             let rgb = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u32);
             let rgb = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+            // The see-through panel's text is judged at the fill the panel
+            // rests at, not the morphing one: a thinned fill as it will rest.
+            let alpha = match self.ink_ground.get() {
+                Some((_, rest)) if self.thinned(rgb) && self.see_through.get() > 0.0 => {
+                    alpha / self.see_through.get() * rest
+                }
+                _ => alpha,
+            };
             let bg = self.plate_bg(r).map(|under| mix(under, rgb, alpha.clamp(0.0, 1.0)));
             self.plated.borrow_mut().push((r, bg));
             #[cfg(test)]
@@ -5960,7 +5903,8 @@ impl Renderer {
 
     /// What a glyph in `bounds` reads against on the glass panel, over the
     /// worst backdrop pixel the tint was made for and over the far end: the
-    /// fill drawn under it, else the panel's bare glass.
+    /// fill drawn under it, else the panel's bare glass. On the see-through
+    /// panel the bare panel over a white wallpaper.
     fn plate_bg(&self, bounds: Rect) -> [u32; 2] {
         self.plated
             .borrow()
@@ -5974,7 +5918,10 @@ impl Renderer {
             })
             .map_or_else(
                 || {
-                    let behind = self.glass_behind.get().unwrap_or(self.palette.surface);
+                    let bare = self.ink_ground.get().map_or(self.palette.surface, |(base, rest)| {
+                        super::notch_fill::see_through_worst(base, rest)
+                    });
+                    let behind = self.glass_behind.get().unwrap_or(bare);
                     [behind, self.glass_far.get().unwrap_or(behind)]
                 },
                 |(_, bg)| *bg,
@@ -6048,14 +5995,21 @@ impl Renderer {
         accent: Option<u32>,
     ) {
         let (mut ink, mut alpha) = (ink, alpha);
-        if self.plates_on.get() {
+        // The glass panel and the see-through one judge each icon against
+        // what is under it; the tests log every icon, solid ones too.
+        let see_through = !self.plates_on.get() && self.ink_ground.get().is_some();
+        if self.plates_on.get() || see_through || cfg!(test) {
             let bounds = Rect {
                 x: area.x + (area.w - size) / 2.0,
                 y: area.y + (area.h - size) / 2.0,
                 w: size,
                 h: size,
             };
-            (ink, alpha) = self.glass_ink(ink, alpha, bounds, 3.0);
+            if self.plates_on.get() {
+                (ink, alpha) = self.glass_ink(ink, alpha, bounds, 3.0);
+            } else if see_through {
+                (ink, alpha) = self.panel_ink(ink, alpha, bounds, 3.0);
+            }
             #[cfg(test)]
             self.text_log.borrow_mut().push((self.on_screen(bounds), ink, alpha, true));
         }
@@ -6208,11 +6162,59 @@ impl Renderer {
         self.text_colored(text, format, area, self.palette.secondary, 1.0);
     }
 
-    /// Sets the shared brush for the fills that follow.
+    /// Sets the shared brush for the fills that follow. On a see-through
+    /// panel the palette's raised and track fills take its fill alpha
+    /// (`see_through`), so a tile is no opaque plate on it.
     fn set_color(&self, rgb: u32, alpha: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
+        // Any fill in those colours is thinned there: a mark meant to stay
+        // opaque on the panel takes another colour.
+        let alpha = if self.thinned(rgb) { alpha * self.see_through.get() } else { alpha };
         unsafe { target.brush.SetColor(&color(rgb, alpha)) };
         self.raised_next.set(None);
+    }
+
+    /// Whether `rgb` is one of the palette's raised or track fills, which the
+    /// see-through panel draws at its fill alpha (`set_color`).
+    fn thinned(&self, rgb: u32) -> bool {
+        let p = &self.palette;
+        [p.raised, p.raised_hi, p.track, p.column].contains(&rgb)
+    }
+
+    /// Sets what the see-through panel's text is judged against
+    /// (`ink_ground`); the remembered inks go when it or the palette changes.
+    fn set_ink_ground(&self, ground: Option<(u32, f32)>) {
+        self.ink_ground.set(ground);
+        if let Some((base, rest)) = ground {
+            let stamp = Some((self.palette, base, rest.to_bits()));
+            let mut memo = self.ink_memo.borrow_mut();
+            if memo.stamp != stamp {
+                memo.map.clear();
+                memo.stamp = stamp;
+            }
+        }
+    }
+
+    /// `rgb` at `alpha` over `bounds` on the see-through panel, made to read
+    /// to `bar` there (`notch_fill::see_through_ink`, remembered for the
+    /// panel); as given anywhere else.
+    fn panel_ink(&self, rgb: u32, alpha: f32, bounds: Rect, bar: f32) -> (u32, f32) {
+        if self.ink_ground.get().is_none() {
+            return (rgb, alpha);
+        }
+        let under = self.plate_bg(bounds)[0];
+        let key = (rgb, alpha.to_bits(), under, bar.to_bits());
+        if let Some(&hit) = self.ink_memo.borrow().map.get(&key) {
+            return hit;
+        }
+        let out = super::notch_fill::see_through_ink(rgb, alpha, self.palette.text, self.palette.surface, under, bar);
+        let mut memo = self.ink_memo.borrow_mut();
+        // A long fade adds a key per frame: start over now and then.
+        if memo.map.len() >= INK_MEMO_MAX {
+            memo.map.clear();
+        }
+        memo.map.insert(key, out);
+        out
     }
 
     /// Test only: `r` as the target's translation puts it on the surface.
@@ -6235,7 +6237,7 @@ impl Renderer {
     /// `set_color` for a raised fill (`palette.raised`, `raised_hi`) at
     /// `alpha`. On the glass panel it is thin glass instead, the polarity's
     /// raised fill at that alpha times `alpha` (`raised_hi` a touch stronger
-    /// on smoke), and the `fill_round` that follows adds the top highlight.
+    /// on smoke), and the `fill_round` that follows adds the hairline.
     fn set_raised(&self, rgb: u32, alpha: f32) {
         let polarity = self.glass_polarity.get().filter(|_| self.plates_on.get());
         let Some(polarity) = polarity else {
@@ -6347,7 +6349,10 @@ impl Renderer {
             return;
         };
         let (mut rgb, mut alpha) = (rgb, alpha);
-        if self.plates_on.get() {
+        // The glass panel and the see-through one judge each text against
+        // what is under it; the tests log every text, solid ones too.
+        let see_through = !self.plates_on.get() && self.ink_ground.get().is_some();
+        if self.plates_on.get() || see_through || cfg!(test) {
             let mut m = DWRITE_TEXT_METRICS::default();
             if unsafe { layout.GetMetrics(&mut m) }.is_ok() {
                 let ink = Rect {
@@ -6356,7 +6361,13 @@ impl Renderer {
                     w: m.width.min(area.w - m.left).max(0.0),
                     h: m.height.min(area.h - m.top).max(0.0),
                 };
-                (rgb, alpha) = self.glass_ink(rgb, alpha, ink, 4.5);
+                if self.plates_on.get() {
+                    (rgb, alpha) = self.glass_ink(rgb, alpha, ink, 4.5);
+                } else if see_through {
+                    // Grey and accent text lifted to read over a white
+                    // wallpaper as it reads on the solid panel.
+                    (rgb, alpha) = self.panel_ink(rgb, alpha, ink, super::notch_fill::INK_TEXT);
+                }
                 #[cfg(test)]
                 self.text_log.borrow_mut().push((self.on_screen(ink), rgb, alpha, false));
             }
@@ -6374,7 +6385,7 @@ impl Renderer {
     /// (`legible` > 0) a dark shadow goes under it first, so it reads on a
     /// light wallpaper: a 1 px black outline in four directions at 0.35 and
     /// the text again one px lower at 0.55, both scaled by the strength and
-    /// the text's own alpha. With `legible` 0 (a solid island, every panel)
+    /// the text's own alpha. With `legible` 0 (a solid island, glass)
     /// it is the one plain draw, as before.
     fn text_legible(
         &self,
@@ -6438,10 +6449,6 @@ impl Renderer {
 /// On the glass panel a look dimmed to 0.6..0.75 is drawn at 0.75, which the
 /// polarity's ink still reads at; a fade below 0.6 is left to run its course.
 const GLASS_DIM_FLOOR: f32 = 0.75;
-/// The white highlight along a raised fill's top edge on the glass panel, at
-/// full strength, on smoke and on frost.
-const RAISED_LIGHT_SMOKE: f32 = 0.22;
-const RAISED_LIGHT_FROST: f32 = 0.85;
 /// The hairline just inside a raised fill's edge on the glass panel, as
 /// (colour, alpha at full strength), on smoke and on frost.
 const RAISED_EDGE_SMOKE: (u32, f32) = (0xFFFFFF, 0.16);
@@ -6874,6 +6881,18 @@ impl NotchGrad {
         }
     }
 }
+
+/// The see-through panel's remembered inks (`Renderer::panel_ink`): each
+/// (colour, alpha bits, what it reads on, bar bits) to the ink drawn, for the
+/// `stamp` (palette, base colour, resting alpha bits) they were made for.
+#[derive(Default)]
+struct InkMemo {
+    stamp: Option<(Palette, u32, u32)>,
+    map: std::collections::HashMap<(u32, u32, u32, u32), (u32, f32)>,
+}
+
+/// How many inks `InkMemo` keeps before it starts over.
+const INK_MEMO_MAX: usize = 1024;
 
 /// Gradasi's three bottom colours (`notch_colour::bottom`): a closed view's,
 /// a notice's (the accent kept at 3:1) and the open panel's.
@@ -9721,11 +9740,11 @@ mod tests {
     }
 
     #[test]
-    fn a_faded_raised_fill_fades_its_highlight_and_stays_a_plate() {
+    fn a_faded_raised_fill_fades_its_edge_and_stays_a_plate() {
         // Each over a glass its ink reads on, so nothing holds the fill back.
-        for (polarity, behind, fill, edge, light) in [
-            (glass::Polarity::Frost, 0x808080, glass::RAISED_FROST.1, RAISED_EDGE_FROST.1, RAISED_LIGHT_FROST),
-            (glass::Polarity::Smoke, 0x2A2624, glass::RAISED_SMOKE.1, RAISED_EDGE_SMOKE.1, RAISED_LIGHT_SMOKE),
+        for (polarity, behind, fill, edge) in [
+            (glass::Polarity::Frost, 0x808080, glass::RAISED_FROST.1, RAISED_EDGE_FROST.1),
+            (glass::Polarity::Smoke, 0x2A2624, glass::RAISED_SMOKE.1, RAISED_EDGE_SMOKE.1),
         ] {
             let mut r = renderer();
             r.palette = theme::glass_palette(Accent::Terracotta);
@@ -9749,8 +9768,8 @@ mod tests {
             let (dim, _, dim_plates) = at(0.25);
             assert_eq!((full_plates, dim_plates), (1, 1), "{polarity:?}: the fill is the one plate at any alpha");
             // The body is the thin raised fill; the top row adds the hairline
-            // and the white highlight over it, and all fade to a quarter at 0.25.
-            let want = |a: f32| 255.0 * (1.0 - (1.0 - fill * a) * (1.0 - edge * a) * (1.0 - light * a));
+            // over it, and both fade to a quarter at 0.25.
+            let want = |a: f32| 255.0 * (1.0 - (1.0 - fill * a) * (1.0 - edge * a));
             assert!((body - 255.0 * fill).abs() <= 2.0, "{polarity:?} body: {body}");
             assert!((full - want(1.0)).abs() <= 3.0, "{polarity:?} full: {full} vs {}", want(1.0));
             assert!((dim - want(0.25)).abs() <= 3.0, "{polarity:?} dim: {dim} vs {}", want(0.25));
@@ -9809,6 +9828,31 @@ mod tests {
             let (edge, track_px) = (rgb_at(&px, 1.0, lit.x + 0.5, y), rgb_at(&px, 1.0, lit.x - 2.0, y));
             assert!(apart(edge, track_px), "{polarity:?}: the lit view's edge {edge:06X} on the track {track_px:06X}");
         }
+    }
+
+    #[test]
+    fn raised_fills_have_no_top_line_on_glass() {
+        // A raised tile's top row is only the hairline over the fill, the
+        // same as the middle of its left edge: no white line along the top.
+        let near = |a: u32, b: u32| (0..3).all(|i| ((a >> (8 * i)) & 0xFF).abs_diff((b >> (8 * i)) & 0xFF) <= 2);
+        let mut checked = 0;
+        for polarity in POLARITIES {
+            for behind in [Behind::White, Behind::Black] {
+                let (r, px) = glass_panel_paint(Page::Calendar, polarity, behind, &|_| {});
+                let raised: Vec<Rect> = r.plate_log.borrow().iter().filter(|(_, raised, _)| *raised).map(|(p, ..)| *p).collect();
+                let covers = |o: &Rect, x: f32, y: f32| x >= o.x - 1.0 && x <= o.right() + 1.0 && y >= o.y - 1.0 && y <= o.bottom() + 1.0;
+                for t in raised.iter().filter(|t| t.w > 12.0 && t.h > 8.0) {
+                    let ((tx, ty), (sx, sy)) = ((t.x + t.w / 2.0, t.y), (t.x, t.y + t.h / 2.0));
+                    if raised.iter().any(|o| o != t && (covers(o, tx, ty) || covers(o, sx, sy))) {
+                        continue;
+                    }
+                    let (top, side) = (rgb_at(&px, 1.0, tx, ty), rgb_at(&px, 1.0, sx, sy));
+                    assert!(near(top, side), "{polarity:?} over {behind:?}: top {top:06X} vs side {side:06X} at {t:?}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 4, "only {checked} tiles looked at");
     }
 
     #[test]
@@ -9929,6 +9973,267 @@ mod tests {
                     assert!(!hugs, "[{name}] {page:?} {polarity:?}: a plate round a glyph at {plate:?}");
                 }
             }
+        }
+    }
+
+    /// The panel `page` with `tweak` applied on a see-through island: its
+    /// fill at `fill`, with the shadow the app draws for it. The renderer
+    /// after the paint and the pixels as painted (not yet over a backdrop).
+    fn see_through_panel_paint(page: Page, fill: f32, tweak: &dyn Fn(&mut Frame)) -> (Renderer, Px) {
+        let s = shape_for(Style::Notch, panel_kind(page, false, false));
+        let mut r = renderer();
+        let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
+        let px = with_frame_tweaked(None, None, None, fill, |f| {
+            f.view = leak(View::Panel(page));
+            f.page = page;
+            f.legibility = crate::ui::notch_fill::legibility(fill);
+            tweak(f);
+        }, |frame| {
+            r.palette = frame.palette;
+            painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+        });
+        (r, px)
+    }
+
+    /// `px` (premultiplied) laid over a flat `rgb` backdrop.
+    fn over(px: &Px, rgb: u32) -> Px {
+        let bg = [rgb & 0xFF, (rgb >> 8) & 0xFF, (rgb >> 16) & 0xFF];
+        let bgra = px
+            .bgra
+            .chunks(4)
+            .flat_map(|p| {
+                let a = u32::from(p[3]);
+                let ch = |i: usize| (u32::from(p[i]) + bg[i] * (255 - a) / 255).min(255) as u8;
+                [ch(0), ch(1), ch(2), 255]
+            })
+            .collect();
+        Px { w: px.w, h: px.h, bgra }
+    }
+
+    /// Every panel case see-through at `fill` over white against the same
+    /// case on the solid panel: how many texts were judged, and those that
+    /// read at 4.5:1 on the solid panel but not see-through (against the
+    /// pixel beside them). Looks dimmed on purpose (other-month days, the
+    /// terminal's quiet lines, a disabled row) are under 4.5:1 on the solid
+    /// panel too, so they are left out.
+    fn see_through_panel_audit(fill: f32, look: &dyn Fn(&mut Frame)) -> (usize, Vec<String>) {
+        let (mut checked, mut bad) = (0, Vec::new());
+        for (name, page, tweak) in every_panel_case() {
+            let tweak = |f: &mut Frame| {
+                look(f);
+                tweak(f);
+            };
+            let (solid_r, solid) = see_through_panel_paint(page, 1.0, &tweak);
+            let (r, raw) = see_through_panel_paint(page, fill, &tweak);
+            let px = over(&raw, 0xFFFFFF);
+            let (solid_log, log) = (solid_r.text_log.borrow().clone(), r.text_log.borrow().clone());
+            assert_eq!(solid_log.len(), log.len(), "[{name}] the same texts both ways");
+            // How `rgb` at `alpha` reads beside `bounds` on `px`, or `None`
+            // off the island (`least` alpha) or off the canvas.
+            let reads = |px: &Px, island: &Px, least: f32, (bounds, rgb, alpha): (Rect, u32, f32)| {
+                let (x, y) = (bounds.x - 2.0, bounds.y + bounds.h / 2.0);
+                if x < 0.0 || y < 0.0 || bounds.w < 1.0 || x as usize >= px.w || y as usize >= px.h {
+                    return None;
+                }
+                if island.alpha(x as usize, y as usize) < least {
+                    return None;
+                }
+                let sample = rgb_at(px, 1.0, x, y);
+                Some((notch_colour::contrast(mix(sample, rgb, alpha), sample), sample))
+            };
+            for (&(sb, srgb, sa, icon), &(b, rgb, a, _)) in solid_log.iter().zip(&log) {
+                // A fade under 0.6 (a disabled row's 0.5) keeps its alpha, as
+                // on the glass panel (`glass_panel_audit`).
+                if icon || sa < 0.6 {
+                    continue;
+                }
+                let Some((was, _)) = reads(&solid, &solid, 252.0, (sb, srgb, sa)) else {
+                    continue;
+                };
+                let Some((c, sample)) = reads(&px, &raw, fill * 255.0 - 3.0, (b, rgb, a)) else {
+                    continue;
+                };
+                if was < 4.5 {
+                    continue;
+                }
+                checked += 1;
+                if c < 4.5 {
+                    bad.push(format!("[{name}] {page:?}: {rgb:06X} at {a} on {sample:06X} = {c:.2} (solid {was:.2}) at {b:?}"));
+                }
+            }
+        }
+        (checked, bad)
+    }
+
+    #[test]
+    fn see_through_panel_text_reads_on_white() {
+        // Tembus at its floor over a white wallpaper, the worst case: every
+        // text that reads at 4.5:1 on the solid panel, on every page, still
+        // does. Polos, and Gradasi (its lighter bottom, its own floor) in
+        // Ochre and with the Krem corgi's tint.
+        for (name, fill, look) in see_through_looks() {
+            let (checked, bad) = see_through_panel_audit(fill, &*look);
+            assert!(checked > 300, "{name}: only {checked} were looked at");
+            assert!(bad.is_empty(), "{name}: {} of {checked} under 4.5:1:\n{}", bad.len(), bad.join("\n"));
+        }
+    }
+
+    /// The looks the see-through audit paints, each with its floor: Polos,
+    /// Gradasi in Ochre, and Gradasi with the Krem corgi's tint on Plum.
+    fn see_through_looks() -> Vec<(&'static str, f32, Box<dyn Fn(&mut Frame)>)> {
+        use crate::theme::{CorgiColor, Mascot};
+        use crate::ui::notch_fill::{PANEL_FLOOR, PANEL_FLOOR_GRADIENT};
+        let krem = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Krem, ..CatLook::default() };
+        vec![
+            ("polos", PANEL_FLOOR, Box::new(|_: &mut Frame| {})),
+            ("gradasi ochre", PANEL_FLOOR_GRADIENT, Box::new(|f: &mut Frame| {
+                f.notch_style = NotchStyle::Gradient;
+                f.palette = theme::island(Accent::Ochre, theme::Surface::Espresso);
+                f.notch_tint = Accent::Ochre.rgb();
+            })),
+            ("gradasi krem", PANEL_FLOOR_GRADIENT, Box::new(move |f: &mut Frame| {
+                f.notch_style = NotchStyle::Gradient;
+                f.palette = theme::island(Accent::default(), theme::Surface::Plum);
+                f.cat = krem;
+                f.notch_tint = notch_colour::tint(krem, true, f.palette.accent);
+            })),
+        ]
+    }
+
+    #[test]
+    fn see_through_panel_ink_holds_through_the_morph() {
+        // Opening from a 30 % notch the fill runs from 0.3 up to the floor:
+        // every text and icon keeps the colour and alpha it rests with, on
+        // the bare panel, on tiles and on washes alike. No flash.
+        use crate::model::Shortcut;
+        use crate::tiles::Tile;
+        let cases = populated_panel_cases();
+        let find = |n: &str| &cases.iter().find(|(name, ..)| *name == n).expect("a case").2;
+        let tiles = vec![Tile::Builtin(Shortcut::Screenshot), Tile::Builtin(Shortcut::Calculator)];
+        let shortcuts = move |f: &mut Frame| f.tiles = tiles.clone();
+        let pages: [(Page, &dyn Fn(&mut Frame)); 4] = [
+            (Page::Calendar, &**find("calendar month")),
+            (Page::Calendar, &**find("calendar day")),
+            (Page::Media, &**find("media")),
+            (Page::Shortcuts, &shortcuts),
+        ];
+        for (name, rest, look) in see_through_looks() {
+            for (page, tweak) in pages {
+                let inks = |fill: f32| {
+                    let (r, _) = see_through_panel_paint(page, fill, &|f| {
+                        look(f);
+                        tweak(f);
+                    });
+                    let log = r.text_log.borrow().iter().map(|&(_, rgb, a, icon)| (rgb, a.to_bits(), icon)).collect::<Vec<_>>();
+                    log
+                };
+                let at_rest = inks(rest);
+                assert!(!at_rest.is_empty());
+                for fill in [0.3, 0.5] {
+                    assert_eq!(inks(fill), at_rest, "{name} {page:?} at {fill}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn see_through_panel_tiles_are_not_opaque() {
+        // A Pintasan tile on a red wallpaper: the red shows through it on
+        // Tembus, where the solid panel's tile is the raised colour alone.
+        use crate::model::Shortcut;
+        use crate::tiles::Tile;
+        let tiles = vec![Tile::Builtin(Shortcut::Screenshot), Tile::Builtin(Shortcut::Calculator)];
+        let s = shape_for(Style::Notch, panel_kind(Page::Shortcuts, false, false));
+        let tile = crate::ui::panel_layout::shortcuts_layout(s, false, &tiles).tiles[0].1;
+        // Inside the tile, clear of its glyph and label.
+        let (x, y) = (tile.x + 5.0, tile.y + tile.h / 2.0);
+        let red = |fill: f32| {
+            let (_, raw) = see_through_panel_paint(Page::Shortcuts, fill, &|f| f.tiles = tiles.clone());
+            rgb_at(&over(&raw, 0xFF0000), 1.0, x, y) >> 16
+        };
+        let (solid, see) = (red(1.0), red(crate::ui::notch_fill::PANEL_FLOOR));
+        assert!(see >= solid + 5, "the tile's red: {see} see-through vs {solid} solid");
+    }
+
+    /// Writes Pintasan, Kalender and Musik on Tembus 30 % over a light and a
+    /// dark wallpaper, Kalender under Gradasi Ochre over the light one, and
+    /// Kalender part-way through opening (fill 0.45) and closing (fill 0.5),
+    /// as PNGs into the folder `DI_SEE_THROUGH_SHOTS` names, to look at by
+    /// eye. Nothing without it.
+    #[test]
+    #[ignore]
+    fn dump_see_through_pages() {
+        use crate::config::NotchFill;
+        use crate::model::Shortcut;
+        use crate::tiles::Tile;
+        use crate::ui::notch_fill::{legibility, panel_fill_alpha};
+        let Ok(dir) = std::env::var("DI_SEE_THROUGH_SHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let panel = panel_fill_alpha(NotchFill::Transparent, 30, false);
+        let tiles = vec![
+            Tile::Builtin(Shortcut::Screenshot),
+            Tile::Builtin(Shortcut::Clipboard),
+            Tile::Builtin(Shortcut::Search),
+            Tile::Builtin(Shortcut::Calculator),
+        ];
+        let cases = populated_panel_cases();
+        let find = |n: &str| &cases.iter().find(|(name, ..)| *name == n).expect("a case").2;
+        let calendar = find("calendar month");
+        let shortcuts = move |f: &mut Frame| f.tiles = tiles.clone();
+        let pages: [(&str, Page, &dyn Fn(&mut Frame)); 3] = [
+            ("shortcuts", Page::Shortcuts, &shortcuts),
+            ("calendar", Page::Calendar, &**calendar),
+            ("music", Page::Media, &**find("media")),
+        ];
+        let write = |file: String, px: &Px| {
+            let png = crate::screenshot::win::encode_png(px.w as u32, px.h as u32, &px.bgra).expect("a PNG");
+            std::fs::write(dir.join(file), png).unwrap();
+        };
+        let (light, dark) = (0xE9E4DA, 0x26303A);
+        for (behind, rgb) in [("light", light), ("dark", dark)] {
+            for (name, page, tweak) in pages {
+                let (_, raw) = see_through_panel_paint(page, panel, tweak);
+                write(format!("{name}-{behind}.png"), &over(&raw, rgb));
+            }
+        }
+        let looks = see_through_looks();
+        let ochre = &looks.iter().find(|(name, ..)| *name == "gradasi ochre").expect("ochre").2;
+        let gradient = panel_fill_alpha(NotchFill::Transparent, 30, true);
+        let (_, raw) = see_through_panel_paint(Page::Calendar, gradient, &|f| {
+            ochre(f);
+            calendar(f);
+        });
+        write("calendar-gradasi-ochre-light.png".into(), &over(&raw, light));
+        // Mid-morph, the shape 80 % of the way between the notch and the
+        // panel: opening at fill 0.45, closing at fill 0.5. The text keeps
+        // the colours it rests with.
+        let rest = shape_for(Style::Notch, panel_kind(Page::Calendar, false, false));
+        let idle = shape_for(Style::Notch, ShapeKind::Idle);
+        let lerp = |a: f32, b: f32| a + (b - a) * 0.8;
+        let shape = ShapeRect { x: lerp(idle.x, rest.x), w: lerp(idle.w, rest.w), h: lerp(idle.h, rest.h), ..rest };
+        for (name, fill, closing) in [("opening", 0.45, false), ("closing", 0.5, true)] {
+            let mut r = renderer();
+            let dip = (rest.x + rest.w + 24.0, rest.y + rest.h + 24.0);
+            let raw = with_frame_tweaked(None, None, None, fill, |f| {
+                calendar(f);
+                f.page = Page::Calendar;
+                f.legibility = legibility(fill);
+                f.transit.fade_floor_h = idle.h;
+                if closing {
+                    f.view = leak(View::Idle);
+                    f.transit.leaving = Some(Page::Calendar);
+                    f.transit.content_alpha = 0.3;
+                } else {
+                    f.view = leak(View::Panel(Page::Calendar));
+                }
+            }, |frame| {
+                r.palette = frame.palette;
+                painted(&mut r, dip, |r| r.paint_island(Style::Notch, shape, frame).unwrap())
+            });
+            write(format!("calendar-{name}-light.png"), &over(&raw, light));
         }
     }
 
@@ -10161,6 +10466,158 @@ mod tests {
             .map(|i| rgb_at(&px, r.scale, area.x - 8.0 + i as f32, y))
             .map(|c| ((c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF)) / 3)
             .collect()
+    }
+
+    /// A mascot of `look` in a 40 dip square at (20, 4) on a see-through
+    /// island (white at `fill` alpha), with the see-through halo at `legible`
+    /// and, if given, the Gradasi bottom the coat sits on.
+    fn halo_shot(look: CatLook, expr: Expr, legible: f32, gradasi: Option<u32>) -> Px {
+        let mut r = renderer();
+        r.cat.set(look);
+        r.legible.set(legible);
+        if let Some(bottom) = gradasi {
+            r.notch_grad.set(Some(NotchGrad { y: 0.0, h: 48.0, top: 0x17120F, bottom }));
+            r.notch_halo.set(true);
+        }
+        let area = Rect { x: 20.0, y: 4.0, w: 40.0, h: 40.0 };
+        painted(&mut r, (80.0, 48.0), |r| {
+            r.set_color(0xFFFFFF, HALO_FILL);
+            let target = r.target.as_ref().unwrap();
+            unsafe { target.rt.FillRectangle(&d2d_rect(Rect { x: 0.0, y: 0.0, w: 80.0, h: 48.0 }), &target.brush) };
+            r.paint_robot_at(area, RobotFrame { expr, pose: Pose::default() }, 1.0);
+        })
+    }
+
+    const HALO_FILL: f32 = 0.3;
+
+    /// Where the island's fill alone shows in `shot` and how far (px) it is
+    /// from the nearest pixel the mascot itself covers (`bare`, no halo).
+    fn outside_the_mascot(bare: &Px) -> Vec<(usize, usize, f32)> {
+        let fill = 255.0 * HALO_FILL;
+        let inside: Vec<(usize, usize)> = (0..bare.h)
+            .flat_map(|y| (0..bare.w).map(move |x| (x, y)))
+            .filter(|&(x, y)| (bare.alpha(x, y) - fill).abs() > 2.0)
+            .collect();
+        assert!(inside.len() > 100, "the mascot is drawn");
+        (0..bare.h)
+            .flat_map(|y| (0..bare.w).map(move |x| (x, y)))
+            .filter(|&(x, y)| (bare.alpha(x, y) - fill).abs() <= 2.0)
+            .map(|(x, y)| {
+                let d = inside
+                    .iter()
+                    .map(|&(ix, iy)| (ix as f32 - x as f32).hypot(iy as f32 - y as f32))
+                    .fold(f32::MAX, f32::min);
+                (x, y, d)
+            })
+            .collect()
+    }
+
+    /// The mascots and expressions the see-through halo is checked on.
+    fn halo_cases() -> Vec<(CatLook, Expr)> {
+        use crate::theme::Mascot;
+        let corgi = CatLook { mascot: Mascot::Corgi, ..CatLook::default() };
+        vec![
+            (corgi, Expr::Idle),
+            (CatLook::default(), Expr::Idle),
+            (CatLook::default(), Expr::Typing),
+        ]
+    }
+
+    /// No box: far from the mascot's own outline the fill is as bare as ever.
+    fn assert_no_box(look: CatLook, expr: Expr, legible: f32, gradasi: Option<u32>) {
+        let bare = halo_shot(look, expr, 0.0, None);
+        let shot = halo_shot(look, expr, legible, gradasi);
+        let fill = 255.0 * HALO_FILL;
+        let mut far = 0;
+        for (x, y, d) in outside_the_mascot(&bare) {
+            if d >= 2.5 {
+                far += 1;
+                assert!((shot.alpha(x, y) - fill).abs() <= 2.0, "{:?} {expr:?}: dark at ({x}, {y}), {d} px out: {}", look.mascot, shot.alpha(x, y));
+            }
+        }
+        assert!(far > 500, "{far} pixels looked at");
+    }
+
+    /// An edge: right along the outline something darker than the fill.
+    fn assert_edge(look: CatLook, expr: Expr, legible: f32, gradasi: Option<u32>) -> f32 {
+        let bare = halo_shot(look, expr, 0.0, None);
+        let shot = halo_shot(look, expr, legible, gradasi);
+        let fill = 255.0 * HALO_FILL;
+        let darkest = outside_the_mascot(&bare)
+            .into_iter()
+            .filter(|&(_, _, d)| d <= 1.5)
+            .map(|(x, y, _)| shot.alpha(x, y) - fill)
+            .fold(0.0, f32::max);
+        assert!(darkest > 12.0, "{:?} {expr:?}: no edge, darkest +{darkest}", look.mascot);
+        darkest
+    }
+
+    /// Writes the corgi, the cat and the typing cat on a 30 % see-through
+    /// island over a light and a dark backdrop as `<mascot>-<expr>-<backdrop>.png`
+    /// into the folder `DI_MASCOT_SHOTS` names, 6 px to the dip, to look at
+    /// by eye. Nothing without it.
+    #[test]
+    #[ignore]
+    fn dump_see_through_mascots() {
+        let Ok(dir) = std::env::var("DI_MASCOT_SHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (look, expr) in halo_cases() {
+            for (name, backdrop) in [("light", 0xEDEDED), ("dark", 0x303840)] {
+                let mut r = renderer();
+                r.scale = 6.0;
+                r.cat.set(look);
+                r.legible.set(1.0);
+                let area = Rect { x: 8.0, y: 2.0, w: 40.0, h: 40.0 };
+                let px = painted(&mut r, (56.0, 44.0), |r| {
+                    let all = d2d_rect(Rect { x: 0.0, y: 0.0, w: 56.0, h: 44.0 });
+                    r.set_color(backdrop, 1.0);
+                    let target = r.target.as_ref().unwrap();
+                    unsafe { target.rt.FillRectangle(&all, &target.brush) };
+                    r.set_color(0x17120F, HALO_FILL);
+                    let target = r.target.as_ref().unwrap();
+                    unsafe { target.rt.FillRectangle(&all, &target.brush) };
+                    r.paint_robot_at(area, RobotFrame { expr, pose: Pose::default() }, 1.0);
+                });
+                let png = crate::screenshot::win::encode_png(px.w as u32, px.h as u32, &px.bgra).expect("a PNG");
+                std::fs::write(dir.join(format!("{:?}-{expr:?}-{name}.png", look.mascot).to_lowercase()), png).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn see_through_mascot_has_no_box() {
+        for (look, expr) in halo_cases() {
+            assert_no_box(look, expr, 1.0, None);
+        }
+    }
+
+    #[test]
+    fn see_through_mascot_gets_an_edge() {
+        for (look, expr) in halo_cases() {
+            assert_edge(look, expr, 1.0, None);
+        }
+    }
+
+    #[test]
+    fn edge_fades_with_the_opacity() {
+        for (look, expr) in halo_cases() {
+            // Half the strength, about half the edge (none at all at 0, as
+            // `halo_shot`'s bare shots show).
+            let (full, half) = (assert_edge(look, expr, 1.0, None), assert_edge(look, expr, 0.5, None));
+            assert!(half < full * 0.75, "{:?} {expr:?}: {half} vs {full}", look.mascot);
+        }
+    }
+
+    #[test]
+    fn gradient_light_coat_gets_an_edge_not_a_box() {
+        use crate::theme::{CorgiColor, Mascot};
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Krem, ..CatLook::default() };
+        assert!(notch_colour::needs_halo(look.head_rgb(), look.head_rgb(), look.rim().is_some()));
+        assert_no_box(look, Expr::Idle, 0.0, Some(look.head_rgb()));
+        assert_edge(look, Expr::Idle, 0.0, Some(look.head_rgb()));
     }
 
     #[test]

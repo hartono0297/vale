@@ -5079,13 +5079,10 @@ impl App {
         NotchSize::from_config(&self.config)
     }
 
-    /// The fill alpha `view` is drawn with at rest: solid for the open panel,
-    /// the configured one for the closed island and notices.
+    /// The fill alpha `view` is drawn with at rest (`fill_for_view`).
     fn view_fill(&self, view: &View) -> f32 {
-        match view {
-            View::Panel(_) => 1.0,
-            _ => notch_fill::fill_alpha(self.config.notch_fill, self.config.notch_opacity),
-        }
+        let gradient = self.notch_style() != NotchStyle::Plain;
+        fill_for_view(view, self.config.notch_fill, self.config.notch_opacity, gradient)
     }
 
     /// The surface fill's alpha at `now`: blended with the morph's eased
@@ -8191,6 +8188,8 @@ impl App {
                 // turns to or from the face where the shape stays.
                 self.refresh(now);
                 self.sync_peek_mix(now);
+                // Gradasi's panel rests on its own floor on Tembus.
+                self.sync_fill();
                 if !self.animating() {
                     self.draw(now);
                 }
@@ -10026,6 +10025,17 @@ unsafe fn saver_from(lparam: LPARAM) -> Option<bool> {
     let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref() }?;
     (setting.PowerSetting == GUID_POWER_SAVING_STATUS && setting.DataLength >= 1)
         .then(|| setting.Data[0] != 0)
+}
+
+/// The fill alpha `view` is drawn with at rest: the open panel's
+/// (`notch_fill::panel_fill_alpha`, kept above its floor on Tembus, a higher
+/// one when the panel draws Gradasi's gradient), the configured one for the
+/// closed island and notices.
+fn fill_for_view(view: &View, fill: crate::config::NotchFill, opacity_pct: u8, gradient: bool) -> f32 {
+    match view {
+        View::Panel(_) => notch_fill::panel_fill_alpha(fill, opacity_pct, gradient),
+        _ => notch_fill::fill_alpha(fill, opacity_pct),
+    }
 }
 
 /// The glass share at a morph's eased progress `eased` (`None` at rest),
@@ -12753,6 +12763,30 @@ mod tests {
             // The menu went: the panel lingers a moment, then closes as usual.
             assert_eq!(s.borrow().view(), View::Panel(Page::Shelf), "{m:?}");
         }
+    }
+
+    #[test]
+    fn the_open_panel_is_see_through_on_tembus_above_its_floor() {
+        use crate::config::NotchFill;
+        let panel = View::Panel(Page::ALL[0]);
+        for gradient in [false, true] {
+            assert_eq!(
+                fill_for_view(&panel, NotchFill::Transparent, 30, gradient),
+                notch_fill::panel_fill_alpha(NotchFill::Transparent, 30, gradient)
+            );
+            assert_eq!(fill_for_view(&panel, NotchFill::Solid, 30, gradient), 1.0);
+            assert_eq!(fill_for_view(&panel, NotchFill::Glass, 30, gradient), 1.0);
+            // The closed island keeps the slider's own alpha.
+            assert_eq!(
+                fill_for_view(&View::Idle, NotchFill::Transparent, 30, gradient),
+                notch_fill::fill_alpha(NotchFill::Transparent, 30)
+            );
+        }
+        // Gradasi's panel rests on its own, higher floor.
+        assert!(
+            fill_for_view(&panel, NotchFill::Transparent, 30, true)
+                > fill_for_view(&panel, NotchFill::Transparent, 30, false)
+        );
     }
 
     #[test]

@@ -503,7 +503,7 @@ keys! {
     NotchDefaultSize => "Ukuran bawaan", "Default size";
     NotchReset => "Atur ulang", "Reset";
     NotchFill => "Isi notch", "Notch fill";
-    NotchFillDesc => "Panel tetap solid", "The open panel stays solid";
+    NotchFillDesc => "Panel tetap terbaca", "The panel stays readable";
     NotchFillSolid => "Solid", "Solid";
     NotchFillTransparent => "Tembus", "See-through";
     NotchStyle => "Warna notch", "Notch colour";
