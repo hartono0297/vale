@@ -1923,6 +1923,7 @@ impl Settings {
             cat_dance: m.cat_dance,
             cat_face: self.cat_face,
             scroll: self.scroll,
+            search: None,
             lyrics: m.lyrics,
             shell: m.shell,
             cli_start: m.cli_start,

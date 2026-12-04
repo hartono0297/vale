@@ -1281,6 +1281,37 @@ pub struct Layout {
     pub tags: Vec<Text>,
     /// Progress bars (a model download): the track and how much is filled.
     pub bars: Vec<Bar>,
+    /// Every setting row as drawn, in order, for the search.
+    pub search_rows: Vec<RowEntry>,
+}
+
+/// One setting row as drawn: its card's title (as written, not uppercased),
+/// label, description (lines joined with " "; none for a chip or no desc)
+/// and the row's rect (card x/w, row top, row height), scrolled with the content.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowEntry {
+    pub card: Option<String>,
+    pub label: String,
+    pub desc: Option<String>,
+    pub rect: Rect,
+}
+
+/// One result as the results page shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchHit {
+    pub label: String,
+    pub desc: Option<String>,
+    pub place: String,
+    /// Byte range in `label`.
+    pub mark: Option<std::ops::Range<usize>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchView {
+    pub query: String,
+    pub hits: Vec<SearchHit>,
+    pub selected: usize,
+    pub scroll: f32,
 }
 
 /// A card Settings can be opened at (`settings::open_card`).
@@ -1592,6 +1623,8 @@ pub struct State<'a> {
     pub cat_face: CatFace,
     /// How far a section taller than the window is scrolled (clamped).
     pub scroll: f32,
+    /// The search results page (None = not searching).
+    pub search: Option<SearchView>,
     /// Synced lyrics in the notch.
     pub lyrics: bool,
     /// The CLI page's shell.
@@ -1822,6 +1855,10 @@ struct Builder<'a> {
     y: f32,
     /// The column for this window size.
     g: Geom,
+    /// The title of the card being filled, and of the next one (set by
+    /// `eyebrow`, taken by `card`), as written.
+    card_title: Option<String>,
+    next_title: Option<String>,
 }
 
 /// Where the content column goes for one window size, worked out once per
@@ -1870,6 +1907,7 @@ impl Builder<'_> {
             h,
         };
         self.l.cards.push(r);
+        self.card_title = self.next_title.take();
         self.y += h + CARD_GAP;
         r
     }
@@ -1898,6 +1936,7 @@ impl Builder<'_> {
             w,
             h: EYEBROW_H,
         };
+        self.next_title = Some(text(self.lang, key).to_owned());
         let label = text(self.lang, key).to_uppercase();
         self.text(rect, label, Font::Eyebrow, Tone::Secondary, Align::Left);
         self.y += EYEBROW_H + EYEBROW_GAP;
@@ -1947,6 +1986,21 @@ impl Builder<'_> {
         self.l.texts.len() - 1
     }
 
+    /// Notes a setting row for the search: `h` tall under `y`, across `card`.
+    fn record_row(&mut self, card: Rect, y: f32, h: f32, label: &str, desc: Option<&str>) {
+        self.l.search_rows.push(RowEntry {
+            card: self.card_title.clone(),
+            label: label.to_owned(),
+            desc: desc.map(str::to_owned),
+            rect: Rect {
+                x: card.x,
+                y,
+                w: card.w,
+                h,
+            },
+        });
+    }
+
     /// A row's label and description, left of `control_x`. With `chip`, the
     /// description is a status chip in its tone. Returns the description's
     /// index in `texts` (none for a chip).
@@ -1961,6 +2015,7 @@ impl Builder<'_> {
     ) -> Option<usize> {
         let x = card.x + INSET;
         let w = row_text_w(card, control_x);
+        self.record_row(card, y, ROW_H, &label, desc.as_ref().filter(|_| !chip).map(|d| d.0.as_str()));
         let Some((desc, tone)) = desc else {
             let rect = Rect {
                 x,
@@ -2012,6 +2067,7 @@ impl Builder<'_> {
     ) {
         let x = card.x + INSET;
         let w = row_text_w(card, control_x);
+        self.record_row(card, y, wrapped_row_h(lines.len()), &label, Some(&lines.join(" ")));
         let label_rect = Rect {
             x,
             y: y + 7.0,
@@ -2495,6 +2551,8 @@ pub fn layout_in(section: Section, s: &State, m: &dyn Measure, client: (f32, f32
         l: Layout::default(),
         y: FIRST_CARD_Y,
         g,
+        card_title: None,
+        next_title: None,
     };
     b.sidebar();
     b.l.title = Some(Text {
@@ -2585,6 +2643,9 @@ fn scroll(l: &mut Layout, scroll: f32, g: Geom) {
     }
     for (_, top) in &mut l.card_tops {
         *top += dy;
+    }
+    for r in &mut l.search_rows {
+        down(&mut r.rect);
     }
     for r in [
         &mut l.preview,
@@ -5474,6 +5535,14 @@ pub fn auto_row(v: &TranscriptView) -> (bool, Key) {
     }
 }
 
+/// The scroll that puts row `order` of an unscrolled layout one `ROW_H` below
+/// `VIEW_TOP`, clamped to 0..=scroll_max (0 when the section does not scroll).
+pub fn scroll_to_row(l: &Layout, order: usize) -> f32 {
+    l.search_rows.get(order).map_or(0.0, |r| {
+        (r.rect.y + l.scroll - VIEW_TOP - ROW_H).clamp(0.0, l.scroll_max)
+    })
+}
+
 /// The scroll that puts `card`'s eyebrow where the first card of a section
 /// starts, kept in range (the end of the section stops it). 0 when the
 /// layout has no such card.
@@ -6879,6 +6948,7 @@ mod tests {
                             CatFace::Idle
                         },
                         scroll: 0.0,
+                        search: None,
                         lyrics: !locked,
                         shell: if locked {
                             Shell::Cmd
@@ -8953,6 +9023,8 @@ mod tests {
                     l: Layout::default(),
                     y: FIRST_CARD_Y,
                     g: Geom::new((CLIENT_W, CLIENT_H)),
+                    card_title: None,
+                    next_title: None,
                 };
                 mascot_play_card_for(&mut b, &s, ready);
                 let (desc, enabled) = mascot_play_row(&b.l, lang);
@@ -8998,6 +9070,8 @@ mod tests {
             l: Layout::default(),
             y: FIRST_CARD_Y,
             g: Geom::new((CLIENT_W, CLIENT_H)),
+            card_title: None,
+            next_title: None,
         };
         mascot_play_card_for(&mut b, s, ready);
         b.l
@@ -9259,6 +9333,8 @@ mod tests {
             l: Layout::default(),
             y: 0.0,
             g: Geom::new((CLIENT_W, CLIENT_H)),
+            card_title: None,
+            next_title: None,
         };
         assert_eq!(b.wrap("a b", Font::Desc, 1.0), ["a", "b"]);
         assert_eq!(b.wrap("a b", Font::Desc, 100.0), ["a b"]);
@@ -13716,6 +13792,45 @@ mod tests {
         assert_eq!(text(Lang::En, Key::NotchFill), "Notch fill");
         assert_eq!(text(Lang::En, Key::NotchFillTransparent), "See-through");
         assert_eq!(text(Lang::Id, Key::NotchOpacity), "Opasitas");
+    }
+
+    #[test]
+    fn every_row_is_recorded_with_its_card_title() {
+        for lang in [Lang::Id, Lang::En] {
+            let s = base_for(lang);
+            let l = layout(Section::Appearance, &s, &Estimate);
+            let font = l
+                .search_rows
+                .iter()
+                .find(|r| r.label == text(lang, Key::UiFont))
+                .unwrap();
+            assert_eq!(font.card.as_deref(), Some(text(lang, Key::GroupIsland)));
+            assert!(l.search_rows.iter().all(|r| !r.label.is_empty()));
+        }
+    }
+
+    #[test]
+    fn search_rows_scroll_with_the_content() {
+        let mut s = base_for(Lang::Id);
+        let top = layout(Section::Features, &s, &Estimate).search_rows[0].rect.y;
+        s.scroll = 40.0;
+        assert_eq!(
+            layout(Section::Features, &s, &Estimate).search_rows[0].rect.y,
+            top - 40.0
+        );
+    }
+
+    #[test]
+    fn scroll_to_row_brings_a_far_row_into_the_viewport() {
+        let s = base_for(Lang::Id);
+        let l = layout(Section::Features, &s, &Estimate);
+        let last = l.search_rows.len() - 1;
+        let to = scroll_to_row(&l, last);
+        assert!(to > 0.0 && to <= l.scroll_max);
+        let v = l.viewport.unwrap();
+        let r = l.search_rows[last].rect;
+        assert!(r.y - to >= v.y && r.y - to + r.h <= v.y + v.h);
+        assert_eq!(scroll_to_row(&layout(Section::General, &s, &Estimate), 0), 0.0);
     }
 
     fn base_for(lang: Lang) -> State<'static> {
