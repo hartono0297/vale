@@ -87,14 +87,19 @@ pub(crate) fn tell_text(outcome: OcrOutcome) {
 /// worker thread and tells the sink.
 #[allow(dead_code)]
 pub fn spawn_read(base: Arc<Shot>, doc: Vec<Annotation>) {
-    let _ = std::thread::Builder::new().name("vale-ocr".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("vale-ocr".into()).spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let outcome = match input_pixels(&base, &doc) {
-            Some(bgra) => read_text(base.w, base.h, &bgra),
-            None => OcrOutcome::Failed,
-        };
-        tell_text(outcome);
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match input_pixels(&base, &doc) {
+                Some(bgra) => read_text(base.w, base.h, &bgra),
+                None => OcrOutcome::Failed,
+            }
+        }));
+        tell_text(read.unwrap_or(OcrOutcome::Failed));
     });
+    if spawned.is_err() {
+        tell_text(OcrOutcome::Failed);
+    }
 }
 
 /// The bytes the engine reads: the rendered picture, not the bare base.
@@ -217,8 +222,8 @@ mod tests {
         assert_eq!(fit_within(800, 600, 2600), (800, 600));
         assert_eq!(fit_within(5200, 1000, 2600), (2600, 500));
         assert_eq!(fit_within(1000, 7800, 2600), (333, 2600));
-        let px = shrink_bgra(4, 2, &[7u8; 32], (2, 1));
-        assert_eq!(px.len(), 2 * 1 * 4);
+        let src: Vec<u8> = (0..8u8).flat_map(|i| [i; 4]).collect();
+        assert_eq!(shrink_bgra(4, 2, &src, (2, 1)), [0, 0, 0, 0, 2, 2, 2, 2]);
     }
     #[test]
     fn telling_without_a_sink_does_nothing() {
