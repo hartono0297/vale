@@ -25,7 +25,7 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1Brush, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
@@ -138,6 +138,10 @@ pub struct Scene<'a> {
     /// The sidebar selection, in section indexes (fractional while it slides).
     pub nav_pos: f32,
     pub section: Section,
+    /// The results page covers the section: no sidebar item is selected.
+    pub searching: bool,
+    /// The row just opened from the search, ringed (laid out and scrolled).
+    pub ring: Option<Rect>,
     /// Section crossfade: content opacity and its upward offset.
     pub content_alpha: f32,
     pub content_dy: f32,
@@ -555,6 +559,19 @@ impl Painter<'_> {
     }
 
     fn draw_str(&self, s: &str, style: TextStyle, r: Rect, rgb: u32, a: f32) {
+        self.draw_marked(s, style, r, rgb, a, None);
+    }
+
+    /// `draw_str` with the bytes `mark` of `s` in bold (a search match).
+    fn draw_marked(
+        &self,
+        s: &str,
+        style: TextStyle,
+        r: Rect,
+        rgb: u32,
+        a: f32,
+        mark: Option<&std::ops::Range<usize>>,
+    ) {
         if s.is_empty() || r.w <= 0.0 {
             return;
         }
@@ -564,6 +581,15 @@ impl Painter<'_> {
         let Ok(layout) = self.gfx.line(&wide, style, r.w, r.h) else {
             return;
         };
+        if let Some((start, length)) = mark.and_then(|m| utf16_range(s, m)) {
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: start,
+                length,
+            };
+            unsafe {
+                let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
+            }
+        }
         self.set(rgb, a);
         unsafe {
             self.rt.DrawTextLayout(
@@ -648,16 +674,28 @@ impl Painter<'_> {
             return;
         }
         let sel = self.selection();
+        if let Some((_, r)) = l.fields.iter().find(|(f, _)| *f == Field::Search) {
+            self.field(*r, s.focused == Some(Field::Search));
+            self.icon(Icon::Search, l.search_glyph, 16.0, self.p.secondary, 1.0, false);
+            if let Some(x) = l.search_clear {
+                if s.hover == Some(Hit::SearchClear) {
+                    self.fill_round(x, CONTROL_RADIUS, sel, 1.0);
+                }
+                self.icon(Icon::X, x, 12.0, self.p.secondary, 1.0, false);
+            }
+        }
         for n in &l.nav {
-            let selected = n.section == s.section;
+            let selected = !s.searching && n.section == s.section;
             if !selected && s.hover == Some(Hit::Nav(n.section)) {
                 let a = if s.pressed == s.hover { 0.8 } else { 0.5 };
                 self.fill_round(n.pill, CONTROL_RADIUS, sel, a);
             }
         }
         // The selection slides between rows.
-        let pill = rect_at(&l.nav.iter().map(|n| n.pill).collect::<Vec<_>>(), s.nav_pos);
-        self.fill_round(pill, CONTROL_RADIUS, sel, 1.0);
+        if !s.searching {
+            let pill = rect_at(&l.nav.iter().map(|n| n.pill).collect::<Vec<_>>(), s.nav_pos);
+            self.fill_round(pill, CONTROL_RADIUS, sel, 1.0);
+        }
         let style = self.style(Font::Nav, Align::Left);
         for n in &l.nav {
             self.icon(n.section.icon(), n.glyph, 16.0, self.p.text, 1.0, true);
@@ -769,7 +807,28 @@ impl Painter<'_> {
         if let Some(r) = l.note_glyph {
             self.icon(Icon::Info, r, 14.0, self.p.secondary, 1.0, true);
         }
+        // The keyboard-selected result and the one under the pointer.
+        let hovered = match s.hover {
+            Some(Hit::SearchResult(i)) => l.controls.iter().find_map(|c| match c {
+                Control::Area {
+                    hit: Hit::SearchResult(j),
+                    rect,
+                } if *j == i => Some(*rect),
+                _ => None,
+            }),
+            _ => None,
+        };
+        for r in l.selected_row.into_iter().chain(hovered) {
+            let inset = Rect {
+                x: r.x + 4.0,
+                y: r.y + 2.0,
+                w: r.w - 8.0,
+                h: r.h - 4.0,
+            };
+            self.fill_round(inset, CONTROL_RADIUS, self.selection(), 0.7);
+        }
         for (i, t) in l.texts.iter().enumerate() {
+            let mark = l.marks.iter().find(|(at, _)| *at == i).map(|(_, m)| m);
             match s.hover {
                 // The accent row names the swatch under the pointer.
                 Some(Hit::Accent(a)) if l.accent_desc == Some(i) => {
@@ -777,7 +836,13 @@ impl Painter<'_> {
                     let style = self.style(t.font, t.align);
                     self.draw_str(name, style, t.rect, self.p.text, 1.0);
                 }
-                _ => self.text(t),
+                _ => match mark {
+                    Some(m) => {
+                        let style = self.style(t.font, t.align);
+                        self.draw_marked(&t.text, style, t.rect, self.tone(t.tone), 1.0, Some(m));
+                    }
+                    None => self.text(t),
+                },
             }
         }
         for chip in &l.chips {
@@ -789,7 +854,8 @@ impl Painter<'_> {
         for bar in &l.bars {
             self.bar(*bar);
         }
-        for (field, r) in &l.fields {
+        // The sidebar's search field is drawn with the sidebar.
+        for (field, r) in l.fields.iter().filter(|(f, _)| *f != Field::Search) {
             self.field(*r, s.focused == Some(*field));
         }
         for c in &l.controls {
@@ -941,6 +1007,11 @@ impl Painter<'_> {
                     }
                 }
             }
+        }
+        // The row a search result just opened.
+        if let Some(r) = s.ring {
+            self.set(self.p.accent, 1.0);
+            self.outline(r, CONTROL_RADIUS, 1.5);
         }
     }
 
@@ -2452,6 +2523,14 @@ pub(super) fn draw_segment_track(
     pen.outline(track, CONTROL_RADIUS, 1.0);
 }
 
+/// The bytes `r` of `s` as UTF-16 `(start, length)`; `None` when they do not
+/// fall on characters.
+fn utf16_range(s: &str, r: &std::ops::Range<usize>) -> Option<(u32, u32)> {
+    let before = s.get(..r.start)?.encode_utf16().count();
+    let inside = s.get(r.clone())?.encode_utf16().count();
+    Some((before as u32, inside as u32))
+}
+
 /// `(start, length)` of each run of ASCII digits in UTF-16 `text`.
 fn digit_runs(text: &[u16]) -> Vec<(u32, u32)> {
     let mut runs = Vec::new();
@@ -2707,6 +2786,15 @@ pub(super) fn line_format(
 mod tests {
     use super::*;
     use crate::ui::glass;
+
+    #[test]
+    fn a_byte_range_becomes_utf16_positions() {
+        // "é" is two bytes and one UTF-16 unit; "😀" four and two.
+        assert_eq!(utf16_range("café lirik", &(6..11)), Some((5, 5)));
+        assert_eq!(utf16_range("😀 ab", &(5..7)), Some((3, 2)));
+        assert_eq!(utf16_range("café", &(4..5)), None, "inside a character");
+        assert_eq!(utf16_range("ab", &(1..9)), None, "past the end");
+    }
 
     /// The preview's Gradasi checks the accent on the bottom colour as the
     /// notch does (`gradient_palette`); Polos keeps the palette as it is.

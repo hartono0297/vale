@@ -43,7 +43,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_A, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_TAB,
+    VK_A, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_TAB,
     VK_UP,
 };
 use windows::Win32::UI::Shell::{
@@ -77,10 +77,12 @@ use super::settings_layout::{
     CLIENT_H, CLIENT_W, CanvasPress, CardId, CatFace, Control, DragView, EditView, Field,
     GUIDE_URL, GoogleState, Group, Hit, Layout, List, MonitorRow, REPO_URL, ROW_H, RejectMsg,
     ReorderRow, Section, SliderId, State, TileForm, Tone, TranscriptView, UpdateRow,
-    MonitorPick, battery_step, canvas_drag, canvas_press, card_scroll, hit_tip, monitor_tip,
+    MonitorPick, SearchHit, SearchView, battery_step, canvas_drag, canvas_press, card_scroll, hit_tip, monitor_tip,
+    scroll_to_row, search_scroll_for,
     clip_items_step, disk_warn_step, drag_scroll_speed, drop_index, layout_in, monitor_choice,
     notif_items_step, ram_warn_step, scroll_by, shot_secs_step, slider_value,
 };
+use super::settings_search::{self, Entry};
 use super::settings_window::{Rc, clamp_min, mostly_visible, workspace_to_screen};
 use crate::arrange::{self, ArrangeSettings, CustomTemplate, Node, SavedArrangement};
 use crate::calendar::CalStatus;
@@ -797,6 +799,9 @@ const TIMER_TILE_NOTE: usize = 4;
 /// Scrolls the content while a row is dragged near the top or bottom edge;
 /// runs only while it scrolls.
 const TIMER_DRAG_SCROLL: usize = 5;
+/// One-shot: the ring round an opened search result goes.
+const TIMER_SEARCH_RING: usize = 6;
+const SEARCH_RING_MS: u32 = 1200;
 const DRAG_SCROLL_MS: u32 = 16;
 /// A tick after a stall scrolls for at most this long.
 const DRAG_SCROLL_MAX_DT: Duration = Duration::from_millis(50);
@@ -807,6 +812,7 @@ const ID_CLIENT_ID: i32 = 101;
 const ID_CLIENT_SECRET: i32 = 102;
 const ID_TILE_NAME: i32 = 103;
 const ID_TILE_TARGET: i32 = 104;
+const ID_SEARCH: i32 = 105;
 const SUBCLASS_ID: usize = 1;
 /// Upward offset the new section's content starts from.
 const CONTENT_RISE: f32 = 6.0;
@@ -907,6 +913,8 @@ struct Edits {
     secret: HWND,
     name: HWND,
     target: HWND,
+    /// The sidebar's search field.
+    search: HWND,
     font: HFONT,
     /// Text line height of `font`, in physical pixels.
     line_h: i32,
@@ -915,8 +923,8 @@ struct Edits {
 }
 
 impl Edits {
-    fn hwnds(&self) -> [HWND; 4] {
-        [self.id, self.secret, self.name, self.target]
+    fn hwnds(&self) -> [HWND; 5] {
+        [self.id, self.secret, self.name, self.target, self.search]
     }
 
     /// The field Tab goes to from `edit`: the other of its pair.
@@ -1047,6 +1055,17 @@ struct Settings {
     arrange_edit: Option<ArrangeEdit>,
     /// Widget shows the Catatan tempel page (window state, not saved; reset on leaving the section).
     sticky_page: bool,
+    /// The results page while the search field has text. It covers the
+    /// section without leaving it; the section's own `scroll` is kept apart.
+    search: Option<SearchView>,
+    /// Every row of every section, built on the first query and dropped when
+    /// the model changes.
+    search_index: Option<Vec<Entry>>,
+    /// The entry in `search_index` behind each of `search`'s hits.
+    search_found: Vec<usize>,
+    /// The ring round a result just opened: its section, whether it is on the
+    /// Catatan tempel page, and the row's order on that page.
+    ring: Option<(Section, bool, usize)>,
     /// What the Rekaman card's device rows show (`rec_device_labels`), read
     /// when the window opens and when a choice or the language changes.
     rec_devices: [String; 2],
@@ -1533,6 +1552,10 @@ pub fn open(owner: HWND, model: Model, section: Option<Section>) -> Result<HWND>
         drag: None,
         arrange_edit: None,
         sticky_page: false,
+        search: None,
+        search_index: None,
+        search_found: Vec::new(),
+        ring: None,
         rec_devices,
         transcript_choose: false,
         transcript_confirm: None,
@@ -1637,12 +1660,15 @@ fn create_edits(parent: HWND, instance: HINSTANCE, dpi: u32, model: &Model) -> O
     );
     let name = make(ID_TILE_NAME, "", 0, w!("Gmail"), LABEL_MAX);
     let target = make(ID_TILE_TARGET, "", 0, cue_for(CustomKind::App), TARGET_MAX);
-    match (id, secret, name, target) {
-        (Some(id), Some(secret), Some(name), Some(target)) => Some(Edits {
+    let hint = HSTRING::from(text(model.lang, Key::SettingsSearchHint));
+    let search = make(ID_SEARCH, "", 0, PCWSTR(hint.as_ptr()), 0);
+    match (id, secret, name, target, search) {
+        (Some(id), Some(secret), Some(name), Some(target), Some(search)) => Some(Edits {
             id,
             secret,
             name,
             target,
+            search,
             font,
             line_h: line_height(parent, font),
             brush: unsafe { CreateSolidBrush(colorref(0)) },
@@ -1695,6 +1721,7 @@ pub fn update(model: Model) {
             let _ = SetWindowTextW(hwnd, &HSTRING::from(text(lang, Key::SettingsTitle)));
         }
         set_name_cue();
+        set_search_cue();
     }
     for (edit, value) in changes.fields {
         unsafe {
@@ -1924,7 +1951,7 @@ impl Settings {
             cat_dance: m.cat_dance,
             cat_face: self.cat_face,
             scroll: self.scroll,
-            search: None,
+            search: self.search.clone(),
             lyrics: m.lyrics,
             shell: m.shell,
             cli_start: m.cli_start,
@@ -1995,16 +2022,24 @@ impl Settings {
     fn relayout(&mut self) {
         let l = layout_in(self.section, &self.state(), &self.gfx, self.client);
         // The layout keeps the scroll in range (a language change can move it).
-        self.scroll = l.scroll;
+        match &mut self.search {
+            Some(v) => v.scroll = l.scroll,
+            None => self.scroll = l.scroll,
+        }
         self.layout = l;
         self.invalidate();
     }
 
     /// The wheel over a section taller than the window scrolls it.
     fn on_wheel(&mut self, delta: i32) {
-        let scroll = scroll_by(self.scroll, delta, self.layout.scroll_max);
-        if scroll != self.scroll {
-            self.scroll = scroll;
+        self.clear_ring();
+        let now = self.search.as_ref().map_or(self.scroll, |v| v.scroll);
+        let scroll = scroll_by(now, delta, self.layout.scroll_max);
+        if scroll != now {
+            match &mut self.search {
+                Some(v) => v.scroll = scroll,
+                None => self.scroll = scroll,
+            }
             // What was under the pointer moved away.
             self.hover = None;
             // A row in hand stays under the pointer: it takes the place the
@@ -2054,9 +2089,12 @@ impl Settings {
             (Field::ClientSecret, e.secret),
             (Field::TileName, e.name),
             (Field::TileTarget, e.target),
+            (Field::Search, e.search),
         ]
         .into_iter()
         .map(|(field, edit)| {
+            // The sidebar field never scrolls or fades with the content.
+            let sidebar = field == Field::Search;
             let rect = self
                 .layout
                 .fields
@@ -2064,12 +2102,21 @@ impl Settings {
                 .find(|(f, _)| *f == field)
                 // A field scrolled partly under the title or past the
                 // bottom hides: a native control is not clipped.
-                .filter(|(_, r)| view.is_none_or(|v| r.y >= v.y && r.bottom() <= v.bottom()))
-                .filter(|_| !fading)
+                .filter(|(_, r)| {
+                    sidebar || view.is_none_or(|v| r.y >= v.y && r.bottom() <= v.bottom())
+                })
+                .filter(|_| sidebar || !fading)
                 .map(|(_, r)| {
                     let px = |v: f32| (v * s).round() as i32;
-                    let left = px(r.x + 10.0);
-                    let right = px(r.right() - 10.0);
+                    // The text sits between the magnifier and the ✕.
+                    let (inset_l, inset_r) = if sidebar {
+                        let clear = self.layout.search_clear.map_or(r.right() - 10.0, |c| c.x - 2.0);
+                        (self.layout.search_glyph.right() + 6.0 - r.x, r.right() - clear)
+                    } else {
+                        (10.0, 10.0)
+                    };
+                    let left = px(r.x + inset_l);
+                    let right = px(r.right() - inset_r);
                     let mid = px(r.y + r.h / 2.0);
                     RECT {
                         left,
@@ -2336,8 +2383,124 @@ impl Settings {
                 }
             }
         }
+        // A changed setting can change a description: the rows are read again.
+        self.search_index = None;
+        if let Some(v) = self.search.take() {
+            let (hits, found) = self.find_hits(&v.query);
+            let selected = v.selected.min(hits.len().saturating_sub(1));
+            self.search_found = found;
+            self.search = Some(SearchView { hits, selected, ..v });
+        }
         self.start_clock();
         changes
+    }
+
+    /// The hits for `query` and the index entry behind each; the index is
+    /// built on first use.
+    fn find_hits(&mut self, query: &str) -> (Vec<SearchHit>, Vec<usize>) {
+        if self.search_index.is_none() {
+            let built = settings_search::build_index(&self.state(), &self.gfx);
+            self.search_index = Some(built);
+        }
+        let index = self.search_index.as_deref().unwrap_or_default();
+        let found = settings_search::find(index, query);
+        let hits = found
+            .iter()
+            .map(|&i| settings_search::hit(&index[i], query))
+            .collect();
+        (hits, found)
+    }
+
+    /// The search field's text changed: the results page shows for a
+    /// non-blank query, and the section comes back as it was for a blank one.
+    fn on_search_changed(&mut self) {
+        let query = self.field_text[Field::Search.index()].trim().to_owned();
+        self.hover = None;
+        if query.is_empty() {
+            self.search = None;
+            self.search_found.clear();
+            return;
+        }
+        let (hits, found) = self.find_hits(&query);
+        self.search_found = found;
+        self.search = Some(SearchView {
+            query,
+            hits,
+            selected: 0,
+            scroll: 0.0,
+        });
+    }
+
+    /// A key of the results page (the field's or the window's): Up and Down
+    /// move the selection and keep it in view.
+    fn search_step(&mut self, key: u16) -> SearchKey {
+        let Some(v) = &mut self.search else {
+            return SearchKey::Ignore;
+        };
+        let k = search_key(v, key);
+        if k == SearchKey::Moved {
+            v.scroll = search_scroll_for(&self.layout, v.selected, v.scroll);
+            self.relayout();
+        }
+        k
+    }
+
+    /// Opens result `i`: the cleanup of leaving its section (also when it is
+    /// the one shown), then the section (and Catatan tempel page) with the row
+    /// in view and a ring on it. The caller empties the field and takes the
+    /// keyboard back. The section it opened, or `None` for a stale `i`.
+    fn open_result(&mut self, i: usize) -> Option<Section> {
+        let entry = self.search_index.as_ref()?.get(*self.search_found.get(i)?)?;
+        let (section, sticky, order) = (entry.section, entry.sticky, entry.order);
+        self.search = None;
+        self.search_found.clear();
+        self.field_text[Field::Search.index()].clear();
+        let now = Instant::now();
+        if section != self.section {
+            self.anims.nav = Some(Tween::toward(
+                self.anims.nav,
+                self.section.index() as f32,
+                section.index() as f32,
+                now,
+            ));
+        }
+        self.anims.content = Some(Tween {
+            from: 0.0,
+            to: 1.0,
+            start: now,
+        });
+        self.leave_section_state(section);
+        self.section = section;
+        self.sticky_page = section == Section::Widgets && sticky;
+        // The scroll comes from the section laid out at its top.
+        self.relayout();
+        self.scroll = scroll_to_row(&self.layout, order);
+        self.relayout();
+        self.ring = Some((section, self.sticky_page, order));
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_SEARCH_RING, SEARCH_RING_MS, None);
+        }
+        self.start_clock();
+        Some(section)
+    }
+
+    /// The ring round the opened row goes (its timer, a click, the wheel or a
+    /// section change).
+    fn clear_ring(&mut self) {
+        if self.ring.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_RING);
+            }
+            self.invalidate();
+        }
+    }
+
+    /// The row to ring, in the layout as it is now.
+    fn ring_rect(&self) -> Option<super::settings_layout::Rect> {
+        let (section, sticky, order) = self.ring?;
+        (self.search.is_none() && section == self.section && sticky == self.sticky_page)
+            .then(|| self.layout.search_rows.get(order).map(|r| r.rect))
+            .flatten()
     }
 
     fn start_clock(&mut self) {
@@ -2406,6 +2569,8 @@ impl Settings {
                 .nav
                 .map_or(self.section.index() as f32, |t| t.value(now)),
             section: self.section,
+            searching: self.search.is_some(),
+            ring: self.ring_rect(),
             content_alpha: content,
             content_dy: (1.0 - content) * CONTENT_RISE,
             segments: self
@@ -2849,6 +3014,9 @@ impl Settings {
         let post = |a: Action| vec![After::Post(a)];
         let after = match hit {
             Hit::Nav(section) => vec![After::Section(section)],
+            Hit::SearchField => vec![After::FocusSearch],
+            Hit::SearchClear => vec![After::ClearSearch],
+            Hit::SearchResult(i) => vec![After::OpenResult(i)],
             Hit::Style(v) if v != m.style => post(Action::Style(v)),
             Hit::Accent(v) if v != m.accent => post(Action::Accent(v)),
             Hit::Surface(v) if v != m.surface => post(Action::Surface(v)),
@@ -3331,11 +3499,7 @@ impl Settings {
             | Hit::ShotIgnore(_)
             | Hit::ShotTool(_)
             | Hit::ShotAfterCapture(_)
-            | Hit::NotifToastStyle(_)
-            // Task 5 wires the search.
-            | Hit::SearchField
-            | Hit::SearchClear
-            | Hit::SearchResult(_) => Vec::new(),
+            | Hit::NotifToastStyle(_) => Vec::new(),
         };
         self.relayout();
         after
@@ -3461,6 +3625,16 @@ impl Settings {
             to: 1.0,
             start: now,
         });
+        self.leave_section_state(section);
+        self.section = section;
+        self.start_clock();
+        true
+    }
+
+    /// What leaving the section for `to` drops (`to` may be the one shown:
+    /// opening a search result cleans up the same way): the editor, the
+    /// Catatan tempel page, a pending import, a recording, the scroll.
+    fn leave_section_state(&mut self, to: Section) {
         // Susun's template editor lives on Fitur and borrows the shortcut
         // form's Nama field: leaving Fitur closes it, as Batal would.
         if self.section == Section::Features {
@@ -3470,20 +3644,18 @@ impl Settings {
             self.sticky_page = false;
         }
         // A checked import file does not wait on another section.
-        if let Some(cancel) =
-            import_cancel_on_leave(self.section, Some(section), &self.model.transfer)
-        {
+        // Opening a row of Tentang from Tentang cancels it too.
+        let leaving = (to != self.section || to != Section::About).then_some(to);
+        if let Some(cancel) = import_cancel_on_leave(self.section, leaving, &self.model.transfer) {
             post_action(self.owner, cancel);
         }
         // A recording stops, and a refusal's red text goes, with the section.
         self.cancel_recording();
         self.hotkey_error = None;
-        self.section = section;
+        self.clear_ring();
         self.scroll = 0.0;
         self.focused = None;
         self.hover = None;
-        self.start_clock();
-        true
     }
 
     // ---- Recording a hotkey ----
@@ -3700,6 +3872,12 @@ enum After {
     SetName(String),
     /// The sticky note templates, as a native menu at this screen point.
     TemplateMenu(i32, i32, Lang),
+    /// The search field takes the keyboard, its text selected.
+    FocusSearch,
+    /// The ✕: the search field empties and keeps the keyboard.
+    ClearSearch,
+    /// Result `i` of the results page opens.
+    OpenResult(usize),
 }
 
 fn run_after(hwnd: HWND, owner: HWND, after: Vec<After>) {
@@ -3715,6 +3893,16 @@ fn run_after(hwnd: HWND, owner: HWND, after: Vec<After>) {
             },
             After::Browse => browse(hwnd),
             After::SetName(text) => set_name_text(&text),
+            After::FocusSearch => focus_search(),
+            After::ClearSearch => {
+                clear_search_text();
+                if let Some(edit) = search_edit() {
+                    unsafe {
+                        let _ = SetFocus(Some(edit));
+                    }
+                }
+            }
+            After::OpenResult(i) => open_search_result(hwnd, i),
             After::TemplateMenu(x, y, lang) => {
                 let at = windows::Win32::Foundation::POINT { x, y };
                 if let Some(t) = crate::widgets::host::template_menu(hwnd, at, lang) {
@@ -3843,6 +4031,114 @@ fn set_cue(kind: CustomKind) {
     if let Some((_, target)) = tile_edits() {
         send(target, EM_SETCUEBANNER, 0, cue_for(kind).0 as isize);
     }
+}
+
+fn search_edit() -> Option<HWND> {
+    with(|st| st.edits.as_ref().map(|e| e.search)).flatten()
+}
+
+/// The search field's hint, in the language shown.
+fn set_search_cue() {
+    let Some((edit, lang)) = with(|st| st.edits.as_ref().map(|e| (e.search, st.model.lang)))
+        .flatten()
+    else {
+        return;
+    };
+    let cue = HSTRING::from(text(lang, Key::SettingsSearchHint));
+    send(edit, EM_SETCUEBANNER, 0, cue.as_ptr() as isize);
+}
+
+/// Ctrl+F, or a click on the magnifier: the search field takes the keyboard
+/// with its text selected. A hotkey recording in progress stops first.
+fn focus_search() {
+    with(|st| st.cancel_recording());
+    if let Some(edit) = search_edit() {
+        unsafe {
+            let _ = SetFocus(Some(edit));
+        }
+        send(edit, EM_SETSEL, 0, -1);
+    }
+}
+
+/// Empties the search field (its `EN_CHANGE` brings the section back).
+fn clear_search_text() {
+    if let Some(edit) = search_edit() {
+        unsafe {
+            let _ = SetWindowTextW(edit, &HSTRING::new());
+        }
+    }
+}
+
+/// Opens result `i`, empties the field and gives the keyboard to the window
+/// (not the field), so the arrow keys and Enter do not act on a stale search.
+fn open_search_result(hwnd: HWND, i: usize) {
+    let was = with(|st| st.section);
+    let Some(Some(to)) = with(|st| st.open_result(i)) else {
+        return;
+    };
+    clear_search_text();
+    // Fitur reuses the own-shortcut form's Nama field, as `set_section` knows.
+    if was == Some(Section::Features) || to == Section::Features {
+        reset_form();
+        set_name_cue();
+    }
+    unsafe {
+        let _ = SetFocus(Some(hwnd));
+    }
+    relayout_and_place();
+}
+
+/// What a key does on the results page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchKey {
+    /// The selection moved (or stayed at an end).
+    Moved,
+    Open(usize),
+    /// Esc with a query: the field empties.
+    Clear,
+    /// Esc with nothing typed: the window closes.
+    Close,
+    Ignore,
+}
+
+/// Up and Down move the selected result (clamped, no wrap), Enter opens it,
+/// Esc clears the query or, with none, closes.
+fn search_key(v: &mut SearchView, key: u16) -> SearchKey {
+    if key == VK_ESCAPE.0 {
+        return if v.query.trim().is_empty() {
+            SearchKey::Close
+        } else {
+            SearchKey::Clear
+        };
+    }
+    let Some(last) = v.hits.len().checked_sub(1) else {
+        return SearchKey::Ignore;
+    };
+    if key == VK_DOWN.0 {
+        v.selected = (v.selected + 1).min(last);
+        SearchKey::Moved
+    } else if key == VK_UP.0 {
+        v.selected = v.selected.saturating_sub(1).min(last);
+        SearchKey::Moved
+    } else if key == VK_RETURN.0 {
+        SearchKey::Open(v.selected.min(last))
+    } else {
+        SearchKey::Ignore
+    }
+}
+
+/// A key while results show; false when the page has no use for it.
+fn on_search_key(hwnd: HWND, key: u16) -> bool {
+    match with(|st| st.search_step(key)) {
+        Some(SearchKey::Open(i)) => open_search_result(hwnd, i),
+        Some(SearchKey::Clear) => clear_search_text(),
+        Some(SearchKey::Close) => unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        },
+        Some(SearchKey::Moved) => {}
+        Some(SearchKey::Ignore) | None => return false,
+    }
+    true
 }
 
 /// "Pilih…": the file (an app) or folder dialog; what it picks goes in the
@@ -4153,6 +4449,11 @@ fn shell_open(target: &str) {
 }
 
 fn set_section(hwnd: HWND, section: Section) {
+    // Going to a section while searching ends the search (the same section
+    // included: the field just empties).
+    if with(|st| st.search.is_some()) == Some(true) {
+        clear_search_text();
+    }
     let was = with(|st| st.section);
     if with(|st| st.switch_section(section)) == Some(true) {
         // Fitur reuses the own-shortcut form's Nama field for the excluded
@@ -4240,6 +4541,7 @@ fn on_button_down(hwnd: HWND, lparam: LPARAM) {
         return;
     }
     let hit = with(|st| {
+        st.clear_ring();
         st.pressed = st.hit_at(lparam);
         // A press anywhere but on the field being recorded ends the
         // recording; the click itself still does what it would.
@@ -4348,6 +4650,13 @@ fn on_key(hwnd: HWND, key: u16) -> bool {
     if key == VK_ESCAPE.0 && cancel_drag() {
         return true;
     }
+    if key == VK_F.0 && key_down(VK_CONTROL.0) {
+        focus_search();
+        return true;
+    }
+    if on_search_key(hwnd, key) {
+        return true;
+    }
     if key == VK_ESCAPE.0 {
         unsafe {
             let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -4359,15 +4668,9 @@ fn on_key(hwnd: HWND, key: u16) -> bool {
     } else if key == VK_UP.0 {
         -1
     } else if key == VK_TAB.0 {
-        // Tab from the window goes to the first field, when it shows.
-        let first = with(|st| match st.section {
-            Section::Integrations => st.edits.as_ref().map(|e| e.id),
-            Section::Panel if st.tile_form.is_some() => st.edits.as_ref().map(|e| e.name),
-            // The excluded apps' field (the form's Nama input, reused).
-            Section::Features => st.edits.as_ref().map(|e| e.name),
-            _ => None,
-        });
-        if let Some(Some(edit)) = first {
+        // Tab from the window goes to the search field; from there to the
+        // section's first field (`first_edit`).
+        if let Some(edit) = search_edit() {
             unsafe {
                 let _ = SetFocus(Some(edit));
             }
@@ -4386,6 +4689,23 @@ fn on_key(hwnd: HWND, key: u16) -> bool {
         set_section(hwnd, section);
     }
     true
+}
+
+/// The first field of the section, when it shows (not under the results).
+fn first_edit() -> Option<HWND> {
+    with(|st| {
+        if st.search.is_some() {
+            return None;
+        }
+        match st.section {
+            Section::Integrations => st.edits.as_ref().map(|e| e.id),
+            Section::Panel if st.tile_form.is_some() => st.edits.as_ref().map(|e| e.name),
+            // The excluded apps' field (the form's Nama input, reused).
+            Section::Features => st.edits.as_ref().map(|e| e.name),
+            _ => None,
+        }
+    })
+    .flatten()
 }
 
 /// Puts a row in hand back; false when none was.
@@ -4414,6 +4734,7 @@ fn on_command(wparam: WPARAM, lparam: LPARAM) {
         ID_CLIENT_SECRET => Field::ClientSecret,
         ID_TILE_NAME => Field::TileName,
         ID_TILE_TARGET => Field::TileTarget,
+        ID_SEARCH => Field::Search,
         _ => return,
     };
     let edit = HWND(lparam.0 as *mut c_void);
@@ -4424,8 +4745,7 @@ fn on_command(wparam: WPARAM, lparam: LPARAM) {
                 st.field_text[field.index()] = value;
                 match field {
                     Field::ClientId | Field::ClientSecret => st.google_note = None,
-                    // No native edit yet: its id never reaches here.
-                    Field::Search => {}
+                    Field::Search => st.on_search_changed(),
                     // Typing again clears the message about the last try.
                     Field::TileName | Field::TileTarget => {
                         if let Some(form) = &mut st.tile_form {
@@ -4435,6 +4755,10 @@ fn on_command(wparam: WPARAM, lparam: LPARAM) {
                 }
                 st.relayout();
             });
+            // The results page covers the section's fields, or gives them back.
+            if field == Field::Search {
+                relayout_and_place();
+            }
         }
         EN_SETFOCUS => {
             with(|st| {
@@ -4518,6 +4842,7 @@ fn on_timer(id: usize) {
             TIMER_GOOGLE_NOTE => st.google_note = None,
             TIMER_HOOK_NOTE => st.hook_note = None,
             TIMER_TILE_NOTE => st.tile_note = None,
+            TIMER_SEARCH_RING => st.ring = None,
             _ => return,
         }
         st.relayout();
@@ -4853,6 +5178,41 @@ unsafe extern "system" fn edit_proc(
             // The form's fields: Esc closes the form, Enter adds the tile.
             let id = unsafe { GetDlgCtrlID(hwnd) };
             let in_form = id == ID_TILE_NAME || id == ID_TILE_TARGET;
+            if key == VK_F.0 && ctrl {
+                focus_search();
+                return LRESULT(0);
+            }
+            if id == ID_SEARCH {
+                // The results page: arrows pick, Enter opens, Esc clears the
+                // text, then closes the window. Tab goes on to the section.
+                if [VK_ESCAPE.0, VK_RETURN.0, VK_UP.0, VK_DOWN.0].contains(&key) {
+                    if let Some(p) = parent()
+                        && !on_search_key(p, key)
+                        && key == VK_ESCAPE.0
+                    {
+                        // Blank text is text too: Esc empties it before it closes.
+                        if window_text(hwnd).is_empty() {
+                            unsafe {
+                                let _ = PostMessageW(Some(p), WM_CLOSE, WPARAM(0), LPARAM(0));
+                            }
+                        } else {
+                            unsafe {
+                                let _ = SetWindowTextW(hwnd, &HSTRING::new());
+                            }
+                        }
+                    }
+                    return LRESULT(0);
+                }
+                if key == VK_TAB.0 {
+                    let next = first_edit().or_else(parent);
+                    if let Some(next) = next {
+                        unsafe {
+                            let _ = SetFocus(Some(next));
+                        }
+                    }
+                    return LRESULT(0);
+                }
+            }
             if key == VK_ESCAPE.0 {
                 if let Some(p) = parent() {
                     let (msg, arg) = if in_form {
@@ -4891,7 +5251,7 @@ unsafe extern "system" fn edit_proc(
             }
         }
         WM_CHAR => {
-            if matches!(wparam.0, 0x01 | 0x09 | 0x0A | 0x0D | 0x1B) {
+            if matches!(wparam.0, 0x01 | 0x06 | 0x09 | 0x0A | 0x0D | 0x1B) {
                 return LRESULT(0);
             }
         }
@@ -4918,7 +5278,8 @@ unsafe extern "system" fn edit_proc(
 /// (`off`, `offer`, `offer-failed`, `list`, `downloading`, `installed`,
 /// `problem`: Fitur's
 /// Transkrip card, made up) set the start. `DI_SETTINGS_CARD=transcript`
-/// opens Fitur scrolled to that card.
+/// opens Fitur scrolled to that card. An argument `search:<query>` fills the
+/// search field.
 ///
 /// The window's place is kept in `vale-settings-demo-window.json` in the temp
 /// folder (the real config is never touched): read at the start (a missing
@@ -5493,6 +5854,12 @@ pub fn run_demo(args: &[String]) {
                     st.relayout();
                 });
                 relayout_and_place();
+                // `search:<query>` fills the search field.
+                if let Some(query) = args.iter().find_map(|a| a.strip_prefix("search:"))
+                    && let Some(edit) = search_edit()
+                {
+                    let _ = SetWindowTextW(edit, &HSTRING::from(query));
+                }
                 // `DI_REC_MENU=mic` (or `system`) opens that row's device
                 // dropdown; `DI_SETTINGS_SCROLL` brings the row into view.
                 let source = match std::env::var("DI_REC_MENU").unwrap_or_default().as_str() {
@@ -5525,6 +5892,43 @@ pub fn run_demo(args: &[String]) {
 mod tests {
     use super::*;
     use crate::model::Page;
+
+    fn view(hits: usize, selected: usize, query: &str) -> SearchView {
+        SearchView {
+            query: query.into(),
+            hits: (0..hits)
+                .map(|i| SearchHit {
+                    label: format!("row {i}"),
+                    desc: None,
+                    place: String::new(),
+                    mark: None,
+                })
+                .collect(),
+            selected,
+            scroll: 0.0,
+        }
+    }
+
+    #[test]
+    fn search_keys_move_open_clear_and_close() {
+        let mut v = view(3, 0, "x");
+        assert_eq!(search_key(&mut v, VK_DOWN.0), SearchKey::Moved);
+        assert_eq!(v.selected, 1);
+        assert_eq!(search_key(&mut v, VK_UP.0), SearchKey::Moved);
+        assert_eq!(search_key(&mut v, VK_UP.0), SearchKey::Moved);
+        assert_eq!(v.selected, 0, "Up at the top stays");
+        v.selected = 2;
+        search_key(&mut v, VK_DOWN.0);
+        assert_eq!(v.selected, 2, "Down at the end stays");
+        assert_eq!(search_key(&mut v, VK_RETURN.0), SearchKey::Open(2));
+        assert_eq!(search_key(&mut v, VK_ESCAPE.0), SearchKey::Clear);
+        assert_eq!(search_key(&mut v, 0x41), SearchKey::Ignore);
+        let mut empty = view(3, 1, "  ");
+        assert_eq!(search_key(&mut empty, VK_ESCAPE.0), SearchKey::Close);
+        let mut none = view(0, 0, "zzqx");
+        assert_eq!(search_key(&mut none, VK_RETURN.0), SearchKey::Ignore);
+        assert_eq!(search_key(&mut none, VK_DOWN.0), SearchKey::Ignore);
+    }
 
     #[test]
     fn the_card_flashes_the_notes_only_when_there_are_some() {
