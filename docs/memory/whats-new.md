@@ -42,6 +42,24 @@ After an update the notch says what changed, and Settings → Tentang has a card
   end, so the Tautan card is third from the end now.
 - **Demo:** `--demo whats-new` (made-up 9.9.9); the card shows in `--settings about`.
 
+- **"Buka ›" links (2026-12-04):** a point that names a Settings place has a
+  target in `Entry.go` (`&[(point index, Go { section, sticky, row: Key })]`,
+  `go: &[]` when none). The card draws an accent "Buka ›" / "Open ›"
+  (`Disclosure(false)`, 20 dip high) right of the point's first line; a click
+  (`Hit::WhatsNewGo`) runs the same open path as a Settings search result
+  (`go_to_row` + window-level `open_row`): section, Catatan tempel page,
+  `scroll_to_row`, 1.2 s ring. The row is found by its label text in the
+  freshly laid-out section (`row_order`), so new rows never shift a link;
+  `every_whats_new_target_resolves` fails when a target label is gone,
+  renamed, duplicated in its section or out of view. **When writing a new
+  entry, add `go` for each point that says where a setting lives.** Only
+  Settings targets (nothing in the island panel). Gotcha: "Setelah capture"
+  lives in Clipboard → Screenshot, not Fitur. Spec:
+  `docs/superpowers/specs/2026-12-04-whats-new-open-links-design.md`.
+  Seen on screen (debug `--settings about`, id dark and en light, 720x520):
+  links beside the points; clicks opened Maskot, Widgets → Catatan tempel and
+  Clipboard with the ring on the row.
+
 ## Gotchas
 
 - `app::record::tests::a_folder_is_writable_only_when_a_file_can_be_made_in_it`
