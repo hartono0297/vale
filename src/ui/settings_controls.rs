@@ -25,7 +25,7 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1Brush, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
@@ -562,7 +562,7 @@ impl Painter<'_> {
         self.draw_marked(s, style, r, rgb, a, None);
     }
 
-    /// `draw_str` with the bytes `mark` of `s` in bold (a search match).
+    /// `draw_str` with the bytes `mark` of `s` in the accent shade (a search match).
     fn draw_marked(
         &self,
         s: &str,
@@ -587,7 +587,12 @@ impl Painter<'_> {
                 length,
             };
             unsafe {
-                let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
+                if let Ok(accent) = self
+                    .rt
+                    .CreateSolidColorBrush(&color(match_ink(&self.p), a * self.alpha), None)
+                {
+                    let _ = layout.SetDrawingEffect(&accent, range);
+                }
             }
         }
         self.set(rgb, a);
@@ -2628,6 +2633,12 @@ pub fn tag_colors(p: &WindowPalette) -> (u32, f32) {
     (mix(p.accent, p.text, 0.25), 0.12)
 }
 
+/// A search match's ink on a card: the tag's accent shade (the plain accent
+/// is 4.25:1 on a light card).
+fn match_ink(p: &WindowPalette) -> u32 {
+    tag_colors(p).0
+}
+
 /// `a` blended toward `b` by `t` (0xRRGGBB).
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let t = t.clamp(0.0, 1.0);
@@ -3179,6 +3190,23 @@ mod tests {
                     );
                 }
                 assert_ne!(confirm_fill(&p, true, true), p.card, "{accent:?} {surface:?} {mode:?}: the pressed pill vanishes");
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_match_reads_on_the_cards_for_every_accent() {
+        use crate::theme::{WindowTheme, window_for};
+        use crate::widgets::sticky::contrast;
+        for accent in Accent::ALL {
+            for (surface, mode) in [
+                (Surface::Espresso, WindowTheme::Light),
+                (Surface::Espresso, WindowTheme::Dark),
+                (Surface::Terminal, WindowTheme::Dark),
+            ] {
+                let p = window_for(*accent, surface, mode, false);
+                let r = contrast(match_ink(&p), p.card);
+                assert!(r >= 4.5, "{accent:?} {surface:?} {mode:?}: {r:.2}");
             }
         }
     }

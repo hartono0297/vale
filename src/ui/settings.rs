@@ -2470,6 +2470,8 @@ impl Settings {
             start: now,
         });
         self.leave_section_state(section);
+        // The index has no form open, so the row to ring is on screen.
+        self.tile_form = None;
         self.section = section;
         self.sticky_page = section == Section::Widgets && sticky;
         // The scroll comes from the section laid out at its top.
@@ -3645,7 +3647,12 @@ impl Settings {
         }
         // A checked import file does not wait on another section.
         // Opening a row of Tentang from Tentang cancels it too.
-        let leaving = (to != self.section || to != Section::About).then_some(to);
+        // `None` forces the import cancel.
+        let leaving = if to == Section::About && self.section == Section::About {
+            None
+        } else {
+            Some(to)
+        };
         if let Some(cancel) = import_cancel_on_leave(self.section, leaving, &self.model.transfer) {
             post_action(self.owner, cancel);
         }
@@ -4073,12 +4080,14 @@ fn clear_search_text() {
 /// (not the field), so the arrow keys and Enter do not act on a stale search.
 fn open_search_result(hwnd: HWND, i: usize) {
     let was = with(|st| st.section);
+    let form_open = with(|st| st.tile_form.is_some()).unwrap_or(false);
     let Some(Some(to)) = with(|st| st.open_result(i)) else {
         return;
     };
     clear_search_text();
-    // Fitur reuses the own-shortcut form's Nama field, as `set_section` knows.
-    if was == Some(Section::Features) || to == Section::Features {
+    // Fitur reuses the own-shortcut form's Nama field, as `set_section` knows;
+    // an open form is closed by the result, so its fields go too.
+    if form_open || was == Some(Section::Features) || to == Section::Features {
         reset_form();
         set_name_cue();
     }
@@ -4661,6 +4670,11 @@ fn on_key(hwnd: HWND, key: u16) -> bool {
         unsafe {
             let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
+        return true;
+    }
+    let searching = with(|st| st.search.is_some()).unwrap_or(false);
+    // With a search open the arrows do not step sections, results or not.
+    if searching && (key == VK_DOWN.0 || key == VK_UP.0) {
         return true;
     }
     let step = if key == VK_DOWN.0 {

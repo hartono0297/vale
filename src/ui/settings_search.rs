@@ -250,6 +250,32 @@ mod tests {
     }
 
     #[test]
+    fn find_ranks_five_kinds_of_match_and_lists_a_repeated_row_once() {
+        let entry = |order: usize, label: &str, card: Option<&str>, desc: Option<&str>| Entry {
+            section: Section::General,
+            sticky: false,
+            order,
+            shown: Texts {
+                section: "Umum".into(),
+                card: card.map(Into::into),
+                label: label.into(),
+                desc: desc.map(Into::into),
+            },
+            other: None,
+        };
+        // Worst first, so the order found is the ranking's, not the index's.
+        let ix = [
+            entry(0, "Else", None, Some("a zen text")),
+            entry(1, "Other", Some("Zen card"), None),
+            entry(2, "Frozenx", None, None),
+            entry(3, "Quiet zen", None, None),
+            entry(4, "Zen mode", None, None),
+            entry(5, "Zen mode", None, None),
+        ];
+        assert_eq!(find(&ix, "zen"), [4, 3, 2, 1, 0]);
+    }
+
+    #[test]
     fn blank_or_unknown_query_finds_nothing() {
         let ix = index(Lang::Id);
         assert!(find(&ix, "").is_empty());

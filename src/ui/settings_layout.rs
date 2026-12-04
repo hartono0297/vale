@@ -1479,11 +1479,20 @@ impl Layout {
     /// to the viewport of a scrolled section, so nothing hidden takes clicks).
     pub fn hits(&self) -> Vec<(Hit, Rect)> {
         let nav = self.nav.iter().map(|n| (Hit::Nav(n.section), n.pill));
+        // The whole field but the ✕, so its padding focuses the edit too.
+        let mut field = self
+            .fields
+            .iter()
+            .find(|(f, _)| *f == Field::Search)
+            .map_or(self.search_glyph, |(_, r)| *r);
+        if let Some(x) = self.search_clear {
+            field.w = x.x - field.x;
+        }
         let search = self
             .search_clear
             .map(|r| (Hit::SearchClear, r))
             .into_iter()
-            .chain([(Hit::SearchField, self.search_glyph)]);
+            .chain([(Hit::SearchField, field)]);
         let nav = nav.chain(search);
         let view = self.viewport;
         let controls = self
@@ -14105,6 +14114,12 @@ pub(crate) mod tests {
             assert!(inside(l.search_glyph, field));
             assert_eq!(l.search_glyph.w, 16.0);
             assert!(l.search_clear.is_none(), "no ✕ without a query");
+            // The padding around the glyph focuses the field too.
+            assert_eq!(l.hit(field.x + 2.0, field.y + 2.0), Some(Hit::SearchField));
+            assert_eq!(
+                l.hit(field.right() - 2.0, field.y + field.h / 2.0),
+                Some(Hit::SearchField)
+            );
         }
     }
 
@@ -14117,6 +14132,12 @@ pub(crate) mod tests {
         assert!(inside(x, field));
         assert!(!overlaps(x, l.search_glyph));
         assert_eq!(l.hit(x.x + 2.0, x.y + 2.0), Some(Hit::SearchClear));
+        assert_eq!(l.hit(field.x + 2.0, field.y + 2.0), Some(Hit::SearchField));
+        assert_eq!(
+            l.hit(x.x - 2.0, x.y + 12.0),
+            Some(Hit::SearchField),
+            "left of the ✕"
+        );
     }
 
     #[test]
