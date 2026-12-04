@@ -1,16 +1,29 @@
 //! "What's new": what each release changed, written by hand for the people
 //! who use Vale, one entry per version in both languages. Shown after an
 //! update (`app_update`) and in Settings → Tentang. A test fails when the
-//! version in `Cargo.toml` has no entry, so a release cannot skip it.
+//! version in `Cargo.toml` has no entry, so a release cannot skip it. A point
+//! that names a Settings place gets a `go` target; the Settings test checks it resolves.
 
-use crate::i18n::Lang;
+use crate::i18n::{Key, Lang};
+use crate::ui::settings_layout::Section;
 use crate::update::parse_version;
+
+/// Where a point's "Buka" link leads in Settings: the page, whether it is the
+/// sticky-note widget's page, and the row to open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Go {
+    pub section: Section,
+    pub sticky: bool,
+    pub row: Key,
+}
 
 /// One release: 1-5 short points in each language.
 pub struct Entry {
     pub version: &'static str,
     pub id: &'static [&'static str],
     pub en: &'static [&'static str],
+    /// Point index → Settings target, sorted by index.
+    pub go: &'static [(usize, Go)],
 }
 
 /// Newest first. Add the entry for a version before bumping it.
@@ -29,6 +42,14 @@ pub static ENTRIES: &[Entry] = &[
             "Over a dark background it turns smoky, over a light one it turns frosted.",
             "While Glass is on, the notch stays out of screenshots and screen recordings.",
         ],
+        go: &[(
+            0,
+            Go {
+                section: Section::Appearance,
+                sticky: false,
+                row: Key::NotchFill,
+            },
+        )],
     },
     Entry {
         version: "5.7.0",
@@ -43,6 +64,32 @@ pub static ENTRIES: &[Entry] = &[
             "Corgi coats: Orange, Caramel, Blue merle or Cream. Its ears flap when it's happy.",
             "The Corgi has three stories of its own around the notch.",
             "A new accessory for every mascot: the Bandana.",
+        ],
+        go: &[
+            (
+                0,
+                Go {
+                    section: Section::Cat,
+                    sticky: false,
+                    row: Key::MascotLabel,
+                },
+            ),
+            (
+                1,
+                Go {
+                    section: Section::Cat,
+                    sticky: false,
+                    row: Key::CatColorLabel,
+                },
+            ),
+            (
+                3,
+                Go {
+                    section: Section::Cat,
+                    sticky: false,
+                    row: Key::CatAccessoryLabel,
+                },
+            ),
         ],
     },
     Entry {
@@ -59,6 +106,32 @@ pub static ENTRIES: &[Entry] = &[
             "Sticky note settings have their own page: Widgets → Sticky notes → Settings.",
             "New installs: you draw on a screenshot right on screen, without the editor.",
         ],
+        go: &[
+            (
+                0,
+                Go {
+                    section: Section::Cat,
+                    sticky: false,
+                    row: Key::SleepReminder,
+                },
+            ),
+            (
+                2,
+                Go {
+                    section: Section::Widgets,
+                    sticky: true,
+                    row: Key::StickyName,
+                },
+            ),
+            (
+                3,
+                Go {
+                    section: Section::Features,
+                    sticky: false,
+                    row: Key::ShotAfterCaptureSetting,
+                },
+            ),
+        ],
     },
     Entry {
         version: "5.6.3",
@@ -72,6 +145,7 @@ pub static ENTRIES: &[Entry] = &[
             "Sticky notes can be resized from every side and corner.",
             "A rolled-up sticky note can change its width from its left or right side.",
         ],
+        go: &[],
     },
     Entry {
         version: "5.6.2",
@@ -87,6 +161,7 @@ pub static ENTRIES: &[Entry] = &[
             "Start over in the Draw tab now clears the drawing instead of adding a dot.",
             "The notch comes back on top when another app's window covers it.",
         ],
+        go: &[],
     },
     Entry {
         version: "5.6.1",
@@ -98,6 +173,7 @@ pub static ENTRIES: &[Entry] = &[
             "Falk's Grey coat is now Yellow: yellow all over, no grey band under the cheeks.",
             "Your pick is kept: a Grey falk becomes Yellow on its own.",
         ],
+        go: &[],
     },
     Entry {
         version: "5.6.0",
@@ -115,6 +191,7 @@ pub static ENTRIES: &[Entry] = &[
             "Screenshots can turn in the editor: the rotate buttons or Ctrl+R.",
             "On screen mode now turns the picked region in place, without opening the editor.",
         ],
+        go: &[],
     },
     Entry {
         version: "5.5.7",
@@ -132,6 +209,7 @@ pub static ENTRIES: &[Entry] = &[
             "Late lyrics (for example Heaven by Bryan Adams) are now in time, fetched once more.",
             "Lyrics on the Face notch with the Headphone are no longer cut off.",
         ],
+        go: &[],
     },
     Entry {
         version: "5.5.6",
@@ -143,6 +221,7 @@ pub static ENTRIES: &[Entry] = &[
             "The mascot can play on the hour: Settings → Mascot → On the hour.",
             "The info button in Settings → Mascot explains each automatic animation choice.",
         ],
+        go: &[],
     },
     Entry {
         version: "5.5.5",
@@ -156,6 +235,7 @@ pub static ENTRIES: &[Entry] = &[
             "Plain stays dark like the bezel. Gradient fades into your mascot's colour.",
             "Face turns the notch into your mascot's face, accessories included.",
         ],
+        go: &[],
     },
     Entry {
         version: "5.5.2",
@@ -169,6 +249,7 @@ pub static ENTRIES: &[Entry] = &[
             "On that page you can drag and drop files to send them.",
             "A connected laptop is now called Laptop, not phone.",
         ],
+        go: &[],
     },
     Entry {
         version: "5.5.1",
@@ -180,6 +261,7 @@ pub static ENTRIES: &[Entry] = &[
             "Mascot stories no longer stop when the mouse moves, only when you click the notch.",
             "Shrink to eyes now shows the face of the mascot you picked: cat, cockatiel or octopus.",
         ],
+        go: &[],
     },
     Entry {
         version: "5.5.0",
@@ -197,6 +279,7 @@ pub static ENTRIES: &[Entry] = &[
             "Clipboard: a Clear all button empties the history; pinned items stay.",
             "A right-click on the notch no longer closes the open panel.",
         ],
+        go: &[],
     },
     Entry {
         version: "5.3.1",
@@ -208,6 +291,7 @@ pub static ENTRIES: &[Entry] = &[
             "Move to another PC: export and import your settings in Settings → About.",
             "The phone link can run over Tailscale: pick Wi-Fi or Tailscale on the QR view.",
         ],
+        go: &[],
     },
 ];
 
@@ -291,6 +375,7 @@ mod tests {
             version,
             id: &["x"],
             en: &["x"],
+            go: &[],
         }
     }
 
@@ -386,5 +471,21 @@ mod tests {
     fn latest_clamps() {
         assert!(latest(0).is_empty());
         assert_eq!(latest(99).len(), ENTRIES.len());
+    }
+
+    #[test]
+    fn go_points_inside_the_entry() {
+        for e in ENTRIES {
+            let mut last = None;
+            for (i, _) in e.go {
+                assert!(*i < e.id.len() && *i < e.en.len(), "{} point {i}", e.version);
+                assert!(last < Some(*i), "{} go not sorted/unique", e.version);
+                last = Some(*i);
+            }
+        }
+        let v = |s: &str| ENTRIES.iter().find(|e| e.version == s).unwrap().go.iter().map(|g| g.0).collect::<Vec<_>>();
+        assert_eq!(v("5.8.0"), [0]);
+        assert_eq!(v("5.7.0"), [0, 1, 3]);
+        assert_eq!(v("5.6.4"), [0, 2, 3]);
     }
 }
