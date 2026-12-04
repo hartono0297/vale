@@ -128,9 +128,11 @@ pub const LINK_GLYPH_W: f32 = 18.0;
 const GAP: f32 = 8.0;
 /// A description that wraps: each further line adds this to its row.
 const DESC_LINE_H: f32 = 14.0;
-/// The space after a What's new point that has a "Buka" link, and the link's height.
+/// The space after a What's new point that has a "Buka" link.
 const LINK_POINT_GAP: f32 = 6.0;
+/// The space before a linked point that follows an unlinked line, so the taller link clears it.
 const LINK_LEAD_GAP: f32 = 4.0;
+/// The height of a What's new "Buka" link.
 const WHATS_NEW_LINK_H: f32 = 20.0;
 const LOGO: f32 = 28.0;
 const NAV_X: f32 = 10.0;
@@ -6907,6 +6909,7 @@ fn whats_new_card(b: &mut Builder) {
         version: &'static str,
         lines: Vec<(String, f32, f32)>,
         links: Vec<(usize, f32)>,
+        label_w: f32,
         h: f32,
     }
     let rows: Vec<Row> = crate::whats_new::latest(3)
@@ -6938,6 +6941,11 @@ fn whats_new_card(b: &mut Builder) {
             Row {
                 version: e.version,
                 h: ROW_H + (off - DESC_LINE_H).max(0.0),
+                label_w: if e.go.iter().any(|(at, _)| *at == 0) {
+                    text_w - link_w - GAP
+                } else {
+                    text_w
+                },
                 lines,
                 links,
             }
@@ -6952,7 +6960,7 @@ fn whats_new_card(b: &mut Builder) {
         let x = card.x + INSET;
         let joined = row.lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(" ");
         b.record_row(card, y, row.h, row.version, Some(&joined));
-        let label_rect = Rect { x, y: y + 7.0, w: text_w - link_w - GAP, h: 20.0 };
+        let label_rect = Rect { x, y: y + 7.0, w: row.label_w, h: 20.0 };
         b.text(label_rect, row.version.to_owned(), Font::Label, Tone::Primary, Align::Left);
         for (line, off, w) in row.lines {
             let rect = Rect { x, y: y + 28.0 + off, w, h: 16.0 };
@@ -10577,18 +10585,24 @@ pub(crate) mod tests {
                         sticky_page: go.sticky,
                         ..base_for(lang)
                     };
-                    let l = layout_in(go.section, &s, &Estimate, TALL);
+                    let l = layout(go.section, &s, &Estimate);
                     let o = row_order(&l, text(lang, go.row))
                         .unwrap_or_else(|| panic!("{lang:?} {} point {i}: no row {:?}", e.version, go.row));
-                    let to = scroll_to_row(&l, o);
-                    // A page that fits has no viewport: the row is on screen.
-                    if let Some(v) = l.viewport {
-                        let r = l.search_rows[o].rect;
-                        assert!(
-                            r.y - to >= v.y && r.y - to + r.h <= v.y + v.h,
-                            "{lang:?} {} point {i} is outside the viewport",
+                    let r = l.search_rows[o].rect;
+                    match l.viewport {
+                        Some(v) => {
+                            let to = scroll_to_row(&l, o);
+                            assert!(
+                                r.y - to >= v.y && r.y - to + r.h <= v.y + v.h,
+                                "{lang:?} {} point {i} is outside the viewport",
+                                e.version
+                            );
+                        }
+                        None => assert!(
+                            inside(r, canvas(&l)),
+                            "{lang:?} {} point {i} is outside the window",
                             e.version
-                        );
+                        ),
                     }
                 }
             }
