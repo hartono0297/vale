@@ -1034,6 +1034,7 @@ impl IslandState {
             | Event::ShotFolder { .. }
             | Event::ShotSaveDone { .. }
             | Event::ShotFileSaved { .. }
+            | Event::ShotText { .. }
             | Event::ShotRecycled { .. }
             | Event::ClipPacked { .. }
             | Event::ShelfDecoded { .. }

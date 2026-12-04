@@ -1157,6 +1157,13 @@ keys! {
 
     // The screenshot preview, its notices and Settings → Clipboard → Screenshot.
     ShotTitle => "Screenshot", "Screenshot";
+    ShotGetText => "Ambil teks", "Get text";
+    ShotTextCopied => "Teks disalin", "Text copied";
+    ShotTextNone => "Tidak ada teks di gambar ini", "No text in this picture";
+    ShotTextNoLang => "OCR Windows belum terpasang", "Windows OCR isn't installed";
+    ShotTextNoLangHint => "Tambah bahasa di Pengaturan Windows",
+        "Add a language in Windows Settings";
+    ShotTextFailed => "Gagal membaca teks, coba lagi", "Couldn't read the text, try again";
     ShotCopiedNote => "sudah disalin", "already copied";
     ShotCopyAgain => "Salin lagi", "Copy again";
     ShotKeep => "Simpan", "Keep";
@@ -3107,6 +3114,15 @@ pub fn clip_files(lang: Lang, n: usize, first: &str) -> String {
         (_, 1) => first.to_owned(),
         (Lang::Id, n) => format!("{n} file"),
         (Lang::En, n) => format!("{n} files"),
+    }
+}
+
+/// Lines read from a picture in the "Teks disalin" notice: "2 baris", "1 line".
+pub fn shot_text_lines(lang: Lang, n: usize) -> String {
+    match (lang, n) {
+        (Lang::Id, n) => format!("{n} baris"),
+        (Lang::En, 1) => "1 line".to_owned(),
+        (Lang::En, n) => format!("{n} lines"),
     }
 }
 
@@ -5491,6 +5507,13 @@ mod tests {
         assert_eq!(text(Lang::Id, Key::AddEvent), "Tambah acara");
         assert_eq!(text(Lang::En, Key::AddEvent), "Add event");
         assert_eq!(text(Lang::En, Key::ReconnectGoogle), "Reconnect Google");
+    }
+
+    #[test]
+    fn shot_text_lines_counts_in_both_languages() {
+        assert_eq!(shot_text_lines(Lang::En, 1), "1 line");
+        assert_eq!(shot_text_lines(Lang::En, 3), "3 lines");
+        assert_eq!(shot_text_lines(Lang::Id, 3), "3 baris");
     }
 
     #[test]

@@ -60,7 +60,6 @@ static TEXT_SINK: Mutex<Option<TextSink>> = Mutex::new(None);
 
 /// Where a finished read is told: `App` sets it at startup. Unset in the demo
 /// processes.
-#[allow(dead_code)]
 pub fn set_text_sink(sink: impl Fn(OcrOutcome) + Send + 'static) {
     if let Ok(mut slot) = TEXT_SINK.lock() {
         *slot = Some(Box::new(sink));

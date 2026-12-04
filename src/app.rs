@@ -628,6 +628,15 @@ pub fn run(media_log_flag: bool, start: Start) {
             }
         });
     }
+    // An "Ambil teks" read finished: the text is copied, "Teks disalin".
+    {
+        let (tx, wake) = (tx.clone(), poster(hwnd, WM_APP_EVENT));
+        crate::ocr::set_text_sink(move |outcome| {
+            if tx.send(Event::ShotText { outcome }).is_ok() {
+                wake();
+            }
+        });
+    }
     let rec_sources = config.recording.sources;
     APP.with(|cell| {
         *cell.borrow_mut() = Some(App {
@@ -1971,6 +1980,10 @@ impl App {
                 }
                 Event::ShotFileSaved { path } => {
                     self.on_shot_file_saved(path, now);
+                    continue;
+                }
+                Event::ShotText { outcome } => {
+                    self.on_shot_text(outcome, now);
                     continue;
                 }
                 Event::ShotRecycled { file, emptied, .. } => {
