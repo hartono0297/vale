@@ -78,7 +78,7 @@ use super::settings_layout::{
     GUIDE_URL, GoogleState, Group, Hit, Layout, List, MonitorRow, REPO_URL, ROW_H, RejectMsg,
     ReorderRow, Section, SliderId, State, TileForm, Tone, TranscriptView, UpdateRow,
     MonitorPick, SearchHit, SearchView, battery_step, canvas_drag, canvas_press, card_scroll, hit_tip, monitor_tip,
-    scroll_to_row, search_scroll_for,
+    scroll_to_row, search_scroll_for, row_order, whats_new_target,
     clip_items_step, disk_warn_step, drag_scroll_speed, drop_index, layout_in, monitor_choice,
     notif_items_step, ram_warn_step, scroll_by, shot_secs_step, slider_value,
 };
@@ -2452,9 +2452,35 @@ impl Settings {
     fn open_result(&mut self, i: usize) -> Option<Section> {
         let entry = self.search_index.as_ref()?.get(*self.search_found.get(i)?)?;
         let (section, sticky, order) = (entry.section, entry.sticky, entry.order);
+        self.clear_search_state();
+        Some(self.go_to_row(section, sticky, |_| Some(order)))
+    }
+
+    /// Opens the row a What's new point links to, as `open_result` does. The
+    /// caller empties the field and takes the keyboard back. The section it
+    /// opened, or `None` for a point without a link.
+    fn open_whats_new(&mut self, entry: usize, point: usize) -> Option<Section> {
+        let go = whats_new_target(entry, point)?;
+        let lang = self.model.lang;
+        self.clear_search_state();
+        Some(self.go_to_row(go.section, go.sticky, |l| row_order(l, text(lang, go.row))))
+    }
+
+    fn clear_search_state(&mut self) {
         self.search = None;
         self.search_found.clear();
         self.field_text[Field::Search.index()].clear();
+    }
+
+    /// Shows `section` (and the Catatan tempel page) with the row `find` picks
+    /// from its layout in view and a ring on it. With no row the section opens
+    /// at its top, without a ring.
+    fn go_to_row(
+        &mut self,
+        section: Section,
+        sticky: bool,
+        find: impl FnOnce(&Layout) -> Option<usize>,
+    ) -> Section {
         let now = Instant::now();
         if section != self.section {
             self.anims.nav = Some(Tween::toward(
@@ -2470,20 +2496,22 @@ impl Settings {
             start: now,
         });
         self.leave_section_state(section);
-        // The index has no form open, so the row to ring is on screen.
+        // No form is open, so the row to ring is on screen.
         self.tile_form = None;
         self.section = section;
         self.sticky_page = section == Section::Widgets && sticky;
         // The scroll comes from the section laid out at its top.
         self.relayout();
-        self.scroll = scroll_to_row(&self.layout, order);
-        self.relayout();
-        self.ring = Some((section, self.sticky_page, order));
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_SEARCH_RING, SEARCH_RING_MS, None);
+        if let Some(order) = find(&self.layout) {
+            self.scroll = scroll_to_row(&self.layout, order);
+            self.relayout();
+            self.ring = Some((section, self.sticky_page, order));
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_SEARCH_RING, SEARCH_RING_MS, None);
+            }
         }
         self.start_clock();
-        Some(section)
+        section
     }
 
     /// The ring round the opened row goes (its timer, a click, the wheel or a
@@ -3091,8 +3119,7 @@ impl Settings {
             Hit::CatDance => post(Action::CatDance(!m.cat_dance)),
             // The base color is picked in Tampilan; no second picker here.
             Hit::CatBackdrop => vec![After::Section(Section::Appearance)],
-            // The click is wired in the next task.
-            Hit::WhatsNewGo { .. } => Vec::new(),
+            Hit::WhatsNewGo { entry, point } => vec![After::OpenWhatsNew(entry, point)],
             // The preview's face: window state only, nothing is saved.
             Hit::CatFace(face) => {
                 self.cat_face = face;
@@ -3887,6 +3914,8 @@ enum After {
     ClearSearch,
     /// Result `i` of the results page opens.
     OpenResult(usize),
+    /// The row What's new entry `.0`'s point `.1` links to opens.
+    OpenWhatsNew(usize, usize),
 }
 
 fn run_after(hwnd: HWND, owner: HWND, after: Vec<After>) {
@@ -3912,6 +3941,7 @@ fn run_after(hwnd: HWND, owner: HWND, after: Vec<After>) {
                 }
             }
             After::OpenResult(i) => open_search_result(hwnd, i),
+            After::OpenWhatsNew(entry, point) => open_whats_new_link(hwnd, entry, point),
             After::TemplateMenu(x, y, lang) => {
                 let at = windows::Win32::Foundation::POINT { x, y };
                 if let Some(t) = crate::widgets::host::template_menu(hwnd, at, lang) {
@@ -4089,6 +4119,25 @@ fn open_search_result(hwnd: HWND, i: usize) {
     clear_search_text();
     // Fitur reuses the own-shortcut form's Nama field, as `set_section` knows;
     // an open form is closed by the result, so its fields go too.
+    if form_open || was == Some(Section::Features) || to == Section::Features {
+        reset_form();
+        set_name_cue();
+    }
+    unsafe {
+        let _ = SetFocus(Some(hwnd));
+    }
+    relayout_and_place();
+}
+
+/// Opens the row a What's new point links to, with the same field, form and
+/// keyboard rules as `open_search_result`.
+fn open_whats_new_link(hwnd: HWND, entry: usize, point: usize) {
+    let was = with(|st| st.section);
+    let form_open = with(|st| st.tile_form.is_some()).unwrap_or(false);
+    let Some(Some(to)) = with(|st| st.open_whats_new(entry, point)) else {
+        return;
+    };
+    clear_search_text();
     if form_open || was == Some(Section::Features) || to == Section::Features {
         reset_form();
         set_name_cue();
@@ -5923,6 +5972,136 @@ mod tests {
             selected,
             scroll: 0.0,
         }
+    }
+
+    /// A window state on `section`, with a hidden message-only window behind it.
+    fn state_on(section: Section) -> Settings {
+        let model = Model::from_config(&crate::config::Config::default());
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("message window");
+        Settings {
+            hwnd,
+            owner: hwnd,
+            dpi: 96,
+            gfx: Gfx::new(model.font).expect("gfx"),
+            model,
+            section,
+            scroll: 0.0,
+            client: (CLIENT_W, CLIENT_H),
+            last_place: None,
+            maximized: false,
+            layout: Layout::default(),
+            hover: None,
+            pressed: None,
+            slider: None,
+            tracking: false,
+            tip_last: None,
+            anims: Anims::default(),
+            clock: None,
+            edits: None,
+            field_text: Default::default(),
+            focused: None,
+            has_battery: false,
+            cat_face: CatFace::default(),
+            play_info_open: false,
+            hooks: None,
+            google_note: None,
+            hook_note: None,
+            confirm: false,
+            google_advanced: false,
+            clip_confirm: false,
+            notif_confirm: false,
+            tile_form: None,
+            tile_note: None,
+            drag: None,
+            arrange_edit: None,
+            sticky_page: false,
+            search: None,
+            search_index: None,
+            search_found: Vec::new(),
+            ring: None,
+            rec_devices: Default::default(),
+            transcript_choose: false,
+            transcript_confirm: None,
+            recording: None,
+            hotkey_error: None,
+            rec_hook: None,
+            resume: Resume::default(),
+            data_label: String::new(),
+            icons: [HICON::default(); 2],
+            styled: None,
+        }
+    }
+
+    fn entry_of(version: &str) -> usize {
+        crate::whats_new::ENTRIES
+            .iter()
+            .position(|e| e.version == version)
+            .expect("entry")
+    }
+
+    #[test]
+    fn whats_new_link_opens_the_row_with_a_ring() {
+        let mut st = state_on(Section::About);
+        st.relayout();
+        let to = st.open_whats_new(entry_of("5.8.0"), 0);
+        assert_eq!(to, Some(Section::Appearance));
+        assert_eq!(st.section, Section::Appearance);
+        let o = row_order(&st.layout, text(st.model.lang, Key::NotchFill)).expect("row");
+        assert_eq!(st.ring, Some((Section::Appearance, false, o)));
+        let r = st.layout.search_rows[o].rect;
+        if let Some(v) = st.layout.viewport {
+            assert!(
+                r.y >= v.y && r.y + r.h <= v.y + v.h,
+                "the row is outside the viewport"
+            );
+        }
+    }
+
+    #[test]
+    fn whats_new_link_opens_the_sticky_page() {
+        let mut st = state_on(Section::Widgets);
+        st.relayout();
+        assert_eq!(st.open_whats_new(entry_of("5.6.4"), 2), Some(Section::Widgets));
+        assert!(st.sticky_page);
+        assert!(matches!(st.ring, Some((Section::Widgets, true, _))));
+    }
+
+    #[test]
+    fn whats_new_link_clears_a_search() {
+        let mut st = state_on(Section::About);
+        st.search = Some(view(1, 0, "x"));
+        st.search_found = vec![0];
+        st.field_text[Field::Search.index()] = "x".into();
+        assert_eq!(st.open_whats_new(entry_of("5.7.0"), 0), Some(Section::Cat));
+        assert!(st.search.is_none());
+        assert!(st.search_found.is_empty());
+        assert!(st.field_text[Field::Search.index()].is_empty());
+        assert_eq!(st.section, Section::Cat);
+    }
+
+    #[test]
+    fn whats_new_hit_posts_open() {
+        let mut st = state_on(Section::About);
+        assert_eq!(
+            st.on_click(Hit::WhatsNewGo { entry: 1, point: 2 }),
+            vec![After::OpenWhatsNew(1, 2)]
+        );
     }
 
     #[test]
