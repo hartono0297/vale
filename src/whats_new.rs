@@ -29,6 +29,31 @@ pub struct Entry {
 /// Newest first. Add the entry for a version before bumping it.
 pub static ENTRIES: &[Entry] = &[
     Entry {
+        version: "5.9.0",
+        id: &[
+            "Pengaturan kini punya kotak cari (Ctrl+F): ketik, lalu klik untuk langsung ke sana.",
+            "Ambil teks (Ctrl+Shift+C) di screenshot: teks di gambar langsung disalin, offline.",
+            "Poin di Apa yang baru kini punya tautan Buka ke pengaturannya.",
+            "Isi Tembus kini juga membuat panel dan notifikasi tembus pandang.",
+            "Garis putih di atas tombol Kaca hilang, dan maskot di Tembus tak lagi berbayang.",
+        ],
+        en: &[
+            "Settings now has a search box (Ctrl+F): type, then click to jump straight there.",
+            "Get text (Ctrl+Shift+C) on a screenshot copies the text in the picture, offline.",
+            "Points in What's new now have an Open link to their setting.",
+            "The See-through fill now makes the panel and notices see-through too.",
+            "Glass buttons lost their white top line; the mascot on See-through has no dark box.",
+        ],
+        go: &[(
+            3,
+            Go {
+                section: Section::Appearance,
+                sticky: false,
+                row: Key::NotchFill,
+            },
+        )],
+    },
+    Entry {
         version: "5.8.0",
         id: &[
             "Isi notch baru: Kaca. Pilih di Pengaturan → Tampilan → Notch.",
