@@ -42,6 +42,7 @@ pub mod robot;
 pub mod settings;
 pub mod settings_controls;
 pub mod settings_layout;
+pub mod settings_search;
 pub mod settings_window;
 pub mod shelf_motion;
 pub mod tray;

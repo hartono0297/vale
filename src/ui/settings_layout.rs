@@ -6787,7 +6787,7 @@ fn update_row_texts(b: &Builder, s: &State) -> (String, String, bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Every row set, with the longest combos the field has to hold.
@@ -13833,7 +13833,7 @@ mod tests {
         assert_eq!(scroll_to_row(&layout(Section::General, &s, &Estimate), 0), 0.0);
     }
 
-    fn base_for(lang: Lang) -> State<'static> {
+    pub(crate) fn base_for(lang: Lang) -> State<'static> {
         State {
             lang,
             notch_monitor: NotchMonitor::Primary,
