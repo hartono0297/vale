@@ -1135,8 +1135,8 @@ pub struct Renderer {
     /// (`paint_island`): the CLI's terminal stays dark and keeps its colours.
     dark_palette: std::cell::Cell<Option<Palette>>,
     /// The next `fill_round` is a raised fill on glass, at this share of its
-    /// full strength: it gets the top highlight, faded by it, and counts as
-    /// a plate.
+    /// full strength: it gets a hairline, faded by it, and counts as a
+    /// plate.
     raised_next: std::cell::Cell<Option<f32>>,
     /// The fills the panel has drawn so far (page space), each with the
     /// colours it comes out as over the glass's two ends (`plate_bg`): what
@@ -5894,7 +5894,7 @@ impl Renderer {
     }
 
     /// Glass panel only, after a rounded fill of `r`: a raised fill (from
-    /// `set_raised`) gets its 1 dip hairline and top highlight. Every fill is
+    /// `set_raised`) gets its 1 dip hairline. Every fill is
     /// noted with the colours it comes out as over what is under it, which
     /// the text on it reads against; a wash too faint to see is not, but a
     /// raised fill is however far it has faded (its label fades with it).
@@ -5928,23 +5928,6 @@ impl Renderer {
                     1.0,
                     None,
                 );
-                target.brush.SetColor(&c);
-            }
-        }
-        if let Some(rel) = raised
-            && r.w > 2.0 * radius
-            && r.h > 2.0
-        {
-            let highlight = match self.glass_polarity.get() {
-                Some(glass::Polarity::Smoke) => RAISED_LIGHT_SMOKE,
-                _ => RAISED_LIGHT_FROST,
-            };
-            let inset = radius.min(r.h / 2.0) * 0.6;
-            let line = Rect { x: r.x + inset, y: r.y, w: r.w - 2.0 * inset, h: 1.0 };
-            unsafe {
-                // The highlight fades with the fill it sits on.
-                target.brush.SetColor(&color(0xFFFFFF, highlight * rel));
-                target.rt.FillRectangle(&d2d_rect(line), &target.brush);
                 target.brush.SetColor(&c);
             }
         }
@@ -6235,7 +6218,7 @@ impl Renderer {
     /// `set_color` for a raised fill (`palette.raised`, `raised_hi`) at
     /// `alpha`. On the glass panel it is thin glass instead, the polarity's
     /// raised fill at that alpha times `alpha` (`raised_hi` a touch stronger
-    /// on smoke), and the `fill_round` that follows adds the top highlight.
+    /// on smoke), and the `fill_round` that follows adds the hairline.
     fn set_raised(&self, rgb: u32, alpha: f32) {
         let polarity = self.glass_polarity.get().filter(|_| self.plates_on.get());
         let Some(polarity) = polarity else {
@@ -6438,10 +6421,6 @@ impl Renderer {
 /// On the glass panel a look dimmed to 0.6..0.75 is drawn at 0.75, which the
 /// polarity's ink still reads at; a fade below 0.6 is left to run its course.
 const GLASS_DIM_FLOOR: f32 = 0.75;
-/// The white highlight along a raised fill's top edge on the glass panel, at
-/// full strength, on smoke and on frost.
-const RAISED_LIGHT_SMOKE: f32 = 0.22;
-const RAISED_LIGHT_FROST: f32 = 0.85;
 /// The hairline just inside a raised fill's edge on the glass panel, as
 /// (colour, alpha at full strength), on smoke and on frost.
 const RAISED_EDGE_SMOKE: (u32, f32) = (0xFFFFFF, 0.16);
@@ -9721,11 +9700,11 @@ mod tests {
     }
 
     #[test]
-    fn a_faded_raised_fill_fades_its_highlight_and_stays_a_plate() {
+    fn a_faded_raised_fill_fades_its_edge_and_stays_a_plate() {
         // Each over a glass its ink reads on, so nothing holds the fill back.
-        for (polarity, behind, fill, edge, light) in [
-            (glass::Polarity::Frost, 0x808080, glass::RAISED_FROST.1, RAISED_EDGE_FROST.1, RAISED_LIGHT_FROST),
-            (glass::Polarity::Smoke, 0x2A2624, glass::RAISED_SMOKE.1, RAISED_EDGE_SMOKE.1, RAISED_LIGHT_SMOKE),
+        for (polarity, behind, fill, edge) in [
+            (glass::Polarity::Frost, 0x808080, glass::RAISED_FROST.1, RAISED_EDGE_FROST.1),
+            (glass::Polarity::Smoke, 0x2A2624, glass::RAISED_SMOKE.1, RAISED_EDGE_SMOKE.1),
         ] {
             let mut r = renderer();
             r.palette = theme::glass_palette(Accent::Terracotta);
@@ -9749,8 +9728,8 @@ mod tests {
             let (dim, _, dim_plates) = at(0.25);
             assert_eq!((full_plates, dim_plates), (1, 1), "{polarity:?}: the fill is the one plate at any alpha");
             // The body is the thin raised fill; the top row adds the hairline
-            // and the white highlight over it, and all fade to a quarter at 0.25.
-            let want = |a: f32| 255.0 * (1.0 - (1.0 - fill * a) * (1.0 - edge * a) * (1.0 - light * a));
+            // over it, and both fade to a quarter at 0.25.
+            let want = |a: f32| 255.0 * (1.0 - (1.0 - fill * a) * (1.0 - edge * a));
             assert!((body - 255.0 * fill).abs() <= 2.0, "{polarity:?} body: {body}");
             assert!((full - want(1.0)).abs() <= 3.0, "{polarity:?} full: {full} vs {}", want(1.0));
             assert!((dim - want(0.25)).abs() <= 3.0, "{polarity:?} dim: {dim} vs {}", want(0.25));
@@ -9809,6 +9788,31 @@ mod tests {
             let (edge, track_px) = (rgb_at(&px, 1.0, lit.x + 0.5, y), rgb_at(&px, 1.0, lit.x - 2.0, y));
             assert!(apart(edge, track_px), "{polarity:?}: the lit view's edge {edge:06X} on the track {track_px:06X}");
         }
+    }
+
+    #[test]
+    fn raised_fills_have_no_top_line_on_glass() {
+        // A raised tile's top row is only the hairline over the fill, the
+        // same as the middle of its left edge: no white line along the top.
+        let near = |a: u32, b: u32| (0..3).all(|i| ((a >> (8 * i)) & 0xFF).abs_diff((b >> (8 * i)) & 0xFF) <= 2);
+        let mut checked = 0;
+        for polarity in POLARITIES {
+            for behind in [Behind::White, Behind::Black] {
+                let (r, px) = glass_panel_paint(Page::Calendar, polarity, behind, &|_| {});
+                let raised: Vec<Rect> = r.plate_log.borrow().iter().filter(|(_, raised, _)| *raised).map(|(p, ..)| *p).collect();
+                let covers = |o: &Rect, x: f32, y: f32| x >= o.x - 1.0 && x <= o.right() + 1.0 && y >= o.y - 1.0 && y <= o.bottom() + 1.0;
+                for t in raised.iter().filter(|t| t.w > 12.0 && t.h > 8.0) {
+                    let ((tx, ty), (sx, sy)) = ((t.x + t.w / 2.0, t.y), (t.x, t.y + t.h / 2.0));
+                    if raised.iter().any(|o| o != t && (covers(o, tx, ty) || covers(o, sx, sy))) {
+                        continue;
+                    }
+                    let (top, side) = (rgb_at(&px, 1.0, tx, ty), rgb_at(&px, 1.0, sx, sy));
+                    assert!(near(top, side), "{polarity:?} over {behind:?}: top {top:06X} vs side {side:06X} at {t:?}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 4, "only {checked} tiles looked at");
     }
 
     #[test]
