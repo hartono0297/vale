@@ -4108,17 +4108,18 @@ fn clear_search_text() {
     }
 }
 
-/// Opens result `i`, empties the field and gives the keyboard to the window
-/// (not the field), so the arrow keys and Enter do not act on a stale search.
-fn open_search_result(hwnd: HWND, i: usize) {
+/// Opens a row with `open` (a state method returning the section it opened),
+/// empties the field and gives the keyboard to the window (not the field), so
+/// the arrow keys and Enter do not act on a stale search.
+fn open_row(hwnd: HWND, open: impl FnOnce(&mut Settings) -> Option<Section>) {
     let was = with(|st| st.section);
     let form_open = with(|st| st.tile_form.is_some()).unwrap_or(false);
-    let Some(Some(to)) = with(|st| st.open_result(i)) else {
+    let Some(Some(to)) = with(open) else {
         return;
     };
     clear_search_text();
     // Fitur reuses the own-shortcut form's Nama field, as `set_section` knows;
-    // an open form is closed by the result, so its fields go too.
+    // an open form is closed by the open, so its fields go too.
     if form_open || was == Some(Section::Features) || to == Section::Features {
         reset_form();
         set_name_cue();
@@ -4129,23 +4130,14 @@ fn open_search_result(hwnd: HWND, i: usize) {
     relayout_and_place();
 }
 
-/// Opens the row a What's new point links to, with the same field, form and
-/// keyboard rules as `open_search_result`.
+/// Opens search result `i`.
+fn open_search_result(hwnd: HWND, i: usize) {
+    open_row(hwnd, |st| st.open_result(i));
+}
+
+/// Opens the row a What's new point links to.
 fn open_whats_new_link(hwnd: HWND, entry: usize, point: usize) {
-    let was = with(|st| st.section);
-    let form_open = with(|st| st.tile_form.is_some()).unwrap_or(false);
-    let Some(Some(to)) = with(|st| st.open_whats_new(entry, point)) else {
-        return;
-    };
-    clear_search_text();
-    if form_open || was == Some(Section::Features) || to == Section::Features {
-        reset_form();
-        set_name_cue();
-    }
-    unsafe {
-        let _ = SetFocus(Some(hwnd));
-    }
-    relayout_and_place();
+    open_row(hwnd, |st| st.open_whats_new(entry, point));
 }
 
 /// What a key does on the results page.
@@ -6065,12 +6057,21 @@ mod tests {
         let o = row_order(&st.layout, text(st.model.lang, Key::NotchFill)).expect("row");
         assert_eq!(st.ring, Some((Section::Appearance, false, o)));
         let r = st.layout.search_rows[o].rect;
-        if let Some(v) = st.layout.viewport {
-            assert!(
-                r.y >= v.y && r.y + r.h <= v.y + v.h,
-                "the row is outside the viewport"
-            );
-        }
+        let v = st.layout.viewport.expect("viewport");
+        assert!(
+            r.y >= v.y && r.y + r.h <= v.y + v.h,
+            "the row is outside the viewport"
+        );
+    }
+
+    #[test]
+    fn go_to_row_without_a_row_opens_the_top_without_a_ring() {
+        let mut st = state_on(Section::About);
+        st.relayout();
+        assert_eq!(st.go_to_row(Section::Appearance, false, |_| None), Section::Appearance);
+        assert_eq!(st.section, Section::Appearance);
+        assert!(st.ring.is_none());
+        assert_eq!(st.scroll, 0.0);
     }
 
     #[test]

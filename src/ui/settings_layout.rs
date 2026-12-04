@@ -6903,6 +6903,8 @@ fn whats_new_card(b: &mut Builder) {
     let text_w = row_text_w(probe, b.g.right);
     let open = b.t(Key::WhatsNewOpen);
     let link_w = b.button_w(&[&open], ButtonKind::Disclosure(false));
+    // Text beside the link keeps the usual text-to-control gap.
+    let linked_w = row_text_w(probe, b.g.right - link_w);
     // Per version: its lines with their offset under the first line, the
     // offset of each linked point's first line, and the row's height.
     struct Row {
@@ -6921,7 +6923,7 @@ fn whats_new_card(b: &mut Builder) {
             let mut after_link = false;
             for (i, p) in crate::whats_new::points(e, b.lang).iter().enumerate() {
                 let linked = e.go.iter().any(|(at, _)| *at == i);
-                let w = if linked { text_w - link_w - GAP } else { text_w };
+                let w = if linked { linked_w } else { text_w };
                 if linked {
                     // The link is taller than a line: keep it off the line above.
                     if off > 0.0 && !after_link {
@@ -6942,7 +6944,7 @@ fn whats_new_card(b: &mut Builder) {
                 version: e.version,
                 h: ROW_H + (off - DESC_LINE_H).max(0.0),
                 label_w: if e.go.iter().any(|(at, _)| *at == 0) {
-                    text_w - link_w - GAP
+                    linked_w
                 } else {
                     text_w
                 },
@@ -6960,6 +6962,7 @@ fn whats_new_card(b: &mut Builder) {
         let x = card.x + INSET;
         let joined = row.lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(" ");
         b.record_row(card, y, row.h, row.version, Some(&joined));
+        // The offsets (7 / 20 / 28 / 16) must stay in step with `row_text_lines`.
         let label_rect = Rect { x, y: y + 7.0, w: row.label_w, h: 20.0 };
         b.text(label_rect, row.version.to_owned(), Font::Label, Tone::Primary, Align::Left);
         for (line, off, w) in row.lines {
@@ -10588,6 +10591,8 @@ pub(crate) mod tests {
                     let l = layout(go.section, &s, &Estimate);
                     let o = row_order(&l, text(lang, go.row))
                         .unwrap_or_else(|| panic!("{lang:?} {} point {i}: no row {:?}", e.version, go.row));
+                    let n = l.search_rows.iter().filter(|r| r.label == text(lang, go.row)).count();
+                    assert_eq!(n, 1, "{lang:?} {} point {i}: label is not unique", e.version);
                     let r = l.search_rows[o].rect;
                     match l.viewport {
                         Some(v) => {
@@ -10607,6 +10612,13 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn latest_is_a_prefix_of_entries() {
+        let a: Vec<_> = crate::whats_new::latest(3).iter().map(|e| e.version).collect();
+        let b: Vec<_> = crate::whats_new::ENTRIES[..3].iter().map(|e| e.version).collect();
+        assert_eq!(a, b);
     }
 
     #[test]
