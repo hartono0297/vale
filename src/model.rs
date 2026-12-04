@@ -710,6 +710,11 @@ pub enum Event {
     ShotFileSaved {
         path: Option<PathBuf>,
     },
+    /// The "Ambil teks" read finished: what the OCR worker found. `App` puts
+    /// the text on the clipboard and raises the notice; the reducer ignores it.
+    ShotText {
+        outcome: crate::ocr::OcrOutcome,
+    },
     /// "Hapus" ran for `shot`: what became of the file, and whether the
     /// clipboard was emptied. `App` raises the notice; the reducer ignores it.
     ShotRecycled {

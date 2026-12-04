@@ -24,6 +24,7 @@ use crate::clipboard::win as clipboard_win;
 use crate::config::ShotIgnore;
 use crate::i18n::{self, Key, tr};
 use crate::model::{Event, Notice, NoticeKind, ShotAction, View};
+use crate::ocr::OcrOutcome;
 use crate::screenshot::win::{self, DeleteJob};
 use crate::screenshot::{self, ClipCandidate, FileCandidate, FileOutcome};
 use crate::ui::render::ShotView;
@@ -42,6 +43,8 @@ const RETRY_MS: [u32; 4] = [600, 900, 1500, 2500];
 /// times, before it is taken for a game.
 const SHOW_RETRY_MS: u32 = 1200;
 const SHOW_TRIES: u8 = 3;
+/// `CF_UNICODETEXT`.
+const CF_UNICODETEXT: u32 = 13;
 /// The preview's thumbnail, made from the full DIB: its 230 × 136 box at 2×.
 const PREVIEW_MAX: (u32, u32) = (460, 272);
 
@@ -453,6 +456,39 @@ pub(crate) fn save_failed_notice() -> Notice {
             tr(Key::ShotMaybeBlocked)
         ),
         kind: NoticeKind::ShotSaved { path: None },
+    }
+}
+
+/// The notice for an "Ambil teks" read: "Teks disalin · N baris" with the
+/// first line when the text reached the clipboard (`copied`), else what went
+/// wrong. Only the success is a copy; the rest stay longer and a click
+/// dismisses them.
+pub(crate) fn text_notice(outcome: &OcrOutcome, copied: bool) -> Notice {
+    let shown = NoticeKind::ShotSaved { path: None };
+    let (title, body, kind) = match outcome {
+        OcrOutcome::Text { text, lines } if copied => (
+            format!(
+                "{} · {}",
+                tr(Key::ShotTextCopied),
+                i18n::shot_text_lines(i18n::lang(), *lines)
+            ),
+            text.lines().next().unwrap_or_default().to_owned(),
+            NoticeKind::Copied,
+        ),
+        OcrOutcome::Empty => (tr(Key::ShotTextNone).to_owned(), String::new(), shown),
+        OcrOutcome::NoLanguage => (
+            tr(Key::ShotTextNoLang).to_owned(),
+            tr(Key::ShotTextNoLangHint).to_owned(),
+            shown,
+        ),
+        _ => (tr(Key::ShotTextFailed).to_owned(), String::new(), shown),
+    };
+    Notice {
+        key: "shot-text".into(),
+        source: tr(Key::ShotTitle).into(),
+        title,
+        body,
+        kind,
     }
 }
 
@@ -1102,6 +1138,25 @@ impl App {
         self.apply(Event::Notice(notice), now);
     }
 
+    /// The OCR worker is done (`Event::ShotText`): the text goes on the
+    /// clipboard as the island's own copy, then the notice says how it went.
+    pub(super) fn on_shot_text(&mut self, outcome: OcrOutcome, now: Instant) {
+        let mut copied = false;
+        if let OcrOutcome::Text { text, .. } = &outcome
+            && let Some(seq) = clipboard_win::write(
+                self.hwnd,
+                &[(CF_UNICODETEXT, clipboard_win::utf16z(text))],
+            )
+        {
+            self.clip.own_sequence = Some(seq);
+            copied = true;
+        }
+        // The capture overlay may still count as fullscreen (see `fullscreen_now`);
+        // the state also holds the card for a moment if it does.
+        self.fullscreen_now();
+        self.apply(Event::Notice(text_notice(&outcome, copied)), now);
+    }
+
     /// The delete worker is done: "Dihapus" (Bata at rest) says what went.
     pub(super) fn on_shot_recycled(&mut self, file: FileOutcome, emptied: bool, now: Instant) {
         let (title, body) = i18n::shot_deleted(i18n::lang(), file, emptied);
@@ -1146,6 +1201,59 @@ mod tests {
         file_saved_notice, kept_notice, save_failed_notice, saved_body, show_step,
     };
     use crate::model::NoticeKind;
+
+    #[test]
+    fn read_text_says_copied_with_the_line_count_and_first_line() {
+        use super::text_notice;
+        use crate::ocr::OcrOutcome;
+        let n = text_notice(
+            &OcrOutcome::Text {
+                text: "Rapat Kamis\njam 10".into(),
+                lines: 2,
+            },
+            true,
+        );
+        assert_eq!(n.title, "Teks disalin · 2 baris");
+        assert_eq!(n.body, "Rapat Kamis");
+        assert_eq!(n.kind, NoticeKind::Copied);
+    }
+
+    #[test]
+    fn a_busy_clipboard_turns_read_text_into_the_failure() {
+        use super::text_notice;
+        use crate::ocr::OcrOutcome;
+        let n = text_notice(
+            &OcrOutcome::Text {
+                text: "a".into(),
+                lines: 1,
+            },
+            false,
+        );
+        assert_eq!(n.title, "Gagal membaca teks, coba lagi");
+        assert_eq!(n.kind, NoticeKind::ShotSaved { path: None });
+    }
+
+    #[test]
+    fn empty_and_missing_language_say_so() {
+        use super::text_notice;
+        use crate::ocr::OcrOutcome;
+        assert_eq!(
+            text_notice(&OcrOutcome::Empty, false).title,
+            "Tidak ada teks di gambar ini"
+        );
+        let n = text_notice(&OcrOutcome::NoLanguage, false);
+        assert_eq!(
+            (n.title.as_str(), n.body.as_str()),
+            (
+                "OCR Windows belum terpasang",
+                "Tambah bahasa di Pengaturan Windows"
+            )
+        );
+        assert_eq!(
+            text_notice(&OcrOutcome::Failed, false).title,
+            "Gagal membaca teks, coba lagi"
+        );
+    }
 
     #[test]
     fn the_file_looks_cover_the_whole_match_window() {

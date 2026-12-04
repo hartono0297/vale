@@ -25,6 +25,8 @@ use crate::ui::geometry::ANIM_MS;
 pub const ACTIVITY_LINGER: Duration = Duration::from_secs(4);
 
 /// How long each temporary notice stays on screen, counted from when it becomes current.
+/// How long a held "Teks disalin" card stays worth showing.
+const HELD_COPY_MAX: Duration = Duration::from_secs(5);
 pub const NOTICE_DURATION: Duration = Duration::from_secs(5);
 /// The morning greeting goes a little sooner.
 pub const GREETING_DURATION: Duration = Duration::from_secs(4);
@@ -293,6 +295,9 @@ pub struct IslandState {
     /// update offer.
     sticky: Vec<Notice>,
     fullscreen: bool,
+    /// A "Teks disalin" card that came while fullscreen was still reported (the
+    /// capture overlay closing), with its time: shown if fullscreen ends soon.
+    held_text_copy: Option<(Notice, Instant)>,
     hover: bool,
     /// The visit began over a notice with a button: hover does not open the
     /// panel (a wheel notch does) until the pointer leaves.
@@ -509,6 +514,7 @@ impl IslandState {
             current: None,
             sticky: Vec::new(),
             fullscreen: false,
+            held_text_copy: None,
             hover: false,
             hover_blocked: false,
             visit_on_notice: false,
@@ -783,6 +789,8 @@ impl IslandState {
                             self.current = None;
                         }
                         self.queue.push_back(notice);
+                    } else if notice.key == "shot-text" {
+                        self.held_text_copy = Some((notice, now));
                     }
                 }
                 // The preview of a copy made elsewhere: like "Disalin" only
@@ -803,6 +811,14 @@ impl IslandState {
             Event::ClaudeActivity { session_id } => self.clear_sticky(Sticky::Session(&session_id)),
             Event::Fullscreen(on) => {
                 self.fullscreen = on;
+                // Only the overlay's last moments count, not a game.
+                if let Some((notice, at)) = self.held_text_copy.take()
+                    && !on
+                    && now.saturating_duration_since(at) <= HELD_COPY_MAX
+                {
+                    self.queue.retain(|n| n.kind != NoticeKind::Copied);
+                    self.queue.push_back(notice);
+                }
                 if on {
                     self.latched = false;
                     self.end_linger();
@@ -1034,6 +1050,7 @@ impl IslandState {
             | Event::ShotFolder { .. }
             | Event::ShotSaveDone { .. }
             | Event::ShotFileSaved { .. }
+            | Event::ShotText { .. }
             | Event::ShotRecycled { .. }
             | Event::ClipPacked { .. }
             | Event::ShelfDecoded { .. }
@@ -7674,6 +7691,25 @@ mod tests {
         s.apply(Event::Fullscreen(true), t0);
         s.apply(Event::Notice(copied("c")), t0 + secs(5));
         assert_eq!(s.view(), View::Hidden);
+    }
+
+    #[test]
+    fn a_text_copy_raised_as_the_overlay_closes_is_shown_when_fullscreen_ends() {
+        let t0 = Instant::now();
+        let mut s = st();
+        let text = Notice { key: "shot-text".into(), ..copied("a") };
+        // The capture overlay still counts as fullscreen for a moment.
+        s.apply(Event::Fullscreen(true), t0);
+        s.apply(Event::Notice(text.clone()), t0);
+        assert_eq!(s.view(), View::Hidden);
+        s.apply(Event::Fullscreen(false), t0 + secs(1));
+        assert_eq!(s.view(), View::Notice(text.clone()));
+        // A real game that ends much later: the card is stale, dropped.
+        s.apply(Event::Tick, t0 + secs(1) + COPIED_DURATION);
+        s.apply(Event::Fullscreen(true), t0 + secs(10));
+        s.apply(Event::Notice(text), t0 + secs(10));
+        s.apply(Event::Fullscreen(false), t0 + secs(60));
+        assert_eq!(s.view(), View::Idle);
     }
 
     #[test]

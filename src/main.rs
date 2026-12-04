@@ -39,6 +39,7 @@ mod mole;
 mod notes;
 mod notch_monitor;
 mod notif;
+mod ocr;
 mod pages;
 mod phone;
 mod pointer_watch;
