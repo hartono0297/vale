@@ -1,6 +1,6 @@
 # Image to text (OCR) in the screenshot flow — design
 
-Date: 2026-12-04. Status: draft, waiting for the owner's OK.
+Date: 2026-12-04. Status: approved by the owner 2026-12-04.
 
 ## Intent
 
@@ -22,8 +22,9 @@ screenshot flow the owner already uses (owner's choice): one new button,
 
 - No new global hotkey, no Settings row.
 - No OCR from shelf cards, clipboard images or image files (possible later).
-- No text editing window ("Lihat semua"); the clipboard history already keeps
-  the copied text.
+- No text editing window ("Lihat semua"), no "Salin lagi" chip. Like every
+  other copy the island makes itself (search result, captions), the text is
+  not added to the clipboard history.
 - No translation, no layout/table reconstruction.
 
 ## Anti-goals
@@ -56,12 +57,14 @@ the local/offline principle).
 - **Inline mode.** "Ambil teks" sits next to "Salin" in the bar. Clicking it
   closes the overlay like "Salin" does, then OCR runs and the card shows.
 - **Editor.** "Ambil teks" sits in the right group before "Salin". The editor
-  stays open; its status line says "Teks disalin" (or the failure) and the
-  notch card shows too.
+  stays open; the notch card is the only feedback (planning call: the result
+  comes back on a worker, the editor's status line is not involved).
 - **Shortcut.** `Ctrl+Shift+C` in both modes (my call; `T` is the Text tool),
   shown in the tooltip.
-- **Clipboard.** `clipboard::win::write` with `CF_UNICODETEXT`, recorded as
-  the island's own copy so the external-copy notice does not fire twice.
+- **Clipboard.** The worker hands the outcome to the island (`App`), which
+  writes the text with `clipboard::win::write(self.hwnd, CF_UNICODETEXT)` and
+  sets `clip.own_sequence`, the way the island's other text copies do, so no
+  second copy notice fires.
 - **Notch card.** A new timed notice: title "Teks disalin · N baris", body the
   first ~2 lines, cut with "…". No buttons.
 - **Edge cases.**
