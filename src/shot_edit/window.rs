@@ -108,6 +108,8 @@ pub enum Hit {
     Undo,
     Redo,
     Copy,
+    /// Read the text in the picture (OCR).
+    Text,
     Save,
     Close,
     /// The bar's "Buang" and "Batal".
@@ -131,8 +133,8 @@ pub struct Layout {
     pub left_end: f32,
 }
 
-/// Widths of the text buttons: Salin, Simpan, Tutup, Buang, Batal.
-pub type Labels = [f32; 5];
+/// Widths of the text buttons: Salin, Simpan, Tutup, Buang, Batal, Ambil teks.
+pub type Labels = [f32; 6];
 
 fn text_button_w(label: f32, ui: f32) -> f32 {
     label + 2.0 * TEXT_PAD * ui
@@ -141,7 +143,7 @@ fn text_button_w(label: f32, ui: f32) -> f32 {
 /// The least client width at which the toolbar's two groups do not touch.
 pub fn min_client_w(ui: f32, labels: &Labels) -> f32 {
     let l = layout(10_000.0, 400.0 * ui, ui, labels, false);
-    let right: f32 = labels[..3]
+    let right: f32 = [labels[0], labels[1], labels[2], labels[5]]
         .iter()
         .map(|w| text_button_w(*w, ui) + 8.0 * ui)
         .sum();
@@ -209,11 +211,11 @@ pub fn layout(cw: f32, ch: f32, ui: f32, labels: &Labels, confirm: bool) -> Layo
     x += (BTN + GAP) * ui;
     items.push((Hit::RotateRight, place(x, BTN * ui, BTN * ui)));
     let left_end = x + BTN * ui;
-    // Right group, from the edge in: Tutup, Simpan, Salin.
+    // Right group, from the edge in: Tutup, Simpan, Salin, Ambil teks.
     let mut right = cw - MARGIN * ui;
-    for (hit, label) in [Hit::Close, Hit::Save, Hit::Copy]
+    for (hit, label) in [Hit::Close, Hit::Save, Hit::Copy, Hit::Text]
         .into_iter()
-        .zip([labels[2], labels[1], labels[0]])
+        .zip([labels[2], labels[1], labels[0], labels[5]])
     {
         let w = text_button_w(label, ui);
         items.push((hit, place(right - w, w, BTN_H * ui)));
@@ -286,6 +288,7 @@ pub fn tip(hit: Hit) -> Option<String> {
         Hit::RotateLeft => format!("{} (Ctrl+Shift+R)", tr(Key::EditRotateLeft)),
         Hit::RotateRight => format!("{} (Ctrl+R)", tr(Key::EditRotateRight)),
         Hit::Copy => format!("{} (Ctrl+C)", tr(Key::EditCopy)),
+        Hit::Text => format!("{} (Ctrl+Shift+C)", tr(Key::ShotGetText)),
         Hit::Save => format!("{} (Ctrl+S)", tr(Key::EditSave)),
         Hit::Close => format!("{} (Esc)", tr(Key::EditClose)),
         Hit::Discard | Hit::Keep => return None,
@@ -611,6 +614,7 @@ fn measure_labels(gfx: &Gfx, ui: f32) -> Labels {
         Key::EditClose,
         Key::EditDiscard,
         Key::EditKeep,
+        Key::ShotGetText,
     ]
     .map(|k| gfx.measure(tr(k), UI_TEXT * ui, 500).0)
 }
@@ -894,6 +898,7 @@ fn do_hit(hwnd: HWND, hit: Hit) {
         Hit::RotateLeft => rotate_by(hwnd, Turn::Left),
         Hit::RotateRight => rotate_by(hwnd, Turn::Right),
         Hit::Copy => do_copy(hwnd),
+        Hit::Text => do_text(hwnd),
         Hit::Save => do_save(hwnd),
         Hit::Close => request_close(hwnd),
         Hit::Discard => unsafe {
@@ -911,6 +916,23 @@ fn do_hit(hwnd: HWND, hit: Hit) {
         if IsWindow(Some(hwnd)).as_bool() {
             let _ = SetFocus(Some(hwnd));
         }
+    }
+}
+
+/// Reads the text in the picture as it is now, pixelated parts hidden. The
+/// island shows the result; the editor stays as it is.
+fn do_text(hwnd: HWND) {
+    let job = with(hwnd, |e| {
+        if e.demo {
+            say(e, tr(Key::EditDemoNoClipboard), Tone::Hint);
+            None
+        } else {
+            Some((e.base.clone(), e.session.doc.clone()))
+        }
+    })
+    .flatten();
+    if let Some((base, doc)) = job {
+        crate::ocr::spawn_read(base, doc);
     }
 }
 
@@ -1768,7 +1790,7 @@ fn on_key(hwnd: HWND, vk: u16, repeat: bool) {
                     Hit::RotateRight
                 },
             ),
-            0x43 => do_hit(hwnd, Hit::Copy),
+            0x43 => do_hit(hwnd, if shift { Hit::Text } else { Hit::Copy }),
             0x53 => do_hit(hwnd, Hit::Save),
             _ => {}
         }
@@ -2336,9 +2358,10 @@ fn draw(e: &mut Editor) -> windows::core::Result<()> {
                             };
                             glyph(rt, brush, gfx, g, *r, p.text, a, ui);
                         }
-                        Hit::Copy | Hit::Save | Hit::Close | Hit::Discard | Hit::Keep => {
+                        Hit::Copy | Hit::Text | Hit::Save | Hit::Close | Hit::Discard | Hit::Keep => {
                             let (label, primary, danger) = match hit {
                                 Hit::Copy => (tr(Key::EditCopy), false, false),
+                                Hit::Text => (tr(Key::ShotGetText), false, false),
                                 Hit::Save => (tr(Key::EditSave), true, false),
                                 Hit::Close => (tr(Key::EditClose), false, false),
                                 Hit::Discard => (tr(Key::EditDiscard), false, true),
@@ -2355,8 +2378,8 @@ fn draw(e: &mut Editor) -> windows::core::Result<()> {
                                 (p.button, p.text)
                             };
                             let mut alpha = a;
-                            // Copy is inert in the demos.
-                            if (matches!(hit, Hit::Copy) && *demo) || busy {
+                            // Copy and Text are inert in the demos.
+                            if (matches!(hit, Hit::Copy | Hit::Text) && *demo) || busy {
                                 alpha *= 0.5;
                             }
                             fill_round(rt, brush, *r, 10.0 * ui, bg, alpha);
@@ -2537,7 +2560,7 @@ fn demo_doc() -> Vec<Annotation> {
 mod tests {
     use super::*;
 
-    const LABELS: Labels = [44.0, 52.0, 40.0, 40.0, 38.0];
+    const LABELS: Labels = [44.0, 52.0, 40.0, 40.0, 38.0, 70.0];
 
     #[test]
     fn the_footer_background_is_painted_before_the_buttons() {
@@ -2609,8 +2632,15 @@ mod tests {
                 "the rotate buttons follow Redo"
             );
             // The two groups apart at the least width.
-            let copy = l.rect_of(Hit::Copy).expect("copy");
-            assert!(copy.x >= l.left_end, "{ui}");
+            let text = l.rect_of(Hit::Text).expect("text");
+            assert!(text.x >= l.left_end, "{ui}");
+            // From the edge in: Close, Save, Copy, Text, 8 px apart.
+            let mut right = l.rect_of(Hit::Close).expect("close").x;
+            for hit in [Hit::Save, Hit::Copy, Hit::Text] {
+                let r = l.rect_of(hit).expect("button");
+                assert!((r.right() - (right - 8.0 * ui)).abs() < 0.01, "{hit:?} at {ui}");
+                right = r.x;
+            }
         }
     }
 
@@ -2650,12 +2680,12 @@ mod tests {
 
     #[test]
     fn the_discard_bar_puts_two_buttons_in_the_footer() {
-        let l = layout(1000.0, 700.0, 1.0, &LABELS, true);
+        let l = layout(1200.0, 700.0, 1.0, &LABELS, true);
         let keep = l.rect_of(Hit::Keep).expect("batal");
         let discard = l.rect_of(Hit::Discard).expect("buang");
         for r in [keep, discard] {
             assert!(r.y >= l.footer.y && r.bottom() <= l.footer.bottom());
-            assert!(r.right() <= 1000.0);
+            assert!(r.right() <= 1200.0);
         }
         assert!(discard.right() <= keep.x, "Buang left of Batal");
         assert!(
@@ -2717,6 +2747,10 @@ mod tests {
         assert_eq!(tip(Hit::Redo).as_deref(), Some("Redo (Ctrl+Y)"));
         assert_eq!(tip(Hit::Save).as_deref(), Some("Save (Ctrl+S)"));
         assert_eq!(tip(Hit::Copy).as_deref(), Some("Copy (Ctrl+C)"));
+        assert_eq!(
+            tip(Hit::Text).as_deref(),
+            Some("Get text (Ctrl+Shift+C)")
+        );
         assert!(tip(Hit::Keep).is_none() && tip(Hit::Discard).is_none());
         for t in Tool::ALL {
             let s = tip(Hit::Tool(t)).expect("a tip");
