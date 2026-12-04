@@ -27,12 +27,11 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::core::{Interface, Result as WinResult};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::theme::{CorgiColor, FalkColor, Mascot, OctopusColor};
+use crate::theme::{CorgiColor, FalkColor, OctopusColor};
 use crate::ui::cat_style::solid;
-use crate::ui::geometry::Rect;
 use crate::ui::peek_face::PeekMark;
 use crate::ui::robot::{
-    Expr, GRID, HEAD, PAW_RX, PAW_RY, PAWS, Pose, RobotPainter, Seg, head_rect, path,
+    Expr, PAW_RX, PAW_RY, PAWS, Pose, RobotPainter, Seg, path,
 };
 
 /// The egg.
@@ -217,6 +216,7 @@ fn sample(segs: &[Seg], steps: usize, out: &mut Vec<(f32, f32)>) {
     }
 }
 
+#[cfg(test)]
 /// Grid points of the body and of every crest feather (its half-width
 /// included) after the crest's pose; the clamp tests read it.
 pub fn falk_outline(expr: Expr, pose: &Pose) -> Vec<(f32, f32)> {
@@ -608,11 +608,13 @@ pub fn corgi_paw_turn(pose: &Pose) -> f32 {
     CORGI_PAW_TURN.0 + CORGI_PAW_TURN.1 * if pose.waving { pose.wave } else { 0.0 }
 }
 
+#[cfg(test)]
 /// `m` applied to a point (row vector, as Direct2D).
 fn apply(m: &Matrix3x2, (x, y): (f32, f32)) -> (f32, f32) {
     (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32)
 }
 
+#[cfg(test)]
 /// Grid points of the corgi's head, both ears and the folded flap at their
 /// pose (each with its `CORGI_EAR_STROKE`), and the wave paw on `Expr::Wave`;
 /// the clamp tests and the halo read it.
@@ -689,43 +691,6 @@ pub fn octopus_outline(expr: Expr, pose: &Pose) -> Vec<(f32, f32)> {
         }
     }
     out
-}
-
-// ---------- the halo ----------
-
-/// The box the see-through halo covers for mascot `m` drawn in `area` (a
-/// square), in px, and its corner radius (the cat head's, scaled). The cat:
-/// its head (`head_rect`). The falk: the egg's width, from the top of its
-/// crest for `expr` and `pose` down to the egg's base. The octopus: the
-/// mantle and the arms with their curls, x -3..67, y 9..61; the mantle alone
-/// when `pose.bare_octopus`, x 9..55, y 9..46. The corgi: its head, both
-/// ears at their pose (the flap and the twitch included) and the wave paw
-/// (`corgi_outline`).
-pub fn mascot_box(m: Mascot, area: Rect, expr: Expr, pose: &Pose) -> (Rect, f32) {
-    let k = area.w / GRID;
-    let (x0, y0, x1, y1) = match m {
-        Mascot::Cat => return head_rect(area),
-        Mascot::Falk => {
-            let top = falk_outline(expr, pose).iter().map(|p| p.1).fold(f32::MAX, f32::min);
-            (9.0, top, 55.0, 57.0)
-        }
-        // The mantle alone (a story draws the long arms): x 9..55, y 9..46.
-        Mascot::Octopus if pose.bare_octopus => (9.0, 9.0, 55.0, 46.0),
-        Mascot::Octopus => (-3.0, 9.0, 67.0, 61.0),
-        Mascot::Corgi => corgi_outline(expr, pose).iter().fold(
-            (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
-            |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
-        ),
-    };
-    (
-        Rect {
-            x: area.x + x0 * k,
-            y: area.y + y0 * k,
-            w: (x1 - x0) * k,
-            h: (y1 - y0) * k,
-        },
-        HEAD.4 * k,
-    )
 }
 
 // ---------- painting ----------
@@ -1766,30 +1731,6 @@ mod tests {
     }
 
     #[test]
-    fn the_halo_box_holds_each_mascot() {
-        let area = Rect { x: 10.0, y: 0.0, w: 32.0, h: 32.0 };
-        let p = Pose::default();
-        assert_eq!(mascot_box(Mascot::Cat, area, Expr::Idle, &p), crate::ui::robot::head_rect(area));
-        let (o, r) = mascot_box(Mascot::Octopus, area, Expr::Idle, &p);
-        assert_eq!((o.x, o.y, o.w, o.h, r), (8.5, 4.5, 35.0, 26.0, 8.5));
-        let (f, _) = mascot_box(Mascot::Falk, area, Expr::Idle, &p);
-        assert_eq!((f.x, f.w), (14.5, 23.0));
-        assert!((f.y + f.h - 28.5).abs() < 1e-4);
-        assert!(f.y < 4.0, "the crest is inside: {}", f.y);
-        let (alert, _) = mascot_box(Mascot::Falk, area, Expr::Alert, &p);
-        assert!(alert.y < f.y, "the Alert crest stands taller");
-        let o = corgi_outline(Expr::Idle, &p);
-        let (l, t, r, b) = o.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, q| (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1)));
-        let (c, cr) = mascot_box(Mascot::Corgi, area, Expr::Idle, &p);
-        for (got, want) in [(c.x, 10.0 + l / 2.0), (c.y, t / 2.0), (c.x + c.w, 10.0 + r / 2.0), (c.y + c.h, b / 2.0), (cr, 8.5)] {
-            assert!((got - want).abs() < 1e-4, "{got} {want}");
-        }
-        assert!(c.y < 4.0, "the ears are inside: {}", c.y);
-        let (alert, _) = mascot_box(Mascot::Corgi, area, Expr::Alert, &p);
-        assert!(alert.y < c.y, "the Alert ears stand taller");
-    }
-
-    #[test]
     fn the_octopus_outline_holds_the_mantle_and_the_curls() {
         let o = octopus_outline(Expr::Idle, &Pose::default());
         let (l, r) = o.iter().fold((f32::MAX, f32::MIN), |(l, r), p| (l.min(p.0), r.max(p.0)));
@@ -1945,17 +1886,6 @@ mod tests {
         let plain = bare(octopus(OctopusColor::Coral), Pose::default());
         let hat = CatLook { accessory: CatAccessory::Nightcap, ..octopus(OctopusColor::Coral) };
         assert_ne!(plain, bare(hat, Pose::default()), "the accessory comes along");
-    }
-
-    #[test]
-    fn the_halo_of_a_bare_octopus_is_the_mantles() {
-        let area = Rect { x: 10.0, y: 0.0, w: 32.0, h: 32.0 };
-        let bare = Pose { bare_octopus: true, ..Pose::default() };
-        let (o, r) = mascot_box(Mascot::Octopus, area, Expr::Idle, &bare);
-        // The mantle's x 9..55, y 9..46 at half a unit per grid unit.
-        assert_eq!((o.x, o.y, o.w, o.h, r), (14.5, 4.5, 23.0, 18.5, 8.5));
-        let (all, _) = mascot_box(Mascot::Octopus, area, Expr::Idle, &Pose::default());
-        assert_eq!((all.x, all.w, all.h), (8.5, 35.0, 26.0), "the sitting octopus's box is as ever");
     }
 
     /// The box of every non-black pixel of `img` (a `canvas` px square whose

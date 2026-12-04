@@ -86,7 +86,7 @@ use super::play::stories::{
     path_box, whistle_arcs,
 };
 use super::robot::{
-    Expr, EyesPose, GRID, Pose, RobotPainter, eyes_area, eyes_centre, eyes_offset_in,
+    Expr, EyesPose, GLASS_EDGE_ALPHA, GRID, Pose, RobotPainter, eyes_area, eyes_centre, eyes_offset_in,
     face_pose_in, face_unit,
 };
 use super::shelf_motion::ShelfMotion;
@@ -3407,7 +3407,7 @@ impl Renderer {
         Ok(brush)
     }
 
-    /// How strong the mascot's dark halo is: the see-through one
+    /// How strong the mascot's thin dark edge is: the see-through one
     /// (`legible`), or under Gradasi a coat under 3:1 on the island's bottom
     /// colour gets it in full, scaled by a story's share (`halo_scale`).
     fn halo_strength(&self) -> f32 {
@@ -3969,7 +3969,7 @@ impl Renderer {
     /// coat and the accessory come along. Inside the island's clip, like the
     /// resting mascot.
     ///
-    /// Its see-through halo at `halo` of its strength. It leaves the
+    /// Its see-through edge at `halo` of its strength. It leaves the
     /// strength lowered: nothing after the slot head in the view reads it,
     /// and a head held back for a fade is painted with it. Head and halo fade
     /// together by the shot's `alpha`.
@@ -4717,56 +4717,17 @@ impl Renderer {
     /// a fade).
     fn paint_robot_at(&self, area: Rect, robot: RobotFrame, alpha: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
-        // On a see-through island: a soft dark halo round the mascot (the
-        // cat's head, the falk's egg and crest, the octopus's mantle and
-        // arms), so the face reads on a light wallpaper; under Gradasi also
-        // a coat that would not read on the bottom colour (`halo_strength`).
-        let strength = self.halo_strength();
-        if strength > 0.0 {
-            // The halo follows the dance's nod.
-            let (head, radius) = super::mascot::mascot_box(
-                self.cat.get().mascot,
-                Rect {
-                    y: area.y + robot.pose.nod_dip,
-                    ..area
-                },
-                robot.expr,
-                &robot.pose,
-            );
-            // The typing cat's laptop gets the same halo.
-            let laptop = (robot.expr == Expr::Typing).then(|| {
-                (
-                    super::robot::laptop_rect(area),
-                    1.5 * area.w / super::robot::GRID,
-                )
-            });
-            let grown = |r: Rect, grow: f32| Rect {
-                x: r.x - grow,
-                y: r.y - grow,
-                w: r.w + 2.0 * grow,
-                h: r.h + 2.0 * grow,
-            };
-            for (grow, weight) in [(3.0, 0.10), (1.5, 0.18)] {
-                self.set_color(0x000000, weight * strength * alpha);
-                let head = (grown(head, grow), radius + grow);
-                match laptop {
-                    // One fill of the union, so where the two meet is not
-                    // darkened twice.
-                    Some((laptop, corner)) => {
-                        let laptop = (grown(laptop, grow), corner + grow);
-                        if self.fill_round_union(head, laptop).is_err() {
-                            self.fill_round(head.0, head.1);
-                        }
-                    }
-                    None => self.fill_round(head.0, head.1),
-                }
-            }
-        }
-        // On glass a coat under 3:1 on what is behind gets a thin edge in the
-        // polarity's ink round its silhouette (the painters stroke it).
+        // A coat that would not read gets a thin edge round its silhouette
+        // (the painters stroke it): on glass in the polarity's ink, on a
+        // see-through island or under Gradasi (`halo_strength`) in black,
+        // fading with the opacity and a story's share.
         let look = self.cat.get();
+        let strength = self.halo_strength();
         let edge = match (self.glass_behind.get(), self.glass_polarity.get()) {
-            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.head_rgb(), behind) => Some(p.ink()),
+            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.head_rgb(), behind) => {
+                Some((p.ink(), GLASS_EDGE_ALPHA))
+            }
+            _ if strength > 0.0 => Some((0x000000, GLASS_EDGE_ALPHA * strength)),
             _ => None,
         };
         self.robot.set_edge(edge);
@@ -5818,29 +5779,6 @@ impl Renderer {
             )?;
             group.cast()
         }
-    }
-
-    /// Fills the union of two rounded rects (rect, radius) once with the
-    /// shared brush's current color, so a translucent fill is not doubled
-    /// where they overlap.
-    fn fill_round_union(&self, a: (Rect, f32), b: (Rect, f32)) -> Result<()> {
-        let target = self.target.as_ref().expect("target ensured by paint");
-        let round = |(r, radius): (Rect, f32)| D2D1_ROUNDED_RECT {
-            rect: d2d_rect(r),
-            radiusX: radius,
-            radiusY: radius,
-        };
-        unsafe {
-            let a = self.d2d.CreateRoundedRectangleGeometry(&round(a))?;
-            let b = self.d2d.CreateRoundedRectangleGeometry(&round(b))?;
-            let path = self.d2d.CreatePathGeometry()?;
-            let sink = path.Open()?;
-            // Finer than the default 0.25: the halo's corners are a few dip.
-            a.CombineWithGeometry(&b, D2D1_COMBINE_MODE_UNION, None, 0.05, &sink)?;
-            sink.Close()?;
-            target.rt.FillGeometry(&path, &target.brush, None);
-        }
-        Ok(())
     }
 
     /// Fills a rounded rect with the shared brush's current color.
@@ -10165,6 +10103,158 @@ mod tests {
             .map(|i| rgb_at(&px, r.scale, area.x - 8.0 + i as f32, y))
             .map(|c| ((c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF)) / 3)
             .collect()
+    }
+
+    /// A mascot of `look` in a 40 dip square at (20, 4) on a see-through
+    /// island (white at `fill` alpha), with the see-through halo at `legible`
+    /// and, if given, the Gradasi bottom the coat sits on.
+    fn halo_shot(look: CatLook, expr: Expr, legible: f32, gradasi: Option<u32>) -> Px {
+        let mut r = renderer();
+        r.cat.set(look);
+        r.legible.set(legible);
+        if let Some(bottom) = gradasi {
+            r.notch_grad.set(Some(NotchGrad { y: 0.0, h: 48.0, top: 0x17120F, bottom }));
+            r.notch_halo.set(true);
+        }
+        let area = Rect { x: 20.0, y: 4.0, w: 40.0, h: 40.0 };
+        painted(&mut r, (80.0, 48.0), |r| {
+            r.set_color(0xFFFFFF, HALO_FILL);
+            let target = r.target.as_ref().unwrap();
+            unsafe { target.rt.FillRectangle(&d2d_rect(Rect { x: 0.0, y: 0.0, w: 80.0, h: 48.0 }), &target.brush) };
+            r.paint_robot_at(area, RobotFrame { expr, pose: Pose::default() }, 1.0);
+        })
+    }
+
+    const HALO_FILL: f32 = 0.3;
+
+    /// Where the island's fill alone shows in `shot` and how far (px) it is
+    /// from the nearest pixel the mascot itself covers (`bare`, no halo).
+    fn outside_the_mascot(bare: &Px) -> Vec<(usize, usize, f32)> {
+        let fill = 255.0 * HALO_FILL;
+        let inside: Vec<(usize, usize)> = (0..bare.h)
+            .flat_map(|y| (0..bare.w).map(move |x| (x, y)))
+            .filter(|&(x, y)| (bare.alpha(x, y) - fill).abs() > 2.0)
+            .collect();
+        assert!(inside.len() > 100, "the mascot is drawn");
+        (0..bare.h)
+            .flat_map(|y| (0..bare.w).map(move |x| (x, y)))
+            .filter(|&(x, y)| (bare.alpha(x, y) - fill).abs() <= 2.0)
+            .map(|(x, y)| {
+                let d = inside
+                    .iter()
+                    .map(|&(ix, iy)| (ix as f32 - x as f32).hypot(iy as f32 - y as f32))
+                    .fold(f32::MAX, f32::min);
+                (x, y, d)
+            })
+            .collect()
+    }
+
+    /// The mascots and expressions the see-through halo is checked on.
+    fn halo_cases() -> Vec<(CatLook, Expr)> {
+        use crate::theme::Mascot;
+        let corgi = CatLook { mascot: Mascot::Corgi, ..CatLook::default() };
+        vec![
+            (corgi, Expr::Idle),
+            (CatLook::default(), Expr::Idle),
+            (CatLook::default(), Expr::Typing),
+        ]
+    }
+
+    /// No box: far from the mascot's own outline the fill is as bare as ever.
+    fn assert_no_box(look: CatLook, expr: Expr, legible: f32, gradasi: Option<u32>) {
+        let bare = halo_shot(look, expr, 0.0, None);
+        let shot = halo_shot(look, expr, legible, gradasi);
+        let fill = 255.0 * HALO_FILL;
+        let mut far = 0;
+        for (x, y, d) in outside_the_mascot(&bare) {
+            if d >= 2.5 {
+                far += 1;
+                assert!((shot.alpha(x, y) - fill).abs() <= 2.0, "{:?} {expr:?}: dark at ({x}, {y}), {d} px out: {}", look.mascot, shot.alpha(x, y));
+            }
+        }
+        assert!(far > 500, "{far} pixels looked at");
+    }
+
+    /// An edge: right along the outline something darker than the fill.
+    fn assert_edge(look: CatLook, expr: Expr, legible: f32, gradasi: Option<u32>) -> f32 {
+        let bare = halo_shot(look, expr, 0.0, None);
+        let shot = halo_shot(look, expr, legible, gradasi);
+        let fill = 255.0 * HALO_FILL;
+        let darkest = outside_the_mascot(&bare)
+            .into_iter()
+            .filter(|&(_, _, d)| d <= 1.5)
+            .map(|(x, y, _)| shot.alpha(x, y) - fill)
+            .fold(0.0, f32::max);
+        assert!(darkest > 12.0, "{:?} {expr:?}: no edge, darkest +{darkest}", look.mascot);
+        darkest
+    }
+
+    /// Writes the corgi, the cat and the typing cat on a 30 % see-through
+    /// island over a light and a dark backdrop as `<mascot>-<expr>-<backdrop>.png`
+    /// into the folder `DI_MASCOT_SHOTS` names, 6 px to the dip, to look at
+    /// by eye. Nothing without it.
+    #[test]
+    #[ignore]
+    fn dump_see_through_mascots() {
+        let Ok(dir) = std::env::var("DI_MASCOT_SHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (look, expr) in halo_cases() {
+            for (name, backdrop) in [("light", 0xEDEDED), ("dark", 0x303840)] {
+                let mut r = renderer();
+                r.scale = 6.0;
+                r.cat.set(look);
+                r.legible.set(1.0);
+                let area = Rect { x: 8.0, y: 2.0, w: 40.0, h: 40.0 };
+                let px = painted(&mut r, (56.0, 44.0), |r| {
+                    let all = d2d_rect(Rect { x: 0.0, y: 0.0, w: 56.0, h: 44.0 });
+                    r.set_color(backdrop, 1.0);
+                    let target = r.target.as_ref().unwrap();
+                    unsafe { target.rt.FillRectangle(&all, &target.brush) };
+                    r.set_color(0x17120F, HALO_FILL);
+                    let target = r.target.as_ref().unwrap();
+                    unsafe { target.rt.FillRectangle(&all, &target.brush) };
+                    r.paint_robot_at(area, RobotFrame { expr, pose: Pose::default() }, 1.0);
+                });
+                let png = crate::screenshot::win::encode_png(px.w as u32, px.h as u32, &px.bgra).expect("a PNG");
+                std::fs::write(dir.join(format!("{:?}-{expr:?}-{name}.png", look.mascot).to_lowercase()), png).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn see_through_mascot_has_no_box() {
+        for (look, expr) in halo_cases() {
+            assert_no_box(look, expr, 1.0, None);
+        }
+    }
+
+    #[test]
+    fn see_through_mascot_gets_an_edge() {
+        for (look, expr) in halo_cases() {
+            assert_edge(look, expr, 1.0, None);
+        }
+    }
+
+    #[test]
+    fn edge_fades_with_the_opacity() {
+        for (look, expr) in halo_cases() {
+            // Half the strength, about half the edge (none at all at 0, as
+            // `halo_shot`'s bare shots show).
+            let (full, half) = (assert_edge(look, expr, 1.0, None), assert_edge(look, expr, 0.5, None));
+            assert!(half < full * 0.75, "{:?} {expr:?}: {half} vs {full}", look.mascot);
+        }
+    }
+
+    #[test]
+    fn gradient_light_coat_gets_an_edge_not_a_box() {
+        use crate::theme::{CorgiColor, Mascot};
+        let look = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Krem, ..CatLook::default() };
+        assert!(notch_colour::needs_halo(look.head_rgb(), look.head_rgb(), look.rim().is_some()));
+        assert_no_box(look, Expr::Idle, 0.0, Some(look.head_rgb()));
+        assert_edge(look, Expr::Idle, 0.0, Some(look.head_rgb()));
     }
 
     #[test]

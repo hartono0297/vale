@@ -1208,6 +1208,7 @@ impl EyesBlink {
     }
 }
 
+#[cfg(test)]
 /// Head: x 7 y 24, 50 × 30, a dome on top (radius 17) and a flat base.
 pub const HEAD: (f32, f32, f32, f32, f32) = (7.0, 24.0, 50.0, 30.0, 17.0);
 /// How far an ear's stroke (width 5, round joins) reaches past its triangle.
@@ -1262,6 +1263,7 @@ pub fn ear_drawn(side: Side, ears: Ears) -> [(f32, f32); 3] {
     })
 }
 
+#[cfg(test)]
 /// The head's rounded rect for a cat drawn in `area` (a square), in px:
 /// what must stay inside the island. Ears and extras may draw outside it.
 pub fn head_rect(area: Rect) -> (Rect, f32) {
@@ -1377,9 +1379,9 @@ pub struct RobotPainter {
     /// built once per notch size and kept, a few at most.
     pub(super) face_paths: RefCell<Vec<(Vec<Seg>, ID2D1PathGeometry)>>,
     pub(super) round: ID2D1StrokeStyle,
-    /// The colour the next `paint` outlines the mascot with (`GLASS_EDGE`),
-    /// or `None` for no edge.
-    edge: Cell<Option<u32>>,
+    /// The colour and alpha the next `paint` outlines the mascot with
+    /// (`GLASS_EDGE_DIP` wide), or `None` for no edge.
+    edge: Cell<Option<(u32, f32)>>,
 }
 
 impl RobotPainter {
@@ -1410,19 +1412,19 @@ impl RobotPainter {
         })
     }
 
-    /// The colour of the glass edge the next `paint` draws round the
+    /// The colour and alpha of the edge the next `paint` draws round the
     /// mascot, or `None` for none.
-    pub fn set_edge(&self, rgb: Option<u32>) {
-        self.edge.set(rgb);
+    pub fn set_edge(&self, edge: Option<(u32, f32)>) {
+        self.edge.set(edge);
     }
 
-    /// The glass edge as (colour, alpha, width in grid units) for a grid
-    /// scaled by `world`: 1 dip of the edge colour at 0.55, drawn under the
-    /// coat and stroked twice as wide so that much shows outside it.
+    /// The edge as (colour, alpha, width in grid units) for a grid scaled by
+    /// `world`: 1 dip of the edge colour, drawn under the coat and stroked
+    /// twice as wide so that much shows outside it.
     pub(super) fn glass_edge(&self, world: &Matrix3x2) -> Option<(u32, f32, f32)> {
-        let rgb = self.edge.get()?;
+        let (rgb, alpha) = self.edge.get()?;
         let k = world.M11.hypot(world.M12).max(1e-3);
-        Some((rgb, GLASS_EDGE_ALPHA, GLASS_EDGE_DIP / k))
+        Some((rgb, alpha, GLASS_EDGE_DIP / k))
     }
 
     /// `shape`'s path, built the first time it is asked for.
@@ -1545,7 +1547,7 @@ impl RobotPainter {
                     let rim_pass = look
                         .rim()
                         .map(|rim| (rim, 1.0, RIM_WIDTH))
-                        .or_else(|| self.glass_edge(&world));
+                        .or_else(|| self.glass_edge(&world).map(|(rgb, a, w)| (rgb, a * alpha, w)));
                     if let Some((rim, rim_alpha, rim_width)) = rim_pass {
                         brush.SetColor(&color(rim, rim_alpha));
                         for side in [Side::Left, Side::Right] {
@@ -2723,6 +2725,7 @@ pub(super) const PAW_RX: f32 = 3.8;
 pub(super) const PAW_RY: f32 = 2.4;
 const PAW_OUTLINE: f32 = 1.0;
 
+#[cfg(test)]
 /// The laptop's box in dip for a cat drawn in `area`: grid x -27 to 9, y
 /// 27.3 (the lid's top edge, its round stroke excluded) to 56.4. It sticks out
 /// to the left of the cat's own square, which is why the island grows to the
