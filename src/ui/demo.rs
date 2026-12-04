@@ -201,7 +201,7 @@
 //!   `DI_DIRTY_CHECK=1` makes the renderer compare every dirty-rect frame with
 //!   a full redraw and keeps settled scenes redrawing (prints any mismatch).
 //! - `DI_NOTCH_FILL=transparent` draws the compact views and notices with the
-//!   see-through background in every scene (the panel stays solid), at
+//!   see-through background in every scene (the panel never under its floor), at
 //!   `DI_NOTCH_OPACITY=0..100` percent (30 by default); the scenes
 //!   `idle-transparent` and `media-transparent` do it on their own.
 //!
@@ -3391,8 +3391,9 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 0.0
             };
             // The fill follows the morph as the island does (`App::fill_at`).
+            let gradient = notch_style != NotchStyle::Plain;
             let fill_alpha =
-                notch_fill::morph_fill(scene_fill(&prev), scene_fill(&scene), ease_out_back(t));
+                notch_fill::morph_fill(scene_fill(&prev, gradient), scene_fill(&scene, gradient), ease_out_back(t));
             // The Rekam page's tab: `DI_REC_TAB` and `DI_REC_LIVE`.
             let rec_page = if scene.view == View0::Panel(Page::Record) {
                 rec_page_demo(scene.rec.is_some(), &name("DI_REC_TAB"), &name("DI_REC_LIVE"))
@@ -5073,15 +5074,12 @@ fn demo_slot(view: View0) -> glass_policy::Slot {
     }
 }
 
-/// The surface fill's alpha a scene's view is drawn with: the open panel
-/// always solid; the compact views and notices solid unless the scene is a
-/// `transparent` one or `DI_NOTCH_FILL=transparent` is set, then
-/// `DI_NOTCH_OPACITY` percent (30 by default). Glass is drawn over a solid
-/// fill, so it counts as solid here.
-fn scene_fill(scene: &Scene) -> f32 {
-    if matches!(scene.view, View0::Panel(_)) {
-        return 1.0;
-    }
+/// The surface fill's alpha a scene's view is drawn with: solid unless the
+/// scene is a `transparent` one or `DI_NOTCH_FILL=transparent` is set, then
+/// `DI_NOTCH_OPACITY` percent (30 by default), the open panel never under
+/// its floor (`panel_fill_alpha`, a higher one under `gradient`). Glass is
+/// drawn over a solid fill, so it counts as solid here.
+fn scene_fill(scene: &Scene, gradient: bool) -> f32 {
     let env_fill = demo_fill_name(std::env::var("DI_NOTCH_FILL").ok().as_deref());
     let fill = if scene.transparent || env_fill == NotchFill::Transparent {
         NotchFill::Transparent
@@ -5089,6 +5087,9 @@ fn scene_fill(scene: &Scene) -> f32 {
         NotchFill::Solid
     };
     let pct = env::<u8>("DI_NOTCH_OPACITY").unwrap_or(NOTCH_OPACITY_DEFAULT);
+    if matches!(scene.view, View0::Panel(_)) {
+        return notch_fill::panel_fill_alpha(fill, pct, gradient);
+    }
     fill_alpha(fill, pct.min(100))
 }
 

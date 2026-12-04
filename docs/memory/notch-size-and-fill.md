@@ -57,8 +57,9 @@ in `merge_owned`), geometry in `src/ui/geometry.rs`, alpha math in
 - `notch_fill: NotchFill { Solid, Transparent }` (typo -> Solid) and
   `notch_opacity` 0..=100 (default 30). Old files load unchanged; the Solid
   path draws exactly as before (alpha 1.0, same fill call, no shadow draws).
-- Scope: the compact views and notices. The open panel always keeps its solid
-  surface. `Frame::fill_alpha` / `Frame::legibility` carry the numbers.
+- Scope: the compact views and notices at the slider's alpha; since
+  2026-12-04 the open panel too, never under a floor (see "Tembus panel"
+  below). `Frame::fill_alpha` / `Frame::legibility` carry the numbers.
 - `FILL_FLOOR` = 3/255 (8-bit alpha 3): a layered window only takes the pointer
   on pixels with alpha > 0, so a 0 % notch must stay hoverable and clickable.
   Same idea as `HALO_ALPHA` in `render.rs` (see [[shelf]]); invisible.
@@ -71,11 +72,41 @@ in `merge_owned`), geometry in `src/ui/geometry.rs`, alpha math in
   the floor. `Renderer::legible` (a `Cell`) is set only around the compact and
   notice painters; `text_legible` draws a 4-direction 1 px black outline
   (0.35) and a black copy one px lower (0.55), both x strength; icons,
-  equalizer bars and Bata (a soft dark rounded halo behind the head) get the
-  same treatment. Chips, badges, shot buttons, the placeholder art tile and
+  equalizer bars get the same treatment. The mascot gets a thin dark edge
+  along its silhouette (since 2026-12-04; it was a dark rounded box the
+  owner called a shadow): the glass edge, black at 0.55 x strength
+  (`RobotPainter::set_edge(Option<(rgb, alpha)>)`), also under Gradasi for a
+  coat under 3:1 on the bottom colour. Chips, badges, shot buttons, the placeholder art tile and
   the volume plate keep their own fills and switch it off (`solid_ink`).
 - Preview card in Settings draws the island at the set size, with a checker
   strip behind it when see-through.
+
+## Tembus panel (2026-12-04)
+
+The owner asked for the panel to be see-through on Tembus too. Spec:
+`docs/superpowers/specs/2026-12-04-tembus-kaca-fixes-design.md`; mockup
+`docs/design/tembus-panel.html`.
+
+- `notch_fill::panel_fill_alpha(fill, pct, gradient)`: Solid and Kaca 1.0;
+  Tembus `max(slider, floor)`, `PANEL_FLOOR` 0.75 (Plain) or
+  `PANEL_FLOOR_GRADIENT` 0.80 (Gradasi and Jadi muka, judged over the
+  gradient's bottom colour). 0.65 was the first try: `secondary` read 2.1:1
+  over white, and a full audit without lifting needed 0.90.
+- Text and icons on the panel are pulled toward `text` only as far as 4.5:1
+  (icons 3:1) over the worst case, the panel at its resting fill over pure
+  white (`see_through_ink`, memoised in `InkMemo`). Tembus cannot see the
+  wallpaper, so the lift is the same on a dark one: the grey hierarchy is
+  flatter everywhere.
+- Ink is judged at the resting fill, not the morphing one (no colour flash on
+  open or close); alpha is only raised from 0.6 up, so fades run their course.
+- Palette fills (`raised`, `raised_hi`, `track`, `column`) are thinned by the
+  panel's fill alpha so tiles are not opaque plates. Images and accent fills
+  stay.
+- The panel text carries the see-through shadow at `legibility(alpha)`.
+- Settings says "Panel tetap terbaca" / "The panel stays readable".
+- Audit: `see_through_panel_text_reads_on_white` (every run that reads on the
+  solid panel reads on Tembus over white: Polos, Gradasi Ochre, Krem tint).
+  Icons have only a unit test (`icons_lift_to_their_own_bar`).
 
 **Labels since v3.8** ([[settings-structure]]): the card is titled "Notch" in
 Tampilan (the preview, then Island, Notch, Jendela); "Latar notch" Hitam |

@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Tembus: maskot, panel, garis Kaca</title>
+<style>
+  body { margin: 0; padding: 28px; background: #1b1714; color: #efe7dc; font: 14px/1.5 "Segoe UI", sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 32px 0 8px; }
+  p.note { color: #b9ad9e; margin: 0 0 12px; max-width: 760px; }
+  .row { display: flex; gap: 20px; flex-wrap: wrap; }
+  .card { border-radius: 10px; overflow: hidden; width: 360px; }
+  .card .cap { background: #2a241f; padding: 8px 12px; font-size: 13px; }
+  .card .cap b { color: #fff; }
+  .wall { position: relative; height: 230px; display: flex; align-items: flex-start; justify-content: center; padding-top: 14px; box-sizing: border-box; }
+  .wall.light { background: linear-gradient(135deg, #f4efe6 0%, #dfe8f0 45%, #f7d9b8 100%); }
+  .wall.dark  { background: linear-gradient(135deg, #3b4d3a 0%, #22303f 50%, #5a3d2b 100%); }
+  .wall.brown { background: #6f6556; height: 90px; align-items: center; padding: 0; }
+  .wall.mid   { background: linear-gradient(135deg, #8aa3b8 0%, #d8c7a8 60%, #ece6dc 100%); height: 150px; align-items: center; padding: 0; }
+  .wall.smokebg { background: linear-gradient(135deg, #2c3a4c 0%, #47566a 100%); height: 150px; align-items: center; padding: 0; }
+
+  /* closed notch with the corgi */
+  .notch { display: flex; align-items: center; gap: 14px; padding: 6px 18px; border-radius: 18px; }
+  .clock { font-size: 22px; color: #fbf6ee; text-shadow: 1px 0 0 rgba(0,0,0,.25), -1px 0 0 rgba(0,0,0,.25), 0 1px 0 rgba(0,0,0,.4); }
+  .halo { padding: 3px; border-radius: 9px; background: rgba(0,0,0,.26); box-shadow: 0 0 0 2px rgba(0,0,0,.12); }
+  .edge svg path.coat { stroke: rgba(0,0,0,.45); stroke-width: 1.6; paint-order: stroke; }
+
+  /* panel */
+  .panel { width: 320px; border-radius: 22px; padding: 14px; box-sizing: border-box; color: #fbf6ee; }
+  .panel .title { font-size: 13px; font-weight: 600; margin-bottom: 10px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .tile { height: 54px; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px; gap: 4px; background: rgba(255,255,255,.08); }
+  .tile i { width: 16px; height: 16px; border-radius: 4px; border: 2px solid currentColor; box-sizing: border-box; }
+  .shadow .title, .shadow .tile span { text-shadow: 1px 0 0 rgba(0,0,0,.35), -1px 0 0 rgba(0,0,0,.35), 0 1px 0 rgba(0,0,0,.55); }
+
+  /* Kaca tiles */
+  .glass { width: 300px; border-radius: 18px; padding: 12px; background: rgba(23,18,15,.42); backdrop-filter: blur(14px); }
+  .glass .tile { box-shadow: inset 0 0 0 1px rgba(255,255,255,.16); }
+  .glass.now .tile { background:
+      linear-gradient(#ffffff38, #ffffff38) no-repeat 50% 0 / 76% 1px,
+      rgba(255,255,255,.08); }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 9px; background: #4a3f35; margin-left: 6px; }
+  .tag.pick { background: #2f6b46; }
+</style>
+</head>
+<body>
+<h1>Tembus &amp; Kaca: usulan perbaikan</h1>
+<p class="note">Mockup kasar, bukan render asli. Warna dan ukuran mendekati, bentuk maskot disederhanakan.</p>
+
+<!-- ============ 2 ============ -->
+<h2>Poin 2 · Bayangan maskot di Tembus</h2>
+<p class="note">Itu "halo" gelap kotak membulat yang sengaja dipasang supaya maskot tetap kelihatan di wallpaper terang. Usulan: buang kotaknya, ganti garis tipis gelap yang mengikuti bentuk maskot (sama seperti bayangan tipis di angka jam).</p>
+<div class="row">
+  <div class="card">
+    <div class="wall brown">
+      <div class="notch">
+        <div class="halo"><svg width="34" height="34" viewBox="0 0 34 34"><path class="coat" d="M5 4 L13 12 L21 12 L29 4 L29 22 Q29 31 17 31 Q5 31 5 22 Z" fill="#f0c99a"/><path d="M13 12 L17 30 L21 12 Z" fill="#fff"/><circle cx="12" cy="19" r="1.8" fill="#222"/><circle cx="22" cy="19" r="1.8" fill="#222"/></svg></div>
+        <div class="clock">23:20</div>
+      </div>
+    </div>
+    <div class="cap"><b>Sekarang</b>: kotak bayangan di belakang kepala</div>
+  </div>
+  <div class="card">
+    <div class="wall brown">
+      <div class="notch">
+        <div class="edge" style="padding:3px"><svg width="34" height="34" viewBox="0 0 34 34"><path class="coat" d="M5 4 L13 12 L21 12 L29 4 L29 22 Q29 31 17 31 Q5 31 5 22 Z" fill="#f0c99a"/><path d="M13 12 L17 30 L21 12 Z" fill="#fff"/><circle cx="12" cy="19" r="1.8" fill="#222"/><circle cx="22" cy="19" r="1.8" fill="#222"/></svg></div>
+        <div class="clock">23:20</div>
+      </div>
+    </div>
+    <div class="cap"><b>Usulan</b>: garis tipis gelap ikut bentuk, tanpa kotak <span class="tag pick">saran</span></div>
+  </div>
+  <div class="card">
+    <div class="wall mid">
+      <div class="notch">
+        <div class="edge" style="padding:3px"><svg width="34" height="34" viewBox="0 0 34 34"><path class="coat" d="M5 4 L13 12 L21 12 L29 4 L29 22 Q29 31 17 31 Q5 31 5 22 Z" fill="#f0c99a"/><path d="M13 12 L17 30 L21 12 Z" fill="#fff"/><circle cx="12" cy="19" r="1.8" fill="#222"/><circle cx="22" cy="19" r="1.8" fill="#222"/></svg></div>
+        <div class="clock">23:20</div>
+      </div>
+    </div>
+    <div class="cap"><b>Usulan di wallpaper terang</b>: maskot tetap kebaca</div>
+  </div>
+</div>
+
+<!-- ============ 3 ============ -->
+<h2>Poin 3 · Panel ikut Tembus</h2>
+<p class="note">Notch dan pemberitahuan kecil sudah ikut slider Opasitas. Panel selalu solid. Dua cara membuat panel tembus, dilihat di wallpaper terang dan gelap (slider Opasitas 30%):</p>
+<div class="row">
+  <div class="card">
+    <div class="wall light"><div class="panel shadow" style="background: rgba(23,18,15,.30)"><div class="title">Pintasan</div><div class="tiles"><div class="tile"><i></i><span>Kalkulator</span></div><div class="tile"><i></i><span>Catatan</span></div><div class="tile"><i></i><span>Rekam</span></div><div class="tile"><i></i><span>Kamera</span></div><div class="tile"><i></i><span>Kunci</span></div><div class="tile"><i></i><span>Folder</span></div></div></div></div>
+    <div class="cap"><b>A. Ikut slider persis (30%)</b>: paling tembus, tapi di wallpaper terang tulisannya susah dibaca</div>
+  </div>
+  <div class="card">
+    <div class="wall light"><div class="panel shadow" style="background: rgba(23,18,15,.65)"><div class="title">Pintasan</div><div class="tiles"><div class="tile"><i></i><span>Kalkulator</span></div><div class="tile"><i></i><span>Catatan</span></div><div class="tile"><i></i><span>Rekam</span></div><div class="tile"><i></i><span>Kamera</span></div><div class="tile"><i></i><span>Kunci</span></div><div class="tile"><i></i><span>Folder</span></div></div></div></div>
+    <div class="cap"><b>B. Ikut slider, minimal 65%</b>: masih kelihatan tembus, tulisan tetap kebaca <span class="tag pick">saran</span></div>
+  </div>
+</div>
+<div class="row" style="margin-top:20px">
+  <div class="card">
+    <div class="wall dark"><div class="panel shadow" style="background: rgba(23,18,15,.30)"><div class="title">Pintasan</div><div class="tiles"><div class="tile"><i></i><span>Kalkulator</span></div><div class="tile"><i></i><span>Catatan</span></div><div class="tile"><i></i><span>Rekam</span></div><div class="tile"><i></i><span>Kamera</span></div><div class="tile"><i></i><span>Kunci</span></div><div class="tile"><i></i><span>Folder</span></div></div></div></div>
+    <div class="cap"><b>A</b> di wallpaper gelap</div>
+  </div>
+  <div class="card">
+    <div class="wall dark"><div class="panel shadow" style="background: rgba(23,18,15,.65)"><div class="title">Pintasan</div><div class="tiles"><div class="tile"><i></i><span>Kalkulator</span></div><div class="tile"><i></i><span>Catatan</span></div><div class="tile"><i></i><span>Rekam</span></div><div class="tile"><i></i><span>Kamera</span></div><div class="tile"><i></i><span>Kunci</span></div><div class="tile"><i></i><span>Folder</span></div></div></div></div>
+    <div class="cap"><b>B</b> di wallpaper gelap</div>
+  </div>
+</div>
+
+<!-- ============ 4 ============ -->
+<h2>Poin 4 · Garis putih di atas tombol (Kaca)</h2>
+<p class="note">Setiap tombol/kotak di panel Kaca dapat "kilap" putih 1 px di sisi atas. Itu dipasang di satu tempat untuk semua menu (Pintasan, Kalender, Musik, Mixer, Pengaturan cepat, dll). Usulan: hapus kilapnya; garis tepi tipis keliling tetap ada supaya tombol tidak hilang di latar terang.</p>
+<div class="row">
+  <div class="card">
+    <div class="wall smokebg"><div class="glass now"><div class="tiles"><div class="tile"><i></i><span>Kalkulator</span></div><div class="tile"><i></i><span>Catatan</span></div><div class="tile"><i></i><span>Rekam</span></div></div></div></div>
+    <div class="cap"><b>Sekarang</b>: garis putih di atas tiap tombol</div>
+  </div>
+  <div class="card">
+    <div class="wall smokebg"><div class="glass"><div class="tiles"><div class="tile"><i></i><span>Kalkulator</span></div><div class="tile"><i></i><span>Catatan</span></div><div class="tile"><i></i><span>Rekam</span></div></div></div></div>
+    <div class="cap"><b>Usulan</b>: tanpa garis atas, tepi tipis rata keliling <span class="tag pick">saran</span></div>
+  </div>
+</div>
+</body>
+</html>
