@@ -28,6 +28,8 @@ pub enum Btn {
     /// Turn the selection right, in place.
     Rotate,
     Copy,
+    /// "Ambil teks": read the picture's text.
+    Text,
     Save,
     OpenEditor,
     /// "Tutup": the same way out as Esc.
@@ -72,6 +74,7 @@ pub fn tip(btn: Btn) -> Option<String> {
         Btn::Redo => format!("{} (Ctrl+Y)", tr(Key::EditRedo)),
         Btn::Rotate => format!("{} (Ctrl+R)", tr(Key::EditRotateRight)),
         Btn::Copy => format!("{} (Ctrl+C)", tr(Key::EditCopy)),
+        Btn::Text => format!("{} (Ctrl+Shift+C)", tr(Key::ShotGetText)),
         Btn::Save => format!("{} (Ctrl+S)", tr(Key::EditSave)),
         Btn::OpenEditor => tr(Key::InlineOpenEditor).to_owned(),
         Btn::Close => format!("{} (Esc)", tr(Key::EditClose)),
@@ -203,6 +206,7 @@ pub fn strip_layout(ui: f32, max_h: i32) -> Panel {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BarLabels {
     pub copy: f32,
+    pub text: f32,
     pub save: f32,
     pub editor: f32,
     pub close: f32,
@@ -212,7 +216,7 @@ pub struct BarLabels {
     pub keep: f32,
 }
 
-/// The action bar at the origin: Salin, Simpan, Buka di editor, Tutup; with
+/// The action bar at the origin: Salin, Ambil teks, Simpan, Buka di editor, Tutup; with
 /// `confirm` the question and its Buang and Batal take its place.
 pub fn bar_layout(ui: f32, labels: &BarLabels, confirm: bool) -> Panel {
     let (h, bh) = (s(BAR_H, ui), s(BAR_BTN_H, ui));
@@ -235,6 +239,7 @@ pub fn bar_layout(ui: f32, labels: &BarLabels, confirm: bool) -> Panel {
         button(Btn::Keep, labels.keep, &mut x);
     } else {
         button(Btn::Copy, labels.copy, &mut x);
+        button(Btn::Text, labels.text, &mut x);
         button(Btn::Save, labels.save, &mut x);
         button(Btn::OpenEditor, labels.editor, &mut x);
         button(Btn::Close, labels.close, &mut x);
@@ -744,6 +749,8 @@ pub enum InlineKey {
     Ignore,
     /// Enter, Ctrl+C: copy and close.
     Copy,
+    /// Ctrl+Shift+C: read the text and close.
+    Text,
     /// Ctrl+S: save and close.
     Save,
     /// Esc with something drawn: the confirm bar.
@@ -802,6 +809,7 @@ fn key_action(vk: u16, ctrl: bool, shift: bool, alt: bool, ctx: KeyCtx) -> Inlin
     }
     if ctrl {
         return match vk {
+            0x43 if shift => InlineKey::Text,
             0x43 => InlineKey::Copy,
             0x53 => InlineKey::Save,
             0x5A if shift => InlineKey::Redo,
@@ -863,6 +871,8 @@ pub fn esc_step(ctx: KeyCtx) -> EscStep {
 pub enum FinishKind {
     Copy,
     Save,
+    /// "Ambil teks": the picture goes to the text reader.
+    Text,
     /// Esc with nothing drawn, focus lost, display change, a draw failure.
     Cancel,
     /// "Tutup" and a right click end up as Cancel or the confirm bar; the
@@ -877,7 +887,7 @@ impl FinishKind {
     /// Whether the frozen picture is kept for the finish (to save it or hand
     /// it to the editor) instead of being dropped with the overlay.
     pub fn keeps_picture(self) -> bool {
-        matches!(self, FinishKind::Save | FinishKind::OpenEditor)
+        matches!(self, FinishKind::Save | FinishKind::OpenEditor | FinishKind::Text)
     }
 }
 
@@ -889,9 +899,11 @@ pub fn finish_copies(kind: FinishKind, auto_copy: bool) -> bool {
     match kind {
         FinishKind::Copy => true,
         FinishKind::Save => auto_copy,
-        FinishKind::Cancel | FinishKind::Close | FinishKind::Discard | FinishKind::OpenEditor => {
-            false
-        }
+        FinishKind::Cancel
+        | FinishKind::Close
+        | FinishKind::Discard
+        | FinishKind::OpenEditor
+        | FinishKind::Text => false,
     }
 }
 
@@ -994,6 +1006,7 @@ mod tests {
         let gap = (PANEL_GAP * ui).round() as i32;
         let labels = BarLabels {
             copy: 30.0,
+            text: 60.0,
             save: 45.0,
             editor: 95.0,
             close: 35.0,
@@ -1164,9 +1177,10 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_has_its_four_buttons_or_the_confirm_question() {
+    fn the_bar_has_its_five_buttons_or_the_confirm_question() {
         let labels = BarLabels {
             copy: 30.0,
+            text: 60.0,
             save: 40.0,
             editor: 90.0,
             close: 34.0,
@@ -1177,7 +1191,10 @@ mod tests {
         for ui in [1.0, 1.5, 2.0] {
             let bar = bar_layout(ui, &labels, false);
             let order: Vec<Btn> = bar.items.iter().map(|(b, _)| *b).collect();
-            assert_eq!(order, [Btn::Copy, Btn::Save, Btn::OpenEditor, Btn::Close]);
+            assert_eq!(
+                order,
+                [Btn::Copy, Btn::Text, Btn::Save, Btn::OpenEditor, Btn::Close]
+            );
             assert!(bar.text.is_none());
             let mut last = 0;
             for (b, r) in &bar.items {
@@ -1223,6 +1240,7 @@ mod tests {
             1.0,
             &BarLabels {
                 copy: 30.0,
+                text: 60.0,
                 save: 40.0,
                 editor: 90.0,
                 close: 34.0,
@@ -1719,6 +1737,7 @@ mod tests {
         for (vk, ctrl) in [(0x43, true), (0x53, true), (0x2E, false), (0x52, false)] {
             assert_eq!(key(vk, ctrl, false, rep), InlineKey::Ignore, "{vk:#x}");
         }
+        assert_eq!(key(0x43, true, true, rep), InlineKey::Ignore);
         // Undo and redo keep repeating.
         assert_eq!(key(0x5A, true, false, rep), InlineKey::Undo);
         assert_eq!(key(0x59, true, false, rep), InlineKey::Redo);
@@ -1730,6 +1749,8 @@ mod tests {
         assert_eq!(key(0x0D, false, false, NONE), InlineKey::Copy);
         assert_eq!(key(0x43, true, false, NONE), InlineKey::Copy);
         assert_eq!(key(0x53, true, false, NONE), InlineKey::Save);
+        // Ctrl+Shift+C is "Ambil teks", not a copy.
+        assert_eq!(key(0x43, true, true, NONE), InlineKey::Text);
         // C and S without Ctrl are not those: S is no tool, C neither.
         assert_eq!(key(0x43, false, false, NONE), InlineKey::Ignore);
         assert_eq!(key(0x53, false, false, NONE), InlineKey::Ignore);
@@ -1889,6 +1910,7 @@ mod tests {
                 FinishKind::Close,
                 FinishKind::Discard,
                 FinishKind::OpenEditor,
+                FinishKind::Text,
             ] {
                 assert!(!finish_copies(kind, auto), "{kind:?}");
             }
@@ -1897,7 +1919,7 @@ mod tests {
 
     #[test]
     fn save_and_open_editor_keep_the_picture() {
-        for kind in [FinishKind::Save, FinishKind::OpenEditor] {
+        for kind in [FinishKind::Save, FinishKind::OpenEditor, FinishKind::Text] {
             assert!(kind.keeps_picture(), "{kind:?}");
         }
         for kind in [
@@ -2029,6 +2051,10 @@ mod tests {
         assert_eq!(tip(Btn::Tool(Tool::Pen)).as_deref(), Some("Pen (P)"));
         assert_eq!(tip(Btn::Undo).as_deref(), Some("Undo (Ctrl+Z)"));
         assert_eq!(tip(Btn::Copy).as_deref(), Some("Copy (Ctrl+C)"));
+        assert_eq!(
+            tip(Btn::Text).as_deref(),
+            Some("Get text (Ctrl+Shift+C)")
+        );
         assert_eq!(tip(Btn::Save).as_deref(), Some("Save (Ctrl+S)"));
         assert_eq!(tip(Btn::Close).as_deref(), Some("Close (Esc)"));
         assert_eq!(tip(Btn::OpenEditor).as_deref(), Some("Open in editor"));
@@ -2039,6 +2065,10 @@ mod tests {
         }
         crate::i18n::set_lang(crate::i18n::Lang::Id);
         assert_eq!(tip(Btn::OpenEditor).as_deref(), Some("Buka di editor"));
+        assert_eq!(
+            tip(Btn::Text).as_deref(),
+            Some("Ambil teks (Ctrl+Shift+C)")
+        );
         assert_eq!(tip(Btn::Tool(Tool::Line)).as_deref(), Some("Garis (L)"));
     }
 

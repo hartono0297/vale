@@ -84,7 +84,6 @@ pub(crate) fn tell_text(outcome: OcrOutcome) {
 
 /// Reads the picture as it is drawn (marks and pixelation included) on a
 /// worker thread and tells the sink.
-#[allow(dead_code)]
 pub fn spawn_read(base: Arc<Shot>, doc: Vec<Annotation>) {
     let spawned = std::thread::Builder::new().name("vale-ocr".into()).spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };

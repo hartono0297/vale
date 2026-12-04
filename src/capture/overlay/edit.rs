@@ -297,6 +297,7 @@ fn measure_labels(gfx: &Gfx, ui: f32) -> BarLabels {
     let w = |k: Key| gfx.measure(tr(k), UI_TEXT * ui, 500).0;
     BarLabels {
         copy: w(Key::EditCopy),
+        text: w(Key::ShotGetText),
         save: w(Key::EditSave),
         editor: w(Key::InlineOpenEditor),
         close: w(Key::EditClose),
@@ -956,6 +957,7 @@ fn do_btn(hwnd: HWND, btn: Btn) {
             });
         }
         Btn::Copy => copy(),
+        Btn::Text => super::finish_inline(FinishKind::Text),
         Btn::Save => super::finish_inline(FinishKind::Save),
         Btn::OpenEditor => super::finish_inline(FinishKind::OpenEditor),
         Btn::Rotate => {
@@ -1110,6 +1112,7 @@ pub(super) fn on_key(hwnd: HWND, vk: u16, repeat: bool) {
             }
         }
         InlineKey::Copy => do_btn(hwnd, Btn::Copy),
+        InlineKey::Text => do_btn(hwnd, Btn::Text),
         InlineKey::Save => do_btn(hwnd, Btn::Save),
         InlineKey::AskDiscard => ask(hwnd),
         InlineKey::Cancel => super::finish_inline(FinishKind::Cancel),
@@ -1320,6 +1323,7 @@ impl Paint<'_> {
         let hot = e.live(btn) && e.hover == Some(btn);
         let label = match btn {
             Btn::Copy => tr(Key::EditCopy),
+            Btn::Text => tr(Key::ShotGetText),
             Btn::Save => tr(Key::EditSave),
             Btn::OpenEditor => tr(Key::InlineOpenEditor),
             Btn::Close => tr(Key::EditClose),

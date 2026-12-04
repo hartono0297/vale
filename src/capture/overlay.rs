@@ -533,7 +533,7 @@ fn finish_inline(kind: FinishKind) {
     }
     // A text still being typed is part of the picture.
     edit::commit_text_now();
-    // Only Save and the editor finishes keep the picture; the rest need no crop.
+    // Only Save, Text and the editor finishes keep the picture; the rest need no crop.
     let kept = if kind.keeps_picture() {
         inline_picture()
     } else {
@@ -555,6 +555,7 @@ fn finish_inline(kind: FinishKind) {
     };
     let mut editor = None;
     let mut saved = None;
+    let mut read = None;
     if let Some((sel, shot, doc)) = kept {
         if super::inline::finish_copies(kind, auto_copy) && !demo {
             let capture = crate::shot_edit::next_capture_id();
@@ -585,6 +586,8 @@ fn finish_inline(kind: FinishKind) {
             // The overlay closes first below, then the editor opens on the
             // crop (and follows its own rules, auto-copy included).
             FinishKind::OpenEditor => editor = Some((shot, sel, doc)),
+            // Read once the overlay is gone, so it is not in the way.
+            FinishKind::Text => read = Some((shot, doc)),
             _ => {}
         }
     }
@@ -598,6 +601,11 @@ fn finish_inline(kind: FinishKind) {
             DEMO_SAVE.with(|s| *s.borrow_mut() = Some(handle));
         }
         // Otherwise detached: nobody waits.
+    }
+    if let Some((shot, doc)) = read {
+        if !demo {
+            crate::ocr::spawn_read(Arc::new(shot), doc);
+        }
     }
     if let Some((shot, sel, doc)) = editor {
         crate::shot_edit::window::open_turned(shot, sel.center(), demo, doc, None);
