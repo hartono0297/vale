@@ -75,8 +75,10 @@ Settings place gets a link, not only each version's headline point.
   What's new link: leave-section cleanup (also for the same section), switch
   section and sticky page, relayout, `scroll_to_row`, ring, focus to the
   window. The search's `open_result` is refactored onto it, behaviour unchanged.
-- **Unresolvable target at runtime** (should not happen past the test): no
-  link is drawn for that point.
+- **Unresolvable target at runtime** (should not happen past the test): the
+  link still shows; the click opens the section at its top with no ring
+  (builder's call: checking every target while laying out the card would lay
+  out other sections on every frame).
 - **Text:** new i18n Key for "Buka" / "Open".
 
 ## Tests
