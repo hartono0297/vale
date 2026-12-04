@@ -1208,8 +1208,8 @@ impl EyesBlink {
     }
 }
 
-#[cfg(test)]
 /// Head: x 7 y 24, 50 × 30, a dome on top (radius 17) and a flat base.
+#[cfg(test)]
 pub const HEAD: (f32, f32, f32, f32, f32) = (7.0, 24.0, 50.0, 30.0, 17.0);
 /// How far an ear's stroke (width 5, round joins) reaches past its triangle.
 pub const EAR_STROKE: f32 = 5.0;
@@ -1263,9 +1263,9 @@ pub fn ear_drawn(side: Side, ears: Ears) -> [(f32, f32); 3] {
     })
 }
 
-#[cfg(test)]
 /// The head's rounded rect for a cat drawn in `area` (a square), in px:
 /// what must stay inside the island. Ears and extras may draw outside it.
+#[cfg(test)]
 pub fn head_rect(area: Rect) -> (Rect, f32) {
     let k = area.w / GRID;
     let (x, y, w, h, r) = HEAD;
@@ -2725,11 +2725,11 @@ pub(super) const PAW_RX: f32 = 3.8;
 pub(super) const PAW_RY: f32 = 2.4;
 const PAW_OUTLINE: f32 = 1.0;
 
-#[cfg(test)]
 /// The laptop's box in dip for a cat drawn in `area`: grid x -27 to 9, y
 /// 27.3 (the lid's top edge, its round stroke excluded) to 56.4. It sticks out
 /// to the left of the cat's own square, which is why the island grows to the
-/// left (`geometry::TYPING_LEAD`) and why the see-through halo covers it.
+/// left (`geometry::TYPING_LEAD`).
+#[cfg(test)]
 pub fn laptop_rect(area: Rect) -> Rect {
     let k = area.w / GRID;
     Rect {

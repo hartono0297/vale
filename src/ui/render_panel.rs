@@ -37,7 +37,7 @@ use crate::clipboard::image::Thumb;
 use crate::clipboard::kinds::hex_rgb;
 use crate::clipboard::store::ClipImage;
 use crate::clipboard::{Clip, ClipData, ClipKind};
-use crate::config::Style;
+use crate::config::{NotchStyle, Style};
 use crate::devices::{self, DeviceKind};
 use crate::i18n::{self, Key, Lang, text};
 use crate::model::{CalView, Hit, MediaInfo, Notice, NoticeKind, Page, RecEntry, RecKind, RowTranscript};
@@ -547,11 +547,22 @@ impl Renderer {
     /// (`Frame::fill_alpha`, 1 on Solid and Kaca): see-through on Tembus, its
     /// text with the shadow the notch has (chips and buttons with a fill of
     /// their own switch it off, `solid_ink`) and its raised fills thinned
-    /// with it (`set_color`).
+    /// with it (`set_color`). Its text and icons are judged at the fill the
+    /// panel rests at (never under its floor), so they keep their colour
+    /// through the open and the close; under Gradasi against the gradient's
+    /// lightest colour.
     fn with_panel_fill<R>(&mut self, frame: &Frame, paint: impl FnOnce(&mut Self) -> R) -> R {
         let held = self.legible.replace(frame.legibility.clamp(0.0, 1.0));
-        self.see_through.set(frame.fill_alpha.clamp(0.0, 1.0));
+        let fill = frame.fill_alpha.clamp(0.0, 1.0);
+        self.see_through.set(fill);
+        if fill < 1.0 {
+            let gradient = frame.notch_style != NotchStyle::Plain;
+            let base = if gradient { self.bottoms(frame).panel } else { self.palette.surface };
+            let rest = fill.max(crate::ui::notch_fill::panel_floor(gradient));
+            self.set_ink_ground(Some((base, rest)));
+        }
         let out = paint(self);
+        self.ink_ground.set(None);
         self.see_through.set(1.0);
         self.legible.set(held);
         out

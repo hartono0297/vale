@@ -3,7 +3,8 @@
 //!
 //! Scope: the compact views (idle, music, lyric, timer) and the notices use
 //! `fill_alpha`; the open panel uses `panel_fill_alpha`, the same but never
-//! under `PANEL_FLOOR`, so its text still reads on a light wallpaper.
+//! under its style's floor (`panel_floor`), so its text still reads on a
+//! light wallpaper.
 
 use super::mascot::mix;
 use super::notch_colour::contrast;
@@ -27,48 +28,61 @@ pub fn fill_alpha(fill: NotchFill, opacity_pct: u8) -> f32 {
     }
 }
 
-/// The least alpha the open panel is drawn at on Tembus. Its grey and
-/// accent text is lifted to read there (`see_through_ink`), so every text
-/// that reads on the solid panel reads at this floor over a white wallpaper
-/// (`see_through_panel_text_reads_on_white`).
+/// The least alpha the open panel is drawn at on Tembus under Polos. Its
+/// grey and accent text is lifted to read there (`see_through_ink`), so every
+/// text that reads on the solid panel reads at this floor over a white
+/// wallpaper (`see_through_panel_text_reads_on_white`).
 pub const PANEL_FLOOR: f32 = 0.75;
+/// `PANEL_FLOOR` under Gradasi (and Jadi muka, whose panel draws the same
+/// gradient): its bottom is lighter, so the panel needs more of it.
+pub const PANEL_FLOOR_GRADIENT: f32 = 0.80;
 
-/// The contrast text on the see-through panel is lifted to, at most.
-const INK_MIN: f32 = 4.5;
+/// The bar text on the see-through panel is lifted to, at most; icons use 3.
+pub const INK_TEXT: f32 = 4.5;
 /// A little over the bar: the panel's 8-bit pixels round the fill by a
 /// level, which costs about 0.03.
 const INK_HEADROOM: f32 = 0.1;
+/// From this alpha a dimmed look may be raised toward full strength; below
+/// it a fade keeps its alpha and only its colour moves (as `glass_ink`).
+const DIM_LIFT_FROM: f32 = 0.6;
+
+/// The open panel's floor on Tembus: `PANEL_FLOOR`, or
+/// `PANEL_FLOOR_GRADIENT` when the panel draws Gradasi's gradient.
+pub fn panel_floor(gradient: bool) -> f32 {
+    if gradient { PANEL_FLOOR_GRADIENT } else { PANEL_FLOOR }
+}
 
 /// The open panel's fill alpha: 1 for Solid and Kaca (its glass is drawn
-/// over a solid fill), otherwise `fill_alpha` but never under `PANEL_FLOOR`.
-pub fn panel_fill_alpha(fill: NotchFill, opacity_pct: u8) -> f32 {
+/// over a solid fill), otherwise `fill_alpha` but never under `panel_floor`.
+pub fn panel_fill_alpha(fill: NotchFill, opacity_pct: u8, gradient: bool) -> f32 {
     match fill {
         NotchFill::Solid | NotchFill::Glass => 1.0,
-        NotchFill::Transparent => fill_alpha(fill, opacity_pct).max(PANEL_FLOOR),
+        NotchFill::Transparent => fill_alpha(fill, opacity_pct).max(panel_floor(gradient)),
     }
 }
 
 /// What the see-through panel's text reads on over the worst wallpaper,
-/// white: the panel's `surface` at its `fill` alpha over it.
-pub fn see_through_worst(surface: u32, fill: f32) -> u32 {
-    mix(0xFFFFFF, surface, fill.clamp(0.0, 1.0))
+/// white: the panel's lightest fill colour `base` at its `fill` alpha over it.
+pub fn see_through_worst(base: u32, fill: f32) -> u32 {
+    mix(0xFFFFFF, base, fill.clamp(0.0, 1.0))
 }
 
-/// `rgb` at `alpha`, a text colour on the see-through panel over `worst`
-/// (`see_through_worst`, or a fill drawn on it over that), made to read
-/// there as well as it reads on the solid panel's `surface`, up to 4.5:1
-/// (with a little headroom): pulled toward `text` only as far as it takes,
-/// and a dimmed look raised in steps of 0.05 only where even `text` falls
-/// short. A colour that already reads, or a dark ink on a fill of its own
-/// (as low on the solid panel's surface), is kept.
-pub fn see_through_ink(rgb: u32, alpha: f32, text: u32, surface: u32, worst: u32) -> (u32, f32) {
+/// `rgb` at `alpha`, a text (`bar` 4.5) or icon (`bar` 3) colour on the
+/// see-through panel over `worst` (`see_through_worst`, or a fill drawn on
+/// it over that), made to read there as well as it reads on the solid
+/// panel's `surface`, up to `bar` (with a little headroom): pulled toward
+/// `text` only as far as it takes. Only where even `text` falls short is a
+/// look of `DIM_LIFT_FROM` or more raised in steps of 0.05; a fade below it
+/// keeps its alpha. A colour that already reads, or a dark ink on a fill of
+/// its own (as low on the solid panel's surface), is kept.
+pub fn see_through_ink(rgb: u32, alpha: f32, text: u32, surface: u32, worst: u32, bar: f32) -> (u32, f32) {
     let alpha = alpha.clamp(0.0, 1.0);
     let reads = |c: u32, a: f32, on: u32| contrast(mix(on, c, a), on);
-    let need = reads(rgb, alpha, surface).min(INK_MIN) + INK_HEADROOM;
+    let need = reads(rgb, alpha, surface).min(bar) + INK_HEADROOM;
     if reads(rgb, alpha, worst) >= need {
         return (rgb, alpha);
     }
-    let lifts = ((1.0 - alpha) / 0.05).ceil() as usize;
+    let lifts = if alpha >= DIM_LIFT_FROM { ((1.0 - alpha) / 0.05).ceil() as usize } else { 0 };
     for step in 0..=lifts {
         let a = (alpha + step as f32 * 0.05).min(1.0);
         let pulled = (1..=100).map(|i| mix(rgb, text, i as f32 / 100.0)).find(|&c| reads(c, a, worst) >= need);
@@ -76,7 +90,7 @@ pub fn see_through_ink(rgb: u32, alpha: f32, text: u32, surface: u32, worst: u32
             return (c, a);
         }
     }
-    (text, 1.0)
+    (text, if alpha >= DIM_LIFT_FROM { 1.0 } else { alpha })
 }
 
 /// The fill's alpha part-way through a morph from `from` to `to`, `t` the
@@ -207,12 +221,44 @@ mod tests {
 
     #[test]
     fn panel_keeps_a_floor_on_see_through() {
-        assert_eq!(panel_fill_alpha(NotchFill::Solid, 30), 1.0);
-        assert_eq!(panel_fill_alpha(NotchFill::Glass, 30), 1.0);
-        assert_eq!(panel_fill_alpha(NotchFill::Transparent, 0), PANEL_FLOOR);
-        assert!((panel_fill_alpha(NotchFill::Transparent, 90) - 0.9).abs() < 1e-6);
-        assert_eq!(panel_fill_alpha(NotchFill::Transparent, 100), 1.0);
-        assert!(PANEL_FLOOR >= 0.65);
+        for gradient in [false, true] {
+            assert_eq!(panel_fill_alpha(NotchFill::Solid, 30, gradient), 1.0);
+            assert_eq!(panel_fill_alpha(NotchFill::Glass, 30, gradient), 1.0);
+            assert_eq!(panel_fill_alpha(NotchFill::Transparent, 0, gradient), panel_floor(gradient));
+            assert!((panel_fill_alpha(NotchFill::Transparent, 90, gradient) - 0.9).abs() < 1e-6);
+            assert_eq!(panel_fill_alpha(NotchFill::Transparent, 100, gradient), 1.0);
+        }
+        assert_eq!(PANEL_FLOOR, 0.75);
+        assert!(PANEL_FLOOR_GRADIENT >= 0.80);
+        assert_eq!(panel_floor(false), PANEL_FLOOR);
+        assert_eq!(panel_floor(true), PANEL_FLOOR_GRADIENT);
+    }
+
+    #[test]
+    fn a_fade_keeps_its_alpha_and_only_its_colour_moves() {
+        use crate::theme::{Accent, Surface, island};
+        let p = island(Accent::Terracotta, Surface::Espresso);
+        let worst = see_through_worst(p.surface, PANEL_FLOOR);
+        for alpha in [0.0, 0.1, 0.4] {
+            for rgb in [p.text, p.secondary, p.accent] {
+                let (_, a) = see_through_ink(rgb, alpha, p.text, p.surface, worst, INK_TEXT);
+                assert_eq!(a, alpha, "{rgb:06X} at {alpha}");
+            }
+        }
+        // A look meant to be seen may still be raised.
+        assert!(see_through_ink(p.text, 0.6, p.text, p.surface, worst, INK_TEXT).1 > 0.6);
+    }
+
+    #[test]
+    fn icons_lift_to_their_own_bar() {
+        use crate::theme::{Accent, Surface, island};
+        let p = island(Accent::Terracotta, Surface::Espresso);
+        let worst = see_through_worst(p.surface, PANEL_FLOOR);
+        let (text, _) = see_through_ink(p.secondary, 1.0, p.text, p.surface, worst, INK_TEXT);
+        let (icon, _) = see_through_ink(p.secondary, 1.0, p.text, p.surface, worst, 3.0);
+        // An icon needs less than text, so it moves less (or not at all).
+        assert!(contrast(icon, worst) >= 3.0);
+        assert!(contrast(icon, worst) <= contrast(text, worst));
     }
 
     #[test]
@@ -221,7 +267,7 @@ mod tests {
         let p = island(Accent::Terracotta, Surface::Espresso);
         let worst = see_through_worst(p.surface, PANEL_FLOOR);
         let reads = |c: u32| contrast(c, worst);
-        let ink = |rgb: u32, alpha: f32, on: u32| see_through_ink(rgb, alpha, p.text, p.surface, on);
+        let ink = |rgb: u32, alpha: f32, on: u32| see_through_ink(rgb, alpha, p.text, p.surface, on, INK_TEXT);
         // The text colour already reads at the floor: kept.
         assert!(reads(p.text) >= 4.5);
         assert_eq!(ink(p.text, 1.0, worst), (p.text, 1.0));

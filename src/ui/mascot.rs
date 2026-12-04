@@ -216,9 +216,9 @@ fn sample(segs: &[Seg], steps: usize, out: &mut Vec<(f32, f32)>) {
     }
 }
 
-#[cfg(test)]
 /// Grid points of the body and of every crest feather (its half-width
 /// included) after the crest's pose; the clamp tests read it.
+#[cfg(test)]
 pub fn falk_outline(expr: Expr, pose: &Pose) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     sample(FALK_BODY, 16, &mut out);
@@ -608,16 +608,16 @@ pub fn corgi_paw_turn(pose: &Pose) -> f32 {
     CORGI_PAW_TURN.0 + CORGI_PAW_TURN.1 * if pose.waving { pose.wave } else { 0.0 }
 }
 
-#[cfg(test)]
 /// `m` applied to a point (row vector, as Direct2D).
+#[cfg(test)]
 fn apply(m: &Matrix3x2, (x, y): (f32, f32)) -> (f32, f32) {
     (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32)
 }
 
-#[cfg(test)]
 /// Grid points of the corgi's head, both ears and the folded flap at their
 /// pose (each with its `CORGI_EAR_STROKE`), and the wave paw on `Expr::Wave`;
-/// the clamp tests and the halo read it.
+/// the clamp tests read it.
+#[cfg(test)]
 pub fn corgi_outline(expr: Expr, pose: &Pose) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     sample(CORGI_HEAD, 16, &mut out);

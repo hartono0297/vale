@@ -1081,6 +1081,12 @@ pub struct Renderer {
     /// (`with_panel_fill`), which its raised and track fills are drawn at a
     /// share of (`set_color`); 1 everywhere else.
     see_through: std::cell::Cell<f32>,
+    /// What the see-through panel's text is judged against while it is
+    /// painted: the panel's lightest fill colour and the alpha it rests at
+    /// (`with_panel_fill`); `None` everywhere else.
+    ink_ground: std::cell::Cell<Option<(u32, f32)>>,
+    /// `notch_fill::see_through_ink` results for that panel (`panel_ink`).
+    ink_memo: std::cell::RefCell<InkMemo>,
     /// The cat's colour and accessory for this frame (`Frame::cat`).
     cat: std::cell::Cell<CatLook>,
     /// The Gradasi `paint_island` filled the island with this frame (the
@@ -1568,6 +1574,8 @@ impl Renderer {
                 face_line: std::cell::Cell::new(None),
                 legible: std::cell::Cell::new(0.0),
                 see_through: std::cell::Cell::new(1.0),
+                ink_ground: std::cell::Cell::new(None),
+                ink_memo: std::cell::RefCell::new(InkMemo::default()),
                 notch_grad: std::cell::Cell::new(None),
                 notch_halo: std::cell::Cell::new(false),
                 glass_behind: std::cell::Cell::new(None),
@@ -5803,7 +5811,7 @@ impl Renderer {
             );
         }
         // The see-through panel notes its fills too, for the text on them.
-        if self.plates_on.get() || self.see_through.get() < 1.0 {
+        if self.plates_on.get() || self.ink_ground.get().is_some() {
             self.plate_fill(r, radius);
         }
     }
@@ -5878,6 +5886,14 @@ impl Renderer {
         if raised.is_some() || alpha >= GLASS_WASH_MIN {
             let rgb = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u32);
             let rgb = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+            // The see-through panel's text is judged at the fill the panel
+            // rests at, not the morphing one: a thinned fill as it will rest.
+            let alpha = match self.ink_ground.get() {
+                Some((_, rest)) if self.thinned(rgb) && self.see_through.get() > 0.0 => {
+                    alpha / self.see_through.get() * rest
+                }
+                _ => alpha,
+            };
             let bg = self.plate_bg(r).map(|under| mix(under, rgb, alpha.clamp(0.0, 1.0)));
             self.plated.borrow_mut().push((r, bg));
             #[cfg(test)]
@@ -5902,7 +5918,9 @@ impl Renderer {
             })
             .map_or_else(
                 || {
-                    let bare = super::notch_fill::see_through_worst(self.palette.surface, self.see_through.get());
+                    let bare = self.ink_ground.get().map_or(self.palette.surface, |(base, rest)| {
+                        super::notch_fill::see_through_worst(base, rest)
+                    });
                     let behind = self.glass_behind.get().unwrap_or(bare);
                     [behind, self.glass_far.get().unwrap_or(behind)]
                 },
@@ -5977,14 +5995,21 @@ impl Renderer {
         accent: Option<u32>,
     ) {
         let (mut ink, mut alpha) = (ink, alpha);
-        if self.plates_on.get() {
+        // The glass panel and the see-through one judge each icon against
+        // what is under it; the tests log every icon, solid ones too.
+        let see_through = !self.plates_on.get() && self.ink_ground.get().is_some();
+        if self.plates_on.get() || see_through || cfg!(test) {
             let bounds = Rect {
                 x: area.x + (area.w - size) / 2.0,
                 y: area.y + (area.h - size) / 2.0,
                 w: size,
                 h: size,
             };
-            (ink, alpha) = self.glass_ink(ink, alpha, bounds, 3.0);
+            if self.plates_on.get() {
+                (ink, alpha) = self.glass_ink(ink, alpha, bounds, 3.0);
+            } else if see_through {
+                (ink, alpha) = self.panel_ink(ink, alpha, bounds, 3.0);
+            }
             #[cfg(test)]
             self.text_log.borrow_mut().push((self.on_screen(bounds), ink, alpha, true));
         }
@@ -6142,14 +6167,54 @@ impl Renderer {
     /// (`see_through`), so a tile is no opaque plate on it.
     fn set_color(&self, rgb: u32, alpha: f32) {
         let target = self.target.as_ref().expect("target ensured by paint");
-        let p = &self.palette;
-        let alpha = if [p.raised, p.raised_hi, p.track, p.column].contains(&rgb) {
-            alpha * self.see_through.get()
-        } else {
-            alpha
-        };
+        // Any fill in those colours is thinned there: a mark meant to stay
+        // opaque on the panel takes another colour.
+        let alpha = if self.thinned(rgb) { alpha * self.see_through.get() } else { alpha };
         unsafe { target.brush.SetColor(&color(rgb, alpha)) };
         self.raised_next.set(None);
+    }
+
+    /// Whether `rgb` is one of the palette's raised or track fills, which the
+    /// see-through panel draws at its fill alpha (`set_color`).
+    fn thinned(&self, rgb: u32) -> bool {
+        let p = &self.palette;
+        [p.raised, p.raised_hi, p.track, p.column].contains(&rgb)
+    }
+
+    /// Sets what the see-through panel's text is judged against
+    /// (`ink_ground`); the remembered inks go when it or the palette changes.
+    fn set_ink_ground(&self, ground: Option<(u32, f32)>) {
+        self.ink_ground.set(ground);
+        if let Some((base, rest)) = ground {
+            let stamp = Some((self.palette, base, rest.to_bits()));
+            let mut memo = self.ink_memo.borrow_mut();
+            if memo.stamp != stamp {
+                memo.map.clear();
+                memo.stamp = stamp;
+            }
+        }
+    }
+
+    /// `rgb` at `alpha` over `bounds` on the see-through panel, made to read
+    /// to `bar` there (`notch_fill::see_through_ink`, remembered for the
+    /// panel); as given anywhere else.
+    fn panel_ink(&self, rgb: u32, alpha: f32, bounds: Rect, bar: f32) -> (u32, f32) {
+        if self.ink_ground.get().is_none() {
+            return (rgb, alpha);
+        }
+        let under = self.plate_bg(bounds)[0];
+        let key = (rgb, alpha.to_bits(), under, bar.to_bits());
+        if let Some(&hit) = self.ink_memo.borrow().map.get(&key) {
+            return hit;
+        }
+        let out = super::notch_fill::see_through_ink(rgb, alpha, self.palette.text, self.palette.surface, under, bar);
+        let mut memo = self.ink_memo.borrow_mut();
+        // A long fade adds a key per frame: start over now and then.
+        if memo.map.len() >= INK_MEMO_MAX {
+            memo.map.clear();
+        }
+        memo.map.insert(key, out);
+        out
     }
 
     /// Test only: `r` as the target's translation puts it on the surface.
@@ -6286,7 +6351,7 @@ impl Renderer {
         let (mut rgb, mut alpha) = (rgb, alpha);
         // The glass panel and the see-through one judge each text against
         // what is under it; the tests log every text, solid ones too.
-        let see_through = !self.plates_on.get() && self.see_through.get() < 1.0;
+        let see_through = !self.plates_on.get() && self.ink_ground.get().is_some();
         if self.plates_on.get() || see_through || cfg!(test) {
             let mut m = DWRITE_TEXT_METRICS::default();
             if unsafe { layout.GetMetrics(&mut m) }.is_ok() {
@@ -6301,9 +6366,7 @@ impl Renderer {
                 } else if see_through {
                     // Grey and accent text lifted to read over a white
                     // wallpaper as it reads on the solid panel.
-                    let (text, surface) = (self.palette.text, self.palette.surface);
-                    let under = self.plate_bg(ink)[0];
-                    (rgb, alpha) = super::notch_fill::see_through_ink(rgb, alpha, text, surface, under);
+                    (rgb, alpha) = self.panel_ink(rgb, alpha, ink, super::notch_fill::INK_TEXT);
                 }
                 #[cfg(test)]
                 self.text_log.borrow_mut().push((self.on_screen(ink), rgb, alpha, false));
@@ -6818,6 +6881,18 @@ impl NotchGrad {
         }
     }
 }
+
+/// The see-through panel's remembered inks (`Renderer::panel_ink`): each
+/// (colour, alpha bits, what it reads on, bar bits) to the ink drawn, for the
+/// `stamp` (palette, base colour, resting alpha bits) they were made for.
+#[derive(Default)]
+struct InkMemo {
+    stamp: Option<(Palette, u32, u32)>,
+    map: std::collections::HashMap<(u32, u32, u32, u32), (u32, f32)>,
+}
+
+/// How many inks `InkMemo` keeps before it starts over.
+const INK_MEMO_MAX: usize = 1024;
 
 /// Gradasi's three bottom colours (`notch_colour::bottom`): a closed view's,
 /// a notice's (the accent kept at 3:1) and the open panel's.
@@ -9941,11 +10016,15 @@ mod tests {
     /// pixel beside them). Looks dimmed on purpose (other-month days, the
     /// terminal's quiet lines, a disabled row) are under 4.5:1 on the solid
     /// panel too, so they are left out.
-    fn see_through_panel_audit(fill: f32) -> (usize, Vec<String>) {
+    fn see_through_panel_audit(fill: f32, look: &dyn Fn(&mut Frame)) -> (usize, Vec<String>) {
         let (mut checked, mut bad) = (0, Vec::new());
         for (name, page, tweak) in every_panel_case() {
-            let (solid_r, solid) = see_through_panel_paint(page, 1.0, &*tweak);
-            let (r, raw) = see_through_panel_paint(page, fill, &*tweak);
+            let tweak = |f: &mut Frame| {
+                look(f);
+                tweak(f);
+            };
+            let (solid_r, solid) = see_through_panel_paint(page, 1.0, &tweak);
+            let (r, raw) = see_through_panel_paint(page, fill, &tweak);
             let px = over(&raw, 0xFFFFFF);
             let (solid_log, log) = (solid_r.text_log.borrow().clone(), r.text_log.borrow().clone());
             assert_eq!(solid_log.len(), log.len(), "[{name}] the same texts both ways");
@@ -9963,7 +10042,9 @@ mod tests {
                 Some((notch_colour::contrast(mix(sample, rgb, alpha), sample), sample))
             };
             for (&(sb, srgb, sa, icon), &(b, rgb, a, _)) in solid_log.iter().zip(&log) {
-                if icon {
+                // A fade under 0.6 (a disabled row's 0.5) keeps its alpha, as
+                // on the glass panel (`glass_panel_audit`).
+                if icon || sa < 0.6 {
                     continue;
                 }
                 let Some((was, _)) = reads(&solid, &solid, 252.0, (sb, srgb, sa)) else {
@@ -9988,10 +10069,71 @@ mod tests {
     fn see_through_panel_text_reads_on_white() {
         // Tembus at its floor over a white wallpaper, the worst case: every
         // text that reads at 4.5:1 on the solid panel, on every page, still
-        // does.
-        let (checked, bad) = see_through_panel_audit(crate::ui::notch_fill::PANEL_FLOOR);
-        assert!(checked > 300, "only {checked} were looked at");
-        assert!(bad.is_empty(), "{} of {checked} under 4.5:1:\n{}", bad.len(), bad.join("\n"));
+        // does. Polos, and Gradasi (its lighter bottom, its own floor) in
+        // Ochre and with the Krem corgi's tint.
+        for (name, fill, look) in see_through_looks() {
+            let (checked, bad) = see_through_panel_audit(fill, &*look);
+            assert!(checked > 300, "{name}: only {checked} were looked at");
+            assert!(bad.is_empty(), "{name}: {} of {checked} under 4.5:1:\n{}", bad.len(), bad.join("\n"));
+        }
+    }
+
+    /// The looks the see-through audit paints, each with its floor: Polos,
+    /// Gradasi in Ochre, and Gradasi with the Krem corgi's tint on Plum.
+    fn see_through_looks() -> Vec<(&'static str, f32, Box<dyn Fn(&mut Frame)>)> {
+        use crate::theme::{CorgiColor, Mascot};
+        use crate::ui::notch_fill::{PANEL_FLOOR, PANEL_FLOOR_GRADIENT};
+        let krem = CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Krem, ..CatLook::default() };
+        vec![
+            ("polos", PANEL_FLOOR, Box::new(|_: &mut Frame| {})),
+            ("gradasi ochre", PANEL_FLOOR_GRADIENT, Box::new(|f: &mut Frame| {
+                f.notch_style = NotchStyle::Gradient;
+                f.palette = theme::island(Accent::Ochre, theme::Surface::Espresso);
+                f.notch_tint = Accent::Ochre.rgb();
+            })),
+            ("gradasi krem", PANEL_FLOOR_GRADIENT, Box::new(move |f: &mut Frame| {
+                f.notch_style = NotchStyle::Gradient;
+                f.palette = theme::island(Accent::default(), theme::Surface::Plum);
+                f.cat = krem;
+                f.notch_tint = notch_colour::tint(krem, true, f.palette.accent);
+            })),
+        ]
+    }
+
+    #[test]
+    fn see_through_panel_ink_holds_through_the_morph() {
+        // Opening from a 30 % notch the fill runs from 0.3 up to the floor:
+        // every text and icon keeps the colour and alpha it rests with, on
+        // the bare panel, on tiles and on washes alike. No flash.
+        use crate::model::Shortcut;
+        use crate::tiles::Tile;
+        let cases = populated_panel_cases();
+        let find = |n: &str| &cases.iter().find(|(name, ..)| *name == n).expect("a case").2;
+        let tiles = vec![Tile::Builtin(Shortcut::Screenshot), Tile::Builtin(Shortcut::Calculator)];
+        let shortcuts = move |f: &mut Frame| f.tiles = tiles.clone();
+        let pages: [(Page, &dyn Fn(&mut Frame)); 4] = [
+            (Page::Calendar, &**find("calendar month")),
+            (Page::Calendar, &**find("calendar day")),
+            (Page::Media, &**find("media")),
+            (Page::Shortcuts, &shortcuts),
+        ];
+        for (name, rest, look) in see_through_looks() {
+            for (page, tweak) in pages {
+                let inks = |fill: f32| {
+                    let (r, _) = see_through_panel_paint(page, fill, &|f| {
+                        look(f);
+                        tweak(f);
+                    });
+                    let log = r.text_log.borrow().iter().map(|&(_, rgb, a, icon)| (rgb, a.to_bits(), icon)).collect::<Vec<_>>();
+                    log
+                };
+                let at_rest = inks(rest);
+                assert!(!at_rest.is_empty());
+                for fill in [0.3, 0.5] {
+                    assert_eq!(inks(fill), at_rest, "{name} {page:?} at {fill}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -10014,23 +10156,23 @@ mod tests {
     }
 
     /// Writes Pintasan, Kalender and Musik on Tembus 30 % over a light and a
-    /// dark wallpaper, and Musik part-way through closing into the notch, as
-    /// PNGs into the folder `DI_SEE_THROUGH_SHOTS` names, to look at by eye.
-    /// Nothing without it.
+    /// dark wallpaper, Kalender under Gradasi Ochre over the light one, and
+    /// Kalender part-way through opening (fill 0.45) and closing (fill 0.5),
+    /// as PNGs into the folder `DI_SEE_THROUGH_SHOTS` names, to look at by
+    /// eye. Nothing without it.
     #[test]
     #[ignore]
     fn dump_see_through_pages() {
         use crate::config::NotchFill;
         use crate::model::Shortcut;
         use crate::tiles::Tile;
-        use crate::ui::notch_fill::{fill_alpha, legibility, morph_fill, panel_fill_alpha};
+        use crate::ui::notch_fill::{legibility, panel_fill_alpha};
         let Ok(dir) = std::env::var("DI_SEE_THROUGH_SHOTS") else {
             return;
         };
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let notch = fill_alpha(NotchFill::Transparent, 30);
-        let panel = panel_fill_alpha(NotchFill::Transparent, 30);
+        let panel = panel_fill_alpha(NotchFill::Transparent, 30, false);
         let tiles = vec![
             Tile::Builtin(Shortcut::Screenshot),
             Tile::Builtin(Shortcut::Clipboard),
@@ -10039,44 +10181,59 @@ mod tests {
         ];
         let cases = populated_panel_cases();
         let find = |n: &str| &cases.iter().find(|(name, ..)| *name == n).expect("a case").2;
+        let calendar = find("calendar month");
         let shortcuts = move |f: &mut Frame| f.tiles = tiles.clone();
         let pages: [(&str, Page, &dyn Fn(&mut Frame)); 3] = [
             ("shortcuts", Page::Shortcuts, &shortcuts),
-            ("calendar", Page::Calendar, &**find("calendar month")),
+            ("calendar", Page::Calendar, &**calendar),
             ("music", Page::Media, &**find("media")),
         ];
         let write = |file: String, px: &Px| {
             let png = crate::screenshot::win::encode_png(px.w as u32, px.h as u32, &px.bgra).expect("a PNG");
             std::fs::write(dir.join(file), png).unwrap();
         };
-        for (behind, rgb) in [("light", 0xE9E4DA), ("dark", 0x26303A)] {
+        let (light, dark) = (0xE9E4DA, 0x26303A);
+        for (behind, rgb) in [("light", light), ("dark", dark)] {
             for (name, page, tweak) in pages {
                 let (_, raw) = see_through_panel_paint(page, panel, tweak);
                 write(format!("{name}-{behind}.png"), &over(&raw, rgb));
             }
-            // Closing into the notch, 85 % of the way: the fill on its way
-            // from the panel's to the notch's, the page fading out.
-            let rest = shape_for(Style::Notch, panel_kind(Page::Media, false, false));
-            let idle = shape_for(Style::Notch, ShapeKind::Idle);
-            let t = 0.85;
-            let lerp = |a: f32, b: f32| a + (b - a) * t;
-            let shape = ShapeRect { x: lerp(rest.x, idle.x), w: lerp(rest.w, idle.w), h: lerp(rest.h, idle.h), ..rest };
-            let fill = morph_fill(panel, notch, t);
+        }
+        let looks = see_through_looks();
+        let ochre = &looks.iter().find(|(name, ..)| *name == "gradasi ochre").expect("ochre").2;
+        let gradient = panel_fill_alpha(NotchFill::Transparent, 30, true);
+        let (_, raw) = see_through_panel_paint(Page::Calendar, gradient, &|f| {
+            ochre(f);
+            calendar(f);
+        });
+        write("calendar-gradasi-ochre-light.png".into(), &over(&raw, light));
+        // Mid-morph, the shape 80 % of the way between the notch and the
+        // panel: opening at fill 0.45, closing at fill 0.5. The text keeps
+        // the colours it rests with.
+        let rest = shape_for(Style::Notch, panel_kind(Page::Calendar, false, false));
+        let idle = shape_for(Style::Notch, ShapeKind::Idle);
+        let lerp = |a: f32, b: f32| a + (b - a) * 0.8;
+        let shape = ShapeRect { x: lerp(idle.x, rest.x), w: lerp(idle.w, rest.w), h: lerp(idle.h, rest.h), ..rest };
+        for (name, fill, closing) in [("opening", 0.45, false), ("closing", 0.5, true)] {
             let mut r = renderer();
             let dip = (rest.x + rest.w + 24.0, rest.y + rest.h + 24.0);
             let raw = with_frame_tweaked(None, None, None, fill, |f| {
-                find("media")(f);
-                f.view = leak(View::Idle);
-                f.page = Page::Media;
+                calendar(f);
+                f.page = Page::Calendar;
                 f.legibility = legibility(fill);
-                f.transit.leaving = Some(Page::Media);
                 f.transit.fade_floor_h = idle.h;
-                f.transit.content_alpha = 0.3;
+                if closing {
+                    f.view = leak(View::Idle);
+                    f.transit.leaving = Some(Page::Calendar);
+                    f.transit.content_alpha = 0.3;
+                } else {
+                    f.view = leak(View::Panel(Page::Calendar));
+                }
             }, |frame| {
                 r.palette = frame.palette;
                 painted(&mut r, dip, |r| r.paint_island(Style::Notch, shape, frame).unwrap())
             });
-            write(format!("music-closing-{behind}.png"), &over(&raw, rgb));
+            write(format!("calendar-{name}-light.png"), &over(&raw, light));
         }
     }
 
