@@ -128,6 +128,10 @@ pub const LINK_GLYPH_W: f32 = 18.0;
 const GAP: f32 = 8.0;
 /// A description that wraps: each further line adds this to its row.
 const DESC_LINE_H: f32 = 14.0;
+/// The space after a What's new point that has a "Buka" link, and the link's height.
+const LINK_POINT_GAP: f32 = 6.0;
+const LINK_LEAD_GAP: f32 = 4.0;
+const WHATS_NEW_LINK_H: f32 = 20.0;
 const LOGO: f32 = 28.0;
 const NAV_X: f32 = 10.0;
 const NAV_W: f32 = SIDEBAR_W - 2.0 * NAV_X;
@@ -473,6 +477,9 @@ pub enum Hit {
     NotchPeek,
     /// "Ubah" beside "Latar: ...": goes to Tampilan.
     CatBackdrop,
+    /// "Buka" beside a point of the What's new card: `entry` indexes
+    /// `whats_new::ENTRIES`, `point` the entry's points.
+    WhatsNewGo { entry: usize, point: usize },
     /// A chip of the preview: which face it shows (window state).
     CatFace(CatFace),
     /// A slider: the press and the drag are handled by the window (a press
@@ -6892,26 +6899,92 @@ fn whats_new_card(b: &mut Builder) {
         h: 0.0,
     };
     let text_w = row_text_w(probe, b.g.right);
-    let rows: Vec<(String, Vec<String>)> = crate::whats_new::latest(3)
+    let open = b.t(Key::WhatsNewOpen);
+    let link_w = b.button_w(&[&open], ButtonKind::Disclosure(false));
+    // Per version: its lines with their offset under the first line, the
+    // offset of each linked point's first line, and the row's height.
+    struct Row {
+        version: &'static str,
+        lines: Vec<(String, f32, f32)>,
+        links: Vec<(usize, f32)>,
+        h: f32,
+    }
+    let rows: Vec<Row> = crate::whats_new::latest(3)
         .iter()
         .map(|e| {
-            let lines = crate::whats_new::points(e, b.lang)
-                .iter()
-                .flat_map(|p| b.wrap(&format!("\u{2022} {p}"), Font::Desc, text_w))
-                .collect();
-            (e.version.to_owned(), lines)
+            let mut lines = Vec::new();
+            let mut links = Vec::new();
+            let mut off = 0.0;
+            let mut after_link = false;
+            for (i, p) in crate::whats_new::points(e, b.lang).iter().enumerate() {
+                let linked = e.go.iter().any(|(at, _)| *at == i);
+                let w = if linked { text_w - link_w - GAP } else { text_w };
+                if linked {
+                    // The link is taller than a line: keep it off the line above.
+                    if off > 0.0 && !after_link {
+                        off += LINK_LEAD_GAP;
+                    }
+                    links.push((i, off));
+                }
+                after_link = linked;
+                for line in b.wrap(&format!("\u{2022} {p}"), Font::Desc, w) {
+                    lines.push((line, off, w));
+                    off += DESC_LINE_H;
+                }
+                if linked {
+                    off += LINK_POINT_GAP;
+                }
+            }
+            Row {
+                version: e.version,
+                h: ROW_H + (off - DESC_LINE_H).max(0.0),
+                lines,
+                links,
+            }
         })
         .collect();
-    let heights: Vec<f32> = rows.iter().map(|(_, lines)| wrapped_row_h(lines.len())).collect();
-    let card = b.card(heights.iter().sum());
+    let card = b.card(rows.iter().map(|r| r.h).sum());
     let mut y = card.y;
-    for ((version, lines), h) in rows.into_iter().zip(heights) {
+    for (entry, row) in rows.into_iter().enumerate() {
         if y > card.y {
             b.divider(card, y);
         }
-        b.row_text_lines(card, y, version, lines, Tone::Secondary, b.g.right);
-        y += h;
+        let x = card.x + INSET;
+        let joined = row.lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(" ");
+        b.record_row(card, y, row.h, row.version, Some(&joined));
+        let label_rect = Rect { x, y: y + 7.0, w: text_w - link_w - GAP, h: 20.0 };
+        b.text(label_rect, row.version.to_owned(), Font::Label, Tone::Primary, Align::Left);
+        for (line, off, w) in row.lines {
+            let rect = Rect { x, y: y + 28.0 + off, w, h: 16.0 };
+            b.text(rect, line, Font::Desc, Tone::Secondary, Align::Left);
+        }
+        for (point, off) in row.links {
+            b.l.controls.push(Control::Button(Button {
+                hit: Hit::WhatsNewGo { entry, point },
+                rect: Rect {
+                    x: b.g.right - link_w,
+                    y: y + 28.0 + off + 8.0 - WHATS_NEW_LINK_H / 2.0,
+                    w: link_w,
+                    h: WHATS_NEW_LINK_H,
+                },
+                label: open.clone(),
+                kind: ButtonKind::Disclosure(false),
+                enabled: true,
+            }));
+        }
+        y += row.h;
     }
+}
+
+/// Where a What's new point's "Buka" link leads.
+pub fn whats_new_target(entry: usize, point: usize) -> Option<crate::whats_new::Go> {
+    let e = crate::whats_new::ENTRIES.get(entry)?;
+    e.go.iter().find(|(at, _)| *at == point).map(|(_, go)| *go)
+}
+
+/// The index in `search_rows` of the first row labelled `label`.
+pub fn row_order(l: &Layout, label: &str) -> Option<usize> {
+    l.search_rows.iter().position(|r| r.label == label)
 }
 
 /// "Pindah ke PC lain": the export row, and the import row that turns into
@@ -7620,6 +7693,7 @@ pub(crate) mod tests {
                 // The setup guide link sits on the line above its card.
                 if let Control::Button(b) = c
                     && matches!(b.kind, ButtonKind::Link | ButtonKind::Disclosure(_))
+                    && !matches!(b.hit, Hit::WhatsNewGo { .. })
                 {
                     assert!(inside(bounds, content), "{section:?} {lang:?}: {c:?}");
                     assert!(l.cards.iter().all(|card| !overlaps(bounds, *card)));
@@ -10492,6 +10566,106 @@ pub(crate) mod tests {
         let l = about_with(Lang::Id, TransferView::Idle);
         let scroll = card_scroll(&l, CardId::WhatsNew);
         assert!((0.0..=l.scroll_max).contains(&scroll), "{scroll}");
+    }
+
+    #[test]
+    fn every_whats_new_target_resolves() {
+        for lang in [Lang::Id, Lang::En] {
+            for e in crate::whats_new::ENTRIES {
+                for (i, go) in e.go {
+                    let s = State {
+                        sticky_page: go.sticky,
+                        ..base_for(lang)
+                    };
+                    let l = layout_in(go.section, &s, &Estimate, TALL);
+                    let o = row_order(&l, text(lang, go.row))
+                        .unwrap_or_else(|| panic!("{lang:?} {} point {i}: no row {:?}", e.version, go.row));
+                    let to = scroll_to_row(&l, o);
+                    // A page that fits has no viewport: the row is on screen.
+                    if let Some(v) = l.viewport {
+                        let r = l.search_rows[o].rect;
+                        assert!(
+                            r.y - to >= v.y && r.y - to + r.h <= v.y + v.h,
+                            "{lang:?} {} point {i} is outside the viewport",
+                            e.version
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whats_new_card_has_one_link_per_go() {
+        for lang in [Lang::Id, Lang::En] {
+            let l = about_with(lang, TransferView::Idle);
+            let want: Vec<(Hit, String, bool)> = crate::whats_new::latest(3)
+                .iter()
+                .enumerate()
+                .flat_map(|(entry, e)| {
+                    e.go.iter().map(move |(point, _)| {
+                        (Hit::WhatsNewGo { entry, point: *point }, text(lang, Key::WhatsNewOpen).to_owned(), true)
+                    })
+                })
+                .collect();
+            let got: Vec<_> = buttons_of(&l)
+                .into_iter()
+                .filter(|b| matches!(b.0, Hit::WhatsNewGo { .. }))
+                .collect();
+            assert!(!want.is_empty());
+            assert_eq!(got, want, "{lang:?}");
+            for (entry, e) in crate::whats_new::latest(3).iter().enumerate() {
+                for (point, go) in e.go {
+                    assert_eq!(whats_new_target(entry, *point), Some(*go));
+                }
+            }
+            assert_eq!(whats_new_target(0, 99), None);
+        }
+    }
+
+    fn whats_new_links(l: &Layout) -> Vec<Rect> {
+        l.controls
+            .iter()
+            .filter_map(|c| match c {
+                Control::Button(b) if matches!(b.hit, Hit::WhatsNewGo { .. }) => Some(b.rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn whats_new_link_sits_right_of_its_text() {
+        for lang in [Lang::Id, Lang::En] {
+            let l = about_with(lang, TransferView::Idle);
+            let card = l.cards[l.cards.len() - 2];
+            for link in whats_new_links(&l) {
+                assert!(
+                    link.x >= card.x && link.right() <= card.right() && link.y >= card.y && link.bottom() <= card.bottom(),
+                    "{lang:?} link outside the card"
+                );
+                let mid = link.y + link.h / 2.0;
+                for t in l.texts.iter().filter(|t| t.rect.y <= mid && mid <= t.rect.bottom() && t.rect.x < link.x) {
+                    assert!(
+                        t.rect.right() <= link.x - GAP + 0.5,
+                        "{lang:?} {:?} runs into the link",
+                        t.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whats_new_links_do_not_overlap() {
+        for lang in [Lang::Id, Lang::En] {
+            let links = whats_new_links(&about_with(lang, TransferView::Idle));
+            for (i, a) in links.iter().enumerate() {
+                for b in &links[i + 1..] {
+                    let apart = a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y || b.bottom() <= a.y;
+                    assert!(apart, "{lang:?} {a:?} overlaps {b:?}");
+                }
+            }
+        }
     }
 
     #[test]

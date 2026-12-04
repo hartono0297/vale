@@ -3091,6 +3091,7 @@ impl Settings {
             Hit::CatDance => post(Action::CatDance(!m.cat_dance)),
             // The base color is picked in Tampilan; no second picker here.
             Hit::CatBackdrop => vec![After::Section(Section::Appearance)],
+            Hit::WhatsNewGo { .. } => Vec::new(),
             // The preview's face: window state only, nothing is saved.
             Hit::CatFace(face) => {
                 self.cat_face = face;

@@ -126,7 +126,7 @@ pub static ENTRIES: &[Entry] = &[
             (
                 3,
                 Go {
-                    section: Section::Features,
+                    section: Section::Clipboard,
                     sticky: false,
                     row: Key::ShotAfterCaptureSetting,
                 },
