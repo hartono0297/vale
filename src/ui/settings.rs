@@ -1019,7 +1019,7 @@ struct Settings {
     edits: Option<Edits>,
     /// What the credential fields and the form's fields hold now, by
     /// `Field::index`.
-    field_text: [String; 4],
+    field_text: [String; 5],
     focused: Option<Field>,
     has_battery: bool,
     /// The face the Kucing preview shows (the chips; not saved).
@@ -1489,6 +1489,7 @@ pub fn open(owner: HWND, model: Model, section: Option<Section>) -> Result<HWND>
     let field_text = [
         model.google_client_id.clone(),
         model.google_client_secret.clone(),
+        String::new(),
         String::new(),
         String::new(),
     ];
@@ -3330,7 +3331,11 @@ impl Settings {
             | Hit::ShotIgnore(_)
             | Hit::ShotTool(_)
             | Hit::ShotAfterCapture(_)
-            | Hit::NotifToastStyle(_) => Vec::new(),
+            | Hit::NotifToastStyle(_)
+            // Task 5 wires the search.
+            | Hit::SearchField
+            | Hit::SearchClear
+            | Hit::SearchResult(_) => Vec::new(),
         };
         self.relayout();
         after
@@ -4419,6 +4424,8 @@ fn on_command(wparam: WPARAM, lparam: LPARAM) {
                 st.field_text[field.index()] = value;
                 match field {
                     Field::ClientId | Field::ClientSecret => st.google_note = None,
+                    // No native edit yet: its id never reaches here.
+                    Field::Search => {}
                     // Typing again clears the message about the last try.
                     Field::TileName | Field::TileTarget => {
                         if let Some(form) = &mut st.tile_form {

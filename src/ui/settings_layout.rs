@@ -131,7 +131,10 @@ const DESC_LINE_H: f32 = 14.0;
 const LOGO: f32 = 28.0;
 const NAV_X: f32 = 10.0;
 const NAV_W: f32 = SIDEBAR_W - 2.0 * NAV_X;
-const NAV_Y: f32 = 72.0;
+const NAV_Y: f32 = 108.0;
+/// The sidebar search field, under the logo.
+const SEARCH_Y: f32 = 64.0;
+const SEARCH_H: f32 = 32.0;
 const NAV_H: f32 = 36.0;
 const NAV_GAP: f32 = 2.0;
 const PREVIEW_H: f32 = 112.0;
@@ -429,6 +432,8 @@ pub fn hit_tip(hit: &Hit) -> Option<Tip> {
         Hit::WidgetAdd => Some(Tip::named(Key::StickyNew).key(KeyHint::Hotkey(HotkeyId::StickyNote))),
         Hit::WidgetCard => Some(Tip::named(Key::StickySettingsTip)),
         Hit::WidgetBack => Some(Tip::named(Key::SecWidgets)),
+        Hit::SearchField => Some(Tip::named(Key::SearchTip)),
+        Hit::SearchClear => Some(Tip::named(Key::SearchClear)),
         Hit::Repo => Some(Tip::named(Key::TipOpenBrowser)),
         Hit::Surface(v) => Some(Tip::named(surface_key(*v))),
         Hit::CatColor(v) => Some(Tip::named(cat_color_key(*v))),
@@ -513,6 +518,12 @@ pub enum Hit {
     WidgetCard,
     /// The back button of the Catatan tempel page.
     WidgetBack,
+    /// The magnifier in the sidebar search field (focuses the field).
+    SearchField,
+    /// The ✕ in the search field: clears the query.
+    SearchClear,
+    /// A row of the search results, by its place in the list.
+    SearchResult(usize),
     /// Settings -> Tombol pintas: a row's field (click to record, again to
     /// cancel), its reset button, and "Kembalikan semua".
     HotkeyField(HotkeyId),
@@ -887,6 +898,8 @@ pub enum Field {
     /// The own-shortcut form's Nama and Target.
     TileName,
     TileTarget,
+    /// The sidebar's search field (on every page).
+    Search,
 }
 
 impl Field {
@@ -897,6 +910,7 @@ impl Field {
             Field::ClientSecret => 1,
             Field::TileName => 2,
             Field::TileTarget => 3,
+            Field::Search => 4,
         }
     }
 }
@@ -1283,6 +1297,14 @@ pub struct Layout {
     pub bars: Vec<Bar>,
     /// Every setting row as drawn, in order, for the search.
     pub search_rows: Vec<RowEntry>,
+    /// The magnifier inside the sidebar search field.
+    pub search_glyph: Rect,
+    /// The ✕ at the field's right, only while the query is not empty.
+    pub search_clear: Option<Rect>,
+    /// Texts (by place in `texts`) with the byte range drawn emphasised.
+    pub marks: Vec<(usize, std::ops::Range<usize>)>,
+    /// The selected result row, drawn with the hover fill.
+    pub selected_row: Option<Rect>,
 }
 
 /// One setting row as drawn: its card's title (as written, not uppercased),
@@ -1457,6 +1479,12 @@ impl Layout {
     /// to the viewport of a scrolled section, so nothing hidden takes clicks).
     pub fn hits(&self) -> Vec<(Hit, Rect)> {
         let nav = self.nav.iter().map(|n| (Hit::Nav(n.section), n.pill));
+        let search = self
+            .search_clear
+            .map(|r| (Hit::SearchClear, r))
+            .into_iter()
+            .chain([(Hit::SearchField, self.search_glyph)]);
+        let nav = nav.chain(search);
         let view = self.viewport;
         let controls = self
             .controls
@@ -2474,7 +2502,7 @@ impl Builder<'_> {
         left
     }
 
-    fn sidebar(&mut self) {
+    fn sidebar(&mut self, clearable: bool) {
         self.l.logo = Rect {
             x: NAV_X + 8.0,
             y: 22.0,
@@ -2497,6 +2525,19 @@ impl Builder<'_> {
             font: Font::Brand,
             tone: Tone::Primary,
             align: Align::Left,
+        });
+        let field = search_field_rect();
+        self.l.search_glyph = Rect {
+            x: field.x + 10.0,
+            y: field.y + (field.h - 16.0) / 2.0,
+            w: 16.0,
+            h: 16.0,
+        };
+        self.l.search_clear = clearable.then(|| Rect {
+            x: field.right() - 4.0 - 24.0,
+            y: field.y + (field.h - 24.0) / 2.0,
+            w: 24.0,
+            h: 24.0,
         });
         for (i, s) in Section::ALL.into_iter().enumerate() {
             let pill = Rect {
@@ -2554,7 +2595,11 @@ pub fn layout_in(section: Section, s: &State, m: &dyn Measure, client: (f32, f32
         card_title: None,
         next_title: None,
     };
-    b.sidebar();
+    b.sidebar(s.search.as_ref().is_some_and(|v| !v.query.is_empty()));
+    let title = match &s.search {
+        Some(v) => crate::i18n::search_count(s.lang, v.hits.len()),
+        None => b.t(section.key()),
+    };
     b.l.title = Some(Text {
         rect: Rect {
             x: b.g.content_x,
@@ -2562,11 +2607,18 @@ pub fn layout_in(section: Section, s: &State, m: &dyn Measure, client: (f32, f32
             w: b.g.content_w,
             h: TITLE_H,
         },
-        text: b.t(section.key()),
+        text: title,
         font: Font::Title,
         tone: Tone::Primary,
         align: Align::Left,
     });
+    if let Some(v) = &s.search {
+        search_page(&mut b, v);
+        scroll(&mut b.l, v.scroll, g);
+        // The sidebar field never scrolls with the content.
+        b.l.fields.insert(0, (Field::Search, search_field_rect()));
+        return b.l;
+    }
     match section {
         Section::General => general(&mut b, s),
         Section::Appearance => appearance(&mut b, s),
@@ -2580,7 +2632,170 @@ pub fn layout_in(section: Section, s: &State, m: &dyn Measure, client: (f32, f32
         Section::About => about(&mut b, s),
     }
     scroll(&mut b.l, s.scroll, g);
+    b.l.fields.insert(0, (Field::Search, search_field_rect()));
     b.l
+}
+
+fn search_field_rect() -> Rect {
+    Rect {
+        x: NAV_X,
+        y: SEARCH_Y,
+        w: NAV_W,
+        h: SEARCH_H,
+    }
+}
+
+/// The results page: one card with a row per hit (label and description
+/// left, where it is on the right), then the keys footnote; or, with no
+/// hit, the empty lines centred.
+fn search_page(b: &mut Builder, v: &SearchView) {
+    let lang = b.lang;
+    if v.hits.is_empty() {
+        let mut line = |y: f32, h: f32, s: String, font: Font, tone: Tone| {
+            let rect = Rect {
+                x: b.g.content_x,
+                y,
+                w: b.g.content_w,
+                h,
+            };
+            b.text(rect, s, font, tone, Align::Center);
+        };
+        let y = FIRST_CARD_Y + 40.0;
+        line(
+            y,
+            24.0,
+            crate::i18n::search_empty(lang, &v.query),
+            Font::Label,
+            Tone::Primary,
+        );
+        line(
+            y + 28.0,
+            16.0,
+            text(lang, Key::SettingsSearchEmptyHint).to_owned(),
+            Font::Desc,
+            Tone::Secondary,
+        );
+        return;
+    }
+    let heights: Vec<f32> = v
+        .hits
+        .iter()
+        .map(|h| if h.desc.is_some() { ROW_H } else { FIELD_ROW_H })
+        .collect();
+    let card = b.card(heights.iter().sum());
+    let inner = card.w - 2.0 * INSET;
+    let x = card.x + INSET;
+    let mut y = card.y;
+    for (i, (h, row_h)) in v.hits.iter().zip(&heights).enumerate() {
+        if i > 0 {
+            b.divider(card, y);
+        }
+        let row = Rect {
+            x: card.x,
+            y,
+            w: card.w,
+            h: *row_h,
+        };
+        b.l.controls.push(Control::Area {
+            hit: Hit::SearchResult(i),
+            rect: row,
+        });
+        if i == v.selected {
+            b.l.selected_row = Some(row);
+        }
+        // The place gives way first: it takes what the label leaves.
+        let label_need = b.w(&h.label, Font::Label).min(inner);
+        let place_w = b
+            .w(&h.place, Font::Desc)
+            .min((inner - label_need - GAP).max(0.0));
+        let label_w = if place_w > 0.0 { inner - place_w - GAP } else { inner };
+        let label_y = if h.desc.is_some() { y + 7.0 } else { y + 12.0 };
+        let label = b.text(
+            Rect {
+                x,
+                y: label_y,
+                w: label_w,
+                h: 20.0,
+            },
+            h.label.clone(),
+            Font::Label,
+            Tone::Primary,
+            Align::Left,
+        );
+        if let Some(range) = &h.mark {
+            b.l.marks.push((label, range.clone()));
+        }
+        if place_w > 0.0 {
+            b.text(
+                Rect {
+                    x: x + inner - place_w,
+                    y: label_y + 2.0,
+                    w: place_w,
+                    h: 16.0,
+                },
+                h.place.clone(),
+                Font::Desc,
+                Tone::Secondary,
+                Align::Left,
+            );
+        }
+        if let Some(desc) = &h.desc {
+            b.text(
+                Rect {
+                    x,
+                    y: y + 28.0,
+                    w: inner,
+                    h: 16.0,
+                },
+                desc.clone(),
+                Font::Desc,
+                Tone::Secondary,
+                Align::Left,
+            );
+        }
+        y += row_h;
+    }
+    let foot = Rect {
+        x: card.x + 2.0,
+        y: b.y,
+        w: card.w - 4.0,
+        h: 16.0,
+    };
+    b.text(
+        foot,
+        text(lang, Key::SearchKeys).to_owned(),
+        Font::Desc,
+        Tone::Secondary,
+        Align::Left,
+    );
+}
+
+/// The scroll that keeps result `selected` inside the viewport of `l` (laid
+/// out at `scroll`): `scroll` itself when the row is already in view, else
+/// the nearest edge.
+pub fn search_scroll_for(l: &Layout, selected: usize, scroll: f32) -> f32 {
+    let Some(v) = l.viewport else {
+        return scroll;
+    };
+    let Some(row) = l.controls.iter().find_map(|c| match c {
+        Control::Area {
+            hit: Hit::SearchResult(i),
+            rect,
+        } if *i == selected => Some(*rect),
+        _ => None,
+    }) else {
+        return scroll;
+    };
+    let top = row.y + l.scroll;
+    let bottom = top + row.h;
+    let wanted = if top - scroll < v.y {
+        top - v.y
+    } else if bottom - scroll > v.bottom() {
+        bottom - v.bottom()
+    } else {
+        scroll
+    };
+    wanted.clamp(0.0, l.scroll_max)
 }
 
 /// A section whose cards run past the window's bottom margin scrolls: its
@@ -2653,6 +2868,7 @@ fn scroll(l: &mut Layout, scroll: f32, g: Geom) {
         &mut l.about_logo,
         &mut l.note_glyph,
         &mut l.lifted,
+        &mut l.selected_row,
     ]
     .into_iter()
     .flatten()
@@ -7412,7 +7628,8 @@ pub(crate) mod tests {
                 );
                 assert!(inside(chip.dot, chip.rect) && inside(chip.label.rect, chip.rect));
             }
-            for (f, r) in &l.fields {
+            // The sidebar search field is in no card.
+            for (f, r) in l.fields.iter().filter(|(f, _)| *f != Field::Search) {
                 assert!(
                     l.cards.iter().any(|card| inside(*r, *card)),
                     "{section:?} {lang:?}: {f:?}"
@@ -7699,7 +7916,7 @@ pub(crate) mod tests {
             for t in &l.texts {
                 within(t.rect, &t.text);
             }
-            for (f, r) in &l.fields {
+            for (f, r) in l.fields.iter().filter(|(f, _)| *f != Field::Search) {
                 within(*r, &format!("{f:?}"));
             }
             for chip in &l.chips {
@@ -7715,6 +7932,8 @@ pub(crate) mod tests {
             assert_eq!(l.logo, min.logo);
             assert_eq!(l.brand, min.brand);
             assert_eq!(l.nav, min.nav);
+            assert_eq!(l.search_glyph, min.search_glyph);
+            assert_eq!(l.fields[0], min.fields[0]);
             let title = l.title.as_ref().expect("a title");
             assert_eq!((title.rect.x, title.rect.w), (g.content_x, 760.0));
         }
@@ -7832,7 +8051,7 @@ pub(crate) mod tests {
                 continue;
             };
             for (hit, r) in l.hits() {
-                if matches!(hit, Hit::Nav(_)) {
+                if matches!(hit, Hit::Nav(_) | Hit::SearchField | Hit::SearchClear) {
                     continue;
                 }
                 assert!(inside(r, v), "{section:?}: {hit:?} {r:?} leaves {v:?}");
@@ -9463,7 +9682,7 @@ pub(crate) mod tests {
         };
         // One click: no fields, "Masuk dengan Google" as the main button.
         let simple = at(g);
-        assert!(simple.fields.is_empty());
+        assert!(simple.fields.iter().all(|(f, _)| *f == Field::Search));
         let sign_in = button(&simple, Hit::GoogleConnect).expect("sign-in button");
         assert_eq!(
             (sign_in.label.as_str(), sign_in.kind, sign_in.enabled),
@@ -9485,7 +9704,7 @@ pub(crate) mod tests {
             advanced: true,
             ..g
         });
-        assert_eq!(open.fields.len(), 2);
+        assert_eq!(open.fields.len(), 3); // two fields and the sidebar search
         assert!(button(&open, Hit::GoogleSave).is_some());
         assert_eq!(
             button(&open, Hit::GoogleAdvanced).map(|b| b.kind),
@@ -9497,12 +9716,12 @@ pub(crate) mod tests {
             built_in: false,
             ..g
         });
-        assert_eq!(plain.fields.len(), 2);
+        assert_eq!(plain.fields.len(), 3);
         assert!(button(&plain, Hit::GoogleAdvanced).is_none());
         // An own Client ID wins over Vale's: while one is filled in, its
         // fields and "Hubungkan" show, never "Masuk dengan Google".
         let own = at(GoogleState { has_id: true, ..g });
-        assert_eq!(own.fields.len(), 2);
+        assert_eq!(own.fields.len(), 3);
         assert_eq!(button(&own, Hit::GoogleConnect).unwrap().label, "Hubungkan");
     }
 
@@ -9978,7 +10197,7 @@ pub(crate) mod tests {
                 ..states()[0].clone()
             };
             let l = layout(Section::Panel, &s, &Estimate);
-            assert!(l.fields.is_empty());
+            assert!(l.fields.iter().all(|(f, _)| *f == Field::Search));
             assert!(buttons_of(&l).iter().any(|b| b.0 == Hit::TileFormOpen));
         }
     }
@@ -13842,6 +14061,180 @@ pub(crate) mod tests {
         }
     }
 
+    fn hit_of(label: &str, desc: Option<&str>, place: &str) -> SearchHit {
+        SearchHit {
+            label: label.into(),
+            desc: desc.map(str::to_owned),
+            place: place.into(),
+            mark: None,
+        }
+    }
+
+    fn searching(lang: Lang, hits: Vec<SearchHit>, query: &str) -> State<'static> {
+        State {
+            search: Some(SearchView {
+                query: query.into(),
+                hits,
+                ..SearchView::default()
+            }),
+            ..base_for(lang)
+        }
+    }
+
+    fn many_hits(n: usize) -> Vec<SearchHit> {
+        (0..n)
+            .map(|i| hit_of(&format!("Setting {i}"), Some("A description"), "Umum"))
+            .collect()
+    }
+
+    #[test]
+    fn the_search_field_sits_above_the_nav_and_the_nav_still_fits() {
+        for lang in [Lang::Id, Lang::En] {
+            let l = layout(Section::General, &base_for(lang), &Estimate);
+            let (_, field) = l
+                .fields
+                .iter()
+                .find(|(f, _)| *f == Field::Search)
+                .copied()
+                .expect("the search field");
+            assert!(field.y >= l.logo.bottom(), "{field:?} under the logo");
+            assert_eq!((field.x, field.w, field.h), (NAV_X, NAV_W, 32.0));
+            assert!(l.nav[0].pill.y >= field.bottom() + 8.0, "{lang:?}");
+            let last = l.nav.last().unwrap();
+            assert!(last.pill.bottom() <= CLIENT_H - 16.0, "{:?}", last.pill);
+            assert!(inside(l.search_glyph, field));
+            assert_eq!(l.search_glyph.w, 16.0);
+            assert!(l.search_clear.is_none(), "no ✕ without a query");
+        }
+    }
+
+    #[test]
+    fn a_query_adds_the_clear_button_in_the_field() {
+        let s = searching(Lang::En, many_hits(1), "notch");
+        let l = layout(Section::General, &s, &Estimate);
+        let field = l.fields[0].1;
+        let x = l.search_clear.expect("the ✕");
+        assert!(inside(x, field));
+        assert!(!overlaps(x, l.search_glyph));
+        assert_eq!(l.hit(x.x + 2.0, x.y + 2.0), Some(Hit::SearchClear));
+    }
+
+    #[test]
+    fn the_search_hits_have_tips() {
+        for lang in [Lang::Id, Lang::En] {
+            crate::i18n::set_lang(lang);
+            assert_eq!(
+                hit_tip(&Hit::SearchClear).unwrap().name.as_deref(),
+                Some(text(lang, Key::SearchClear))
+            );
+        }
+    }
+
+    #[test]
+    fn searching_lays_out_results_not_the_section() {
+        for lang in [Lang::Id, Lang::En] {
+            let s = searching(lang, many_hits(3), "set");
+            let l = layout(Section::Integrations, &s, &Estimate);
+            let n = l
+                .controls
+                .iter()
+                .flat_map(Control::hits)
+                .filter(|(h, _)| matches!(h, Hit::SearchResult(_)))
+                .count();
+            assert_eq!(n, 3);
+            assert_eq!(l.title.as_ref().unwrap().text, crate::i18n::search_count(lang, 3));
+            assert!(!l.texts.iter().any(|t| t.font == Font::Eyebrow));
+            assert_eq!(l.cards.len(), 1);
+            assert!(l.texts.iter().any(|t| t.text == text(lang, Key::SearchKeys)));
+        }
+    }
+
+    #[test]
+    fn searching_lays_out_no_section_fields() {
+        let s = searching(Lang::En, many_hits(2), "x");
+        let l = layout(Section::Integrations, &s, &Estimate);
+        let fields: Vec<Field> = l.fields.iter().map(|(f, _)| *f).collect();
+        assert_eq!(fields, vec![Field::Search]);
+    }
+
+    #[test]
+    fn an_empty_result_shows_the_empty_lines() {
+        for lang in [Lang::Id, Lang::En] {
+            let s = searching(lang, Vec::new(), "zzz");
+            let l = layout(Section::General, &s, &Estimate);
+            assert!(l.cards.is_empty());
+            let t = |k: &str| l.texts.iter().any(|t| t.text == k && t.align == Align::Center);
+            assert!(t(&crate::i18n::search_empty(lang, "zzz")));
+            assert!(t(text(lang, Key::SettingsSearchEmptyHint)));
+            assert_eq!(l.title.as_ref().unwrap().text, crate::i18n::search_count(lang, 0));
+        }
+    }
+
+    #[test]
+    fn results_page_scrolls_and_keeps_the_selected_row_in_view() {
+        let s = searching(Lang::En, many_hits(40), "set");
+        let l = layout(Section::General, &s, &Estimate);
+        assert!(l.scroll_max > 0.0);
+        let v = l.viewport.unwrap();
+        let sc = search_scroll_for(&l, 39, 0.0);
+        assert!(sc > 0.0 && sc <= l.scroll_max);
+        let scrolled = layout(
+            Section::General,
+            &State {
+                search: Some(SearchView {
+                    scroll: sc,
+                    selected: 39,
+                    ..s.search.clone().unwrap()
+                }),
+                ..s.clone()
+            },
+            &Estimate,
+        );
+        let row = scrolled.selected_row.expect("selected row");
+        assert!(row.y >= v.y - 0.01 && row.bottom() <= v.bottom() + 0.01, "{row:?} {v:?}");
+        // Already visible: nothing moves.
+        assert_eq!(search_scroll_for(&l, 0, 0.0), 0.0);
+        // Back up from the bottom: the smallest move puts row 0 at the top.
+        let top = search_scroll_for(&scrolled, 0, sc);
+        assert!(top < sc);
+    }
+
+    #[test]
+    fn result_labels_and_places_fit_their_rows() {
+        let hits = vec![
+            hit_of(
+                "A fairly long setting label",
+                Some("With a description"),
+                "Integrasi \u{b7} Google Kalender \u{b7} Lanjutan",
+            ),
+            hit_of("Short", None, "Umum"),
+        ];
+        for lang in [Lang::Id, Lang::En] {
+            let s = searching(lang, hits.clone(), "set");
+            let l = layout(Section::General, &s, &Estimate);
+            let card = l.cards[0];
+            for h in &hits {
+                let label = l.texts.iter().find(|t| t.text == h.label).unwrap();
+                let place = l.texts.iter().find(|t| t.text == h.place).unwrap();
+                assert!(Estimate.width(&label.text, label.font) <= label.rect.w + 0.01);
+                assert!(!overlaps(label.rect, place.rect), "{label:?} {place:?}");
+                assert!(place.rect.right() <= card.right() - INSET + 0.01);
+                assert!(inside(label.rect, card));
+            }
+        }
+    }
+
+    #[test]
+    fn the_match_mark_points_into_the_label_text() {
+        let mut h = hit_of("Notch size", None, "Tampilan");
+        h.mark = Some(0..5);
+        let s = searching(Lang::En, vec![h], "notch");
+        let l = layout(Section::General, &s, &Estimate);
+        let (i, range) = l.marks[0].clone();
+        assert_eq!(l.texts[i].text, "Notch size");
+        assert_eq!(range, 0..5);
+    }
+
     fn radios(l: &Layout) -> Vec<(Option<Hit>, Rect, bool)> {
         l.controls
             .iter()
@@ -14359,7 +14752,7 @@ pub(crate) mod tests {
     #[test]
     fn fields_are_as_tall_as_buttons() {
         every_layout(|section, s, l| {
-            for (field, r) in &l.fields {
+            for (field, r) in l.fields.iter().filter(|(f, _)| *f != Field::Search) {
                 assert_eq!(r.h, BUTTON_H, "{section:?} {:?} {field:?}", s.lang);
             }
         });
