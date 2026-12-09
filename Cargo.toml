@@ -18,7 +18,7 @@ qrcodegen = "=1.8.0"
 # Inflates the transcript engine's .tar.gz (pure Rust, one small dependency).
 miniz_oxide = "0.9"
 # Reads and edits the PDF being signed (no default features: no image or time crates).
-lopdf = { version = "0.47", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 
 [dependencies.windows]
 version = "0.62"

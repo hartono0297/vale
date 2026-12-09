@@ -342,7 +342,7 @@ pub fn new_pdf_from_image(img: &Mark, w_pt: f32, h_pt: f32) -> Option<Vec<u8>> {
     page.set("Parent", Object::Reference(pages_id));
     page.set(
         "MediaBox",
-        vec![Object::Integer(0), Object::Integer(0), Object::Real(w_pt), Object::Real(h_pt)],
+        vec![Object::Integer(0), Object::Integer(0), Object::Real(w_pt.into()), Object::Real(h_pt.into())],
     );
     page.set("Resources", Object::Dictionary(resources));
     page.set("Contents", Object::Reference(content_id));

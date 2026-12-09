@@ -227,7 +227,7 @@ fn demo_pdf_pages(pages: usize) -> Option<Vec<u8>> {
         kids.push(Object::Reference(doc.add_object(page)));
     }
     let tree = dictionary! {"Type"=>"Pages","Kids"=>kids,"Count"=>pages as i64,
-        "MediaBox"=>vec![0.into(),0.into(),Object::Real(w),Object::Real(h)]};
+        "MediaBox"=>vec![0.into(),0.into(),Object::Real(w.into()),Object::Real(h.into())]};
     doc.objects.insert(pages_id, Object::Dictionary(tree));
     let cat = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages_id});
     doc.trailer.set("Root", cat);
