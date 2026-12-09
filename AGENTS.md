@@ -2,8 +2,8 @@
 
 ## Every code change goes through Superpowers
 
-Superpowers (`superpowers@claude-plugins-official`) is on for this project
-(`.claude/settings.json`). Whenever I ask for a code change (new feature, bug
+Superpowers (`superpowers@superpowers-marketplace`) is on for this project
+(`.claude/settings.json`); Antigravity has its own copy (`agy plugin list`). Whenever I ask for a code change (new feature, bug
 fix, refactor), follow its flow:
 
 1. `superpowers:brainstorming`: settle the goal, the exact behaviour, edge cases,
@@ -12,7 +12,9 @@ fix, refactor), follow its flow:
 3. `superpowers:subagent-driven-development` (or `executing-plans`): implement it
    test-first (`test-driven-development`), with reviews
    (`requesting-code-review`). Use `systematic-debugging` for bugs and
-   `verification-before-completion` before claiming anything works.
+   `verification-before-completion` before claiming anything works. Inside Orca,
+   Orca workers do this step instead of Superpowers subagents (see "Orca or
+   Claude Code"); the skills named here still apply inside each worker.
 4. `superpowers:finishing-a-development-branch`: this project uses a single
    branch, so always pick **merge locally into `main`**. Then run
    `cargo test --locked` on `main`.
@@ -31,14 +33,78 @@ fix, refactor), follow its flow:
 - The old `build` workflow (`.claude/workflows/build.js`) stays in the repo but
   is not used.
 
+## Orca or Claude Code
+
+Check once per session: if the environment variable `ORCA_CLI_COMMAND` is set,
+this session runs inside Orca; otherwise it runs in plain Claude Code (the CLI
+or the desktop app). The Superpowers thinking skills apply in both
+(brainstorming, writing-plans, test-driven-development, systematic-debugging,
+verification-before-completion, requesting-code-review). Only how the work is
+run differs:
+
+| Step | Orca | Claude Code |
+|---|---|---|
+| New task | a planner worker ("The Orca flow") | a new session ("Every new task starts in a new session") |
+| Implement | Orca coding workers, one per plan task | `superpowers:subagent-driven-development` |
+| Parallel work | workers in their own worktrees, ordered by an Orca task DAG | Superpowers subagents |
+| Worktrees | made by `worker-start` | under `.claude/worktrees/` |
+| Cleanup | `orca worktree rm` ("Clean up worktrees") | `git worktree remove` ("Clean up worktrees") |
+
+Inside Orca, load the `orchestration` skill before the first Orca command and
+follow it for every worker command.
+
+### The Orca flow
+
+1. **Planner.** For a new code-change task, the main chat (the orchestrator)
+   starts a planner worker right away, without asking me, and tells me in one
+   line which tab it is: `--agent claude --model claude-opus-5-5 --effort high
+   --keep-open --worktree new-child --name <short-name>`. The brief holds my
+   request in my own words plus what it needs from the chat, and says: "You were
+   started by the orchestrator to brainstorm and plan this task with the user in
+   this chat. Follow steps 1 and 2 of 'Every code change goes through
+   Superpowers' in AGENTS.md. Skip 'Session start'. Do not implement and do not
+   start workers. When the user approves the plan, commit the spec and the plan
+   on your branch and report with `worker_done`: the plan path, your branch, the
+   plan's tasks with their dependencies, and that the user approved." I talk to
+   the planner in its tab; follow-ups about that task go to it with
+   `orchestration send`.
+2. **Gate.** The orchestrator turns the plan's tasks into Orca tasks with their
+   dependencies, all behind one decision gate ("plan approved"). It resolves the
+   gate only when the planner's report says I approved the plan. Nothing is
+   coded before that.
+3. **Coding.** One coding worker per task: `--agent antigravity --model
+   gemini-4-neon --effort high --worktree new-child --name <task> --base-branch
+   <planner branch>`. Tasks with no open dependency run in parallel (about 4 at
+   once); a task starts once the tasks it depends on are merged into the planner
+   branch. Each brief holds the task from the plan, the files it may touch, and:
+   test first, run only the test filters for what it touches (not the full
+   suite), `systematic-debugging` for failures, `verification-before-completion`,
+   commit, then report the evidence with `worker_done`.
+4. **Review.** After each task, a review worker (`--agent claude --model
+   claude-opus-5-5 --effort high`) reviews that task's commits read-only with
+   `requesting-code-review`. Findings go back to the coding worker with
+   `orchestration send`. Once a task is clean, the orchestrator merges its branch
+   into the planner branch. After the last task, one more Claude Opus high review
+   covers the whole planner branch.
+5. **Finish.** The orchestrator merges the planner branch into `main` locally and
+   runs steps 4 to 6 of "Every code change goes through Superpowers".
+
 ## Models
 
-Let Superpowers pick each subagent's model with its own "Model Selection" rules
-(`subagent-driven-development`): the cheapest model for mechanical work, a
-standard one for integration and debugging, the most capable one for design and
-the final whole-branch review. Always name the model explicitly when spawning a
-subagent. If a model cannot be selected (for example `model_not_found`), say so
-and ask before falling back to another model.
+| Role | Orca | Claude Code |
+|---|---|---|
+| Orchestrator (main chat) | Claude Opus 5.5, effort high | Claude Opus 5.5, effort high |
+| Brainstorming and planning | planner worker: Claude Opus 5.5, high | the new session itself: Claude Opus 5.5, high |
+| Coding, bug fixing | Antigravity `gemini-4-neon`, effort high | Superpowers' own "Model Selection" rules |
+| Task review and final review | review worker: Claude Opus 5.5, high | Superpowers rules; the final whole-branch review uses Opus |
+
+- Effort high for Claude sessions comes from `.claude/settings.json`
+  (`modelSettings`). Orca passes the effort picked in its chat (`--effort`),
+  which beats that file. If `CLAUDE_EFFORT` (or the session's `--effort`) is not
+  `high`, tell me once in one line so I can pick "High" in Orca's chat.
+- Always name the model explicitly when spawning a subagent or a worker. If a
+  model cannot be selected (for example `model_not_found`), say so and ask
+  before falling back to another model.
 
 ## Clean up worktrees once they are pushed
 
@@ -53,6 +119,10 @@ and branch:
   (such as `target/`) blocks it, delete that folder first.
 - `git branch -d` its branch and the tool's own `worktree-<folder>` branch,
   never `-D`. Then `git worktree prune`.
+- Inside Orca, run `orca workspace cleanup preview` first, then remove each
+  worktree Orca made with `orca worktree rm --worktree <selector>
+  --delete-branch` (it deletes the branch only when it can prove it merged),
+  never `--force`. The link rule above comes first here too.
 - Skip anything not merged into `main`, with changes, or still used by a running
   session, and report it (path, branch, why). Report what was removed and
   roughly how much space it freed.
@@ -62,7 +132,8 @@ and branch:
 The main session only takes tasks in; the thinking happens elsewhere. When I give
 a new code-change task (new feature, bug fix, refactor), do not brainstorm or
 plan it here. Start a new session for it right away, without asking me first,
-and tell me in one line which session it is.
+and tell me in one line which session it is. Inside Orca the new session is the
+planner worker of "The Orca flow"; the rest of this section is for Claude Code.
 
 - Start it with `start_session`, context `fresh`. If this session has no
   `start_session` tool, use `spawn_task` instead (the Claude desktop app shows it
