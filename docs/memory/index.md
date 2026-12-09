@@ -14,7 +14,8 @@ One note per decision, gotcha or convention. Link each new note here.
 
 - [[studio-palette-accent-aliases]]
 - [[studio-font-sources]]
-- [[exe-size]]: size measured per change (Sign typed fonts, 2026-11-23, +218,624 bytes to 6,282,752, is the last entry; shipped release sizes v5.2.0 to v5.5.2 at the end); icon small sizes as PNG (-38 KB), opt-level z option (-326 KB) left to the owner
+- [[exe-size]]: size measured per change (dependency update, 2026-12-09, +2,048 bytes to 6,529,024, is the last entry; shipped release sizes v5.2.0 to v5.5.2 at the end); icon small sizes as PNG (-38 KB), opt-level z option (-326 KB) left to the owner
+- [[dependency-updates]]: 2026-12-09 lockfile update and `lopdf` 0.48 (`Object::Real` is `f64`); `windows` 0.101 left out on purpose (module and feature rename across 178 files, a migration of its own)
 - [[studio-icons]]
 - [[studio-calendar-day-view]]
 - [[studio-media-progress-timer]]

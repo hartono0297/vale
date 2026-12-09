@@ -5,7 +5,7 @@ date: 2026-11-21
 
 # Sign: how the PDF is written
 
-`lopdf` 0.47, default features off (no `image` crate); rendering is Windows.Data.Pdf (0 KB). Part of [[tanda-tangan]].
+`lopdf` 0.48 since 2026-12-09 ([[dependency-updates]]: `Object::Real` is `f64`), default features off (no `image` crate); rendering is Windows.Data.Pdf (0 KB). Part of [[tanda-tangan]].
 
 - **Incremental save** is the normal path: original bytes and the lock stay, another party's digital signature stays verifiable. RC4, AES-128 and AES-256 are tested.
 - **Full rewrite only when a page is deleted** (also when the xref had to be repaired). Re-encrypts with the source's `encryption_state`; if that cannot be kept the save is refused (`CannotKeepLock`), never silently unprotected. `save_is_incremental` is exposed so the window can warn.

@@ -512,3 +512,14 @@ checksum checked against `vale.exe.sha256` at release time):
 
 Three new `windows` crate features (`Media_Ocr`, `Graphics_Imaging`,
 `Globalization`); no new crate.
+
+## Dependency update (2026-12-09)
+
+`cargo build --release --locked`, same target dir, [[dependency-updates]]
+(33 crates by `cargo update`, `lopdf` 0.48, which drops `rand`, `rand_core`
+and `chacha20`):
+
+| Build | Bytes |
+|---|---|
+| f730685 (main before, built 2026-12-04) | 6,526,976 |
+| c44f2cc (worktree `dep-update`) | 6,529,024 (+2,048, +0.03 %) |
