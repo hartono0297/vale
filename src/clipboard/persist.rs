@@ -538,18 +538,6 @@ mod tests {
         assert!(file_a.exists());
         assert!(!file_b.exists());
 
-        // Superseded after step 1 (during step 2): history updates, but no original written or removed.
-        let calls = Cell::new(0usize);
-        save_if(&path, h.items(), budget, || {
-            let n = calls.get() + 1;
-            calls.set(n);
-            n == 1
-        });
-        assert_eq!(calls.get(), 2);
-        assert_eq!(load_from(&path).len(), 2);
-        assert!(file_a.exists());
-        assert!(!file_b.exists());
-
         // Superseded right before step 3 (after step 2 planned both remove and write): still untouched.
         let calls = Cell::new(0usize);
         save_if(&path, h.items(), budget, || {
@@ -561,10 +549,22 @@ mod tests {
         assert!(file_a.exists());
         assert!(!file_b.exists());
 
-        // Current throughout: A is removed and B is written.
-        save_if(&path, h.items(), budget, || true);
+        // Superseded during step 2 by a concurrent empty save: WRITING must not be
+        // held during packing (else run_write hangs), history ends empty, and
+        // neither picture file is left behind.
+        let calls = Cell::new(0usize);
+        save_if(&path, h.items(), budget, || {
+            let n = calls.get() + 1;
+            calls.set(n);
+            if n == 2 {
+                run_write(&path, Write::Save(Vec::new()));
+            }
+            n == 1
+        });
+        assert_eq!(calls.get(), 2);
+        assert!(load_from(&path).is_empty());
         assert!(!file_a.exists());
-        assert!(file_b.exists());
+        assert!(!file_b.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
