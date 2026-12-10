@@ -136,7 +136,7 @@ impl ClipPreview {
         clip: &Clip,
         kind: PreviewKind,
         lang: Lang,
-        originals: &Path,
+        originals: Option<&Path>,
     ) -> (ClipPreview, Option<Source>) {
         let (title, body, source) = match kind {
             PreviewKind::Image => match preview::source(clip, originals) {
@@ -697,7 +697,9 @@ impl App {
             win::remove_listener(self.hwnd);
             self.clip.listening = false;
         }
-        if std::mem::take(&mut self.clip.save_due) && self.config.clipboard.persist {
+        if (std::mem::take(&mut self.clip.save_due) || persist::unfinished())
+            && self.config.clipboard.persist
+        {
             persist::write_now(
                 &persist::path(),
                 Write::Save(self.clip.history.items().to_vec()),
@@ -994,20 +996,32 @@ impl App {
         None
     }
 
+    /// The sealed-originals folder when "Simpan setelah restart" is on.
+    fn clip_originals_dir(&self) -> Option<PathBuf> {
+        self.config
+            .clipboard
+            .persist
+            .then(|| originals::dir_for(&persist::path()))
+    }
+
     /// Puts entry `id` on the clipboard (as text only with `plain`); it moves
     /// to the front, no duplicate, and "Disalin" shows.
     fn copy_clip(&mut self, id: u64, plain: bool) -> Option<Event> {
-        if !plain {
-            originals::bring_back(
-                &mut self.clip.history,
-                id,
-                &originals::dir_for(&persist::path()),
-            );
-        }
+        let brought_back = if !plain {
+            self.clip_originals_dir()
+                .is_some_and(|dir| originals::bring_back(&mut self.clip.history, id, &dir))
+        } else {
+            false
+        };
         let clip = self.clip.history.get(id)?;
         let packed = !plain && clip.image().is_some_and(|i| i.packed().is_some());
         let mut formats = win::formats_for(clip, plain);
-        let sequence = win::write(self.hwnd, &formats)?;
+        let Some(sequence) = win::write(self.hwnd, &formats) else {
+            if brought_back {
+                self.clip.history.enforce_budget();
+            }
+            return None;
+        };
         self.clip.own_sequence = Some(sequence);
         let mut notice = copied_notice(clip);
         self.clip.history.bump(id, Local::now().timestamp());
@@ -1047,8 +1061,9 @@ impl App {
     /// with the primary button still down and the Clipboard page open, it is
     /// a drag out, and the temporary PNG to carry comes back (the caller
     /// starts `DoDragDrop` outside the app borrow). The click that would have
-    /// copied the card is dropped. The history does not change: no bump, no
-    /// original kept from the unpack, nothing saved.
+    /// copied the card is dropped. No bump, no raw original kept from the
+    /// unpack, and nothing saved (a saved original read from disk stays in
+    /// memory only within the full-size budget).
     pub(super) fn clip_drag_start(
         &mut self,
         wparam: WPARAM,
@@ -1081,11 +1096,17 @@ impl App {
     /// that holds the same picture (the small preview or the original, as
     /// the card has now), else one written now in its place.
     fn clip_drag_file(&mut self, id: u64, now: Instant) -> Option<ClipDragOut> {
-        originals::bring_back(
-            &mut self.clip.history,
-            id,
-            &originals::dir_for(&persist::path()),
-        );
+        let brought_back = self
+            .clip_originals_dir()
+            .is_some_and(|dir| originals::bring_back(&mut self.clip.history, id, &dir));
+        let out = self.build_clip_drag_file(id, now);
+        if brought_back {
+            self.clip.history.enforce_budget();
+        }
+        out
+    }
+
+    fn build_clip_drag_file(&mut self, id: u64, now: Instant) -> Option<ClipDragOut> {
         let clip = self.clip.history.get(id)?;
         let img = clip.image()?;
         let screenshot = img.screenshot;
@@ -1360,11 +1381,11 @@ impl App {
     /// the preview, opens it in the reducer, and hands any picture source to
     /// one short-lived worker thread.
     pub(super) fn clip_preview_open(&mut self, id: u64, kind: PreviewKind) {
+        let originals = self.clip_originals_dir();
         let Some(clip) = self.clip.history.get(id) else {
             return;
         };
-        let originals = originals::dir_for(&persist::path());
-        let (preview, source) = ClipPreview::open(clip, kind, i18n::lang(), &originals);
+        let (preview, source) = ClipPreview::open(clip, kind, i18n::lang(), originals.as_deref());
         self.clip.preview = Some(preview);
         self.apply_now(Event::ClipPreview(Some(id)));
         if self.state.clip_preview() != Some(id) {
@@ -2002,7 +2023,7 @@ mod tests {
         let expected_thumb = img_clip.image().expect("image").thumb.clone();
 
         // Image with an original: Loading + Source + full title.
-        let (p, src) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, &dir);
+        let (p, src) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, Some(&dir));
         assert_eq!(p.id, img_clip.id);
         assert_eq!(p.title, "Screenshot · 1280 × 720");
         assert!(matches!(
@@ -2021,7 +2042,7 @@ mod tests {
         if let ClipData::Image(img) = &mut small_clip.data {
             img.full = None;
         }
-        let (p, src) = ClipPreview::open(&small_clip, PreviewKind::Image, Lang::Id, &dir);
+        let (p, src) = ClipPreview::open(&small_clip, PreviewKind::Image, Lang::Id, Some(&dir));
         assert!(src.is_none());
         assert_eq!(p.title, i18n::clip_small_title(Lang::Id, true));
         match p.body {
@@ -2039,7 +2060,7 @@ mod tests {
         ingest(&mut h, text(raw_code), 1);
         let code_clip = &h.items()[0];
         assert_eq!(code_clip.kind, ClipKind::Code);
-        let (p, src) = ClipPreview::open(code_clip, PreviewKind::Text, Lang::Id, &dir);
+        let (p, src) = ClipPreview::open(code_clip, PreviewKind::Text, Lang::Id, Some(&dir));
         assert!(src.is_none());
         match p.body {
             PreviewBody::Text { text, mono, scroll } => {
@@ -2053,7 +2074,7 @@ mod tests {
         // Plain prose: mono = false.
         ingest(&mut h, text("halo dunia"), 2);
         let prose_clip = &h.items()[0];
-        let (p, src) = ClipPreview::open(prose_clip, PreviewKind::Text, Lang::Id, &dir);
+        let (p, src) = ClipPreview::open(prose_clip, PreviewKind::Text, Lang::Id, Some(&dir));
         assert!(src.is_none());
         assert_eq!(p.title, "Teks · 10 karakter");
         match p.body {
@@ -2085,7 +2106,7 @@ mod tests {
             bgra: vec![42; 16],
         });
 
-        let (mut p, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, &dir);
+        let (mut p, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, Some(&dir));
         // Another id changes nothing.
         p.answer(
             img_clip.id + 99,
@@ -2151,7 +2172,7 @@ mod tests {
         };
         ingest(&mut h, file_snap, 1);
         let file_clip = h.items()[0].clone();
-        let (mut fp, src) = ClipPreview::open(&file_clip, PreviewKind::Image, Lang::Id, &dir);
+        let (mut fp, src) = ClipPreview::open(&file_clip, PreviewKind::Image, Lang::Id, Some(&dir));
         assert!(src.is_some());
         fp.answer(
             file_clip.id,
@@ -2172,7 +2193,7 @@ mod tests {
         ));
 
         // For clip: None, None becomes Failed.
-        let (mut gp, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, &dir);
+        let (mut gp, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, Some(&dir));
         gp.answer(img_clip.id, None, None, Lang::Id, PREVIEW_BODY, 1.0);
         assert!(matches!(
             gp.body,
@@ -2204,7 +2225,7 @@ mod tests {
         let saved_path = originals::file(&dir, clip.image().unwrap());
         std::fs::write(&saved_path, b"corrupt sealed bytes").unwrap();
 
-        let (mut p, src) = ClipPreview::open(&clip, PreviewKind::Image, Lang::Id, &dir);
+        let (mut p, src) = ClipPreview::open(&clip, PreviewKind::Image, Lang::Id, Some(&dir));
         assert_eq!(src, Some(Source::Saved(saved_path)));
         assert!(matches!(
             p.body,
@@ -2239,7 +2260,7 @@ mod tests {
         let clip = h.items()[0].clone();
 
         let answer_for = |loaded: Loaded| {
-            let (mut p, _) = ClipPreview::open(&clip, PreviewKind::Image, Lang::Id, &dir);
+            let (mut p, _) = ClipPreview::open(&clip, PreviewKind::Image, Lang::Id, Some(&dir));
             p.answer(
                 clip.id,
                 Some(loaded),
@@ -2297,7 +2318,7 @@ mod tests {
         );
 
         // Clickable picture: toggles to Some(~(0.5, 0.5)) at centre, then back to None.
-        let (mut p, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, &dir);
+        let (mut p, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, Some(&dir));
         p.answer(
             img_clip.id,
             Some(Loaded {
@@ -2327,7 +2348,7 @@ mod tests {
         ));
 
         // Not clickable: stays None.
-        let (mut small, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, &dir);
+        let (mut small, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, Some(&dir));
         small.answer(
             img_clip.id,
             Some(Loaded {
@@ -2350,7 +2371,7 @@ mod tests {
         ));
 
         // Loading: stays Loading, zoom None.
-        let (mut loading, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, &dir);
+        let (mut loading, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id, Some(&dir));
         loading.toggle_zoom(PREVIEW_BODY, centre);
         assert!(matches!(
             loading.body,
@@ -2362,7 +2383,7 @@ mod tests {
         ));
 
         // Text: stays Text.
-        let (mut txt, _) = ClipPreview::open(&txt_clip, PreviewKind::Text, Lang::Id, &dir);
+        let (mut txt, _) = ClipPreview::open(&txt_clip, PreviewKind::Text, Lang::Id, Some(&dir));
         txt.toggle_zoom(PREVIEW_BODY, centre);
         assert!(matches!(
             txt.body,
@@ -2385,7 +2406,7 @@ mod tests {
         ingest(&mut h, image(1676, 317), 0);
         let clip = h.items()[0].clone();
 
-        let (mut p, _) = ClipPreview::open(&clip, PreviewKind::Image, Lang::Id, &dir);
+        let (mut p, _) = ClipPreview::open(&clip, PreviewKind::Image, Lang::Id, Some(&dir));
         p.answer(
             clip.id,
             Some(Loaded {
@@ -2486,12 +2507,7 @@ mod tests {
         ingest(&mut clip.history, text("halo"), 0);
         let card = &clip.history.items()[0];
         let id = card.id;
-        let (preview, _) = ClipPreview::open(
-            card,
-            PreviewKind::Text,
-            Lang::Id,
-            std::path::Path::new(""),
-        );
+        let (preview, _) = ClipPreview::open(card, PreviewKind::Text, Lang::Id, None);
         clip.preview = Some(preview);
 
         let view = clip_view(&clip, true, "", (0, 0), false, false, Some(id));

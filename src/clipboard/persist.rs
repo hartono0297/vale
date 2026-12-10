@@ -187,39 +187,93 @@ pub fn save_to(path: &Path, items: &[Clip]) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// The history in `path`; empty when the file is missing, not ours, or
-/// damaged (never an error: the island starts with no history then).
-pub fn load_from(path: &Path) -> Vec<Clip> {
-    let Ok(sealed) = std::fs::read(path) else {
-        return Vec::new();
+/// Reads and decodes `path`: `Some(items)` when missing or valid (authoritative
+/// for sweeping `originals`), `None` when the file exists but cannot be read,
+/// unsealed, or decoded.
+fn load_checked(path: &Path) -> Option<Vec<Clip>> {
+    let sealed = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
     };
-    let Ok(mut plain) = dpapi::unprotect(&sealed) else {
-        return Vec::new();
-    };
-    let items = decode(&plain).unwrap_or_default();
+    let mut plain = dpapi::unprotect(&sealed).ok()?;
+    let items = decode(&plain);
     dpapi::wipe(&mut plain);
     items
 }
 
+/// The history in `path`; empty when the file is missing, not ours, or
+/// damaged (never an error: the island starts with no history then).
+#[cfg(test)]
+pub fn load_from(path: &Path) -> Vec<Clip> {
+    load_checked(path).unwrap_or_default()
+}
+
 /// The history at startup: the file's when it is kept, else none, and a
 /// file left behind (the removal never ran) goes now, as "Hanya di memori"
-/// promises.
+/// promises. Skips sweeping `originals` when a history file exists but could
+/// not be read or unsealed, so a damaged history does not erase saved images.
 pub fn start_items(path: &Path, persist: bool) -> Vec<Clip> {
     if persist {
-        let items = load_from(path);
-        originals::sweep(&originals::dir_for(path), &items);
-        items
+        match load_checked(path) {
+            Some(items) => {
+                originals::sweep(&originals::dir_for(path), &items);
+                items
+            }
+            None => Vec::new(),
+        }
     } else {
         run_write(path, Write::Remove);
         Vec::new()
     }
 }
 
+/// Generation bookkeeping for background and shutdown writes: each queued write
+/// advances `latest`, and only a write that actually completes advances `done`.
+/// Loading `done` before `latest` guarantees `unfinished()` never misses an
+/// open write.
+struct Generations {
+    latest: AtomicU64,
+    done: AtomicU64,
+}
+
+impl Generations {
+    const fn new() -> Self {
+        Self {
+            latest: AtomicU64::new(0),
+            done: AtomicU64::new(0),
+        }
+    }
+
+    fn start(&self) -> u64 {
+        self.latest.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.latest.load(Ordering::SeqCst) == generation
+    }
+
+    fn finish(&self, generation: u64, completed: bool) {
+        if completed {
+            self.done.fetch_max(generation, Ordering::SeqCst);
+        }
+    }
+
+    fn unfinished(&self) -> bool {
+        self.done.load(Ordering::SeqCst) < self.latest.load(Ordering::SeqCst)
+    }
+}
+
 /// Writes happen off the UI thread, one at a time and in order: each save
 /// carries a generation, and a save older than the newest asked for is
 /// dropped (the newer one writes the newer state).
-static LATEST: AtomicU64 = AtomicU64::new(0);
+static GEN: Generations = Generations::new();
 static WRITING: Mutex<()> = Mutex::new(());
+
+/// Whether a queued background write has not finished yet.
+pub fn unfinished() -> bool {
+    GEN.unfinished()
+}
 
 /// What a background write does.
 pub enum Write {
@@ -230,12 +284,12 @@ pub enum Write {
 
 /// Queues `write` for `path` on a short-lived thread.
 pub fn write_in_background(path: PathBuf, write: Write) {
-    let generation = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
+    let generation = GEN.start();
     let run = move || {
-        let current = || LATEST.load(Ordering::SeqCst) == generation;
-        run_write_if(&path, write, current);
+        let completed = run_write_if(&path, write, || GEN.is_current(generation));
+        GEN.finish(generation, completed);
     };
-    // No thread: nothing is written this time; the next change tries again.
+    // No thread: nothing is written this time; the next change (or shutdown) tries again.
     let _ = std::thread::Builder::new()
         .name("clipboard-save".into())
         .spawn(run);
@@ -243,55 +297,58 @@ pub fn write_in_background(path: PathBuf, write: Write) {
 
 /// Writes now on this thread (shutdown), after any write still running.
 pub fn write_now(path: &Path, write: Write) {
-    let generation = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
-    let current = || LATEST.load(Ordering::SeqCst) == generation;
-    run_write_if(path, write, current);
+    let generation = GEN.start();
+    let completed = run_write_if(path, write, || GEN.is_current(generation));
+    GEN.finish(generation, completed);
 }
 
 fn run_write(path: &Path, write: Write) {
-    run_write_if(path, write, || true);
+    let _ = run_write_if(path, write, || true);
 }
 
-fn run_write_if(path: &Path, write: Write, still_current: impl Fn() -> bool) {
+fn run_write_if(path: &Path, write: Write, still_current: impl Fn() -> bool) -> bool {
     match write {
         // A history that cannot be written only loses the history.
         Write::Save(items) => save_if(path, &items, originals::DISK_BUDGET, still_current),
         Write::Remove => {
             let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
             if !still_current() {
-                return;
+                return false;
             }
             let _ = std::fs::remove_file(path);
             let _ = std::fs::remove_file(path.with_extension("bin.tmp"));
             originals::remove_all(&originals::dir_for(path));
+            true
         }
     }
 }
 
 /// Saves history and sweeps deleted originals under `WRITING`, packs and seals
 /// new originals without holding the lock, then re-acquires `WRITING` to apply
-/// removals and writes only if this save is still current.
-fn save_if(path: &Path, items: &[Clip], budget: u64, still_current: impl Fn() -> bool) {
+/// removals and writes only if this save is still current. True when this save
+/// finished without being superseded.
+fn save_if(path: &Path, items: &[Clip], budget: u64, still_current: impl Fn() -> bool) -> bool {
     let dir = originals::dir_for(path);
     {
         let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         if !still_current() {
-            return;
+            return false;
         }
         let _ = save_to(path, items);
         originals::sweep(&dir, items);
     }
     let Some(plan) = originals::plan(&dir, items, budget, &still_current) else {
-        return;
+        return false;
     };
     if plan.is_empty() {
-        return;
+        return true;
     }
     let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if !still_current() {
-        return;
+        return false;
     }
     originals::apply(&dir, plan);
+    true
 }
 
 #[cfg(test)]
@@ -565,6 +622,121 @@ mod tests {
         assert!(load_from(&path).is_empty());
         assert!(!file_a.exists());
         assert!(!file_b.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_persist_generations_track_unfinished_writes() {
+        let g = Generations::new();
+        assert!(!g.unfinished());
+
+        let g1 = g.start();
+        assert!(g.unfinished());
+        assert!(g.is_current(g1));
+
+        g.finish(g1, true);
+        assert!(!g.unfinished());
+
+        // A superseded write must not mark the newer one finished.
+        let g2 = g.start();
+        let g3 = g.start();
+        assert!(!g.is_current(g2));
+        assert!(g.is_current(g3));
+        assert!(g.unfinished());
+
+        g.finish(g2, false);
+        assert!(g.unfinished());
+        // Even if g2 finished right as g3 started, g3 is still open.
+        g.finish(g2, true);
+        assert!(g.unfinished());
+
+        g.finish(g3, true);
+        assert!(!g.unfinished());
+        // A late superseded finish never makes it unfinished again.
+        g.finish(g2, false);
+        assert!(!g.unfinished());
+    }
+
+    #[test]
+    fn clip_originals_startup_sweep_skips_corrupt_and_sweeps_missing_or_empty() {
+        let dir = temp_dir("originals-startup-cases");
+        let path = dir.join("clipboard-history.bin");
+        let images = originals::dir_for(&path);
+        let h = sample();
+        let img = h.items().iter().find_map(Clip::image).unwrap();
+        let img_file = originals::file(&images, img);
+
+        // 1. Corrupt history file: loads as empty and skips sweeping originals.
+        run_write(&path, Write::Save(h.items().to_vec()));
+        assert!(img_file.exists());
+        std::fs::write(&path, b"garbage").unwrap();
+        assert!(start_items(&path, true).is_empty());
+        assert!(img_file.exists(), "corrupt history must not sweep originals");
+
+        // Sealed but invalid DICB payload: also skips sweep.
+        let bad_sealed = dpapi::protect(b"DICB\x09\x00", w!("t")).unwrap();
+        std::fs::write(&path, bad_sealed).unwrap();
+        assert!(start_items(&path, true).is_empty());
+        assert!(img_file.exists(), "undecodable history must not sweep originals");
+
+        // 2. Missing history file: sweeps originals.
+        std::fs::remove_file(&path).unwrap();
+        assert!(start_items(&path, true).is_empty());
+        assert!(!img_file.exists(), "missing history must sweep stray originals");
+
+        // 3. Valid empty history file (e.g. a cut-short "Hapus semua"): sweeps originals.
+        run_write(&path, Write::Save(h.items().to_vec()));
+        assert!(img_file.exists());
+        save_to(&path, &[]).unwrap();
+        assert!(start_items(&path, true).is_empty());
+        assert!(!img_file.exists(), "valid empty history must sweep stray originals");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_originals_paste_full_size_after_restart() {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+        use super::super::win;
+
+        let dir = temp_dir("paste-after-restart");
+        let path = dir.join("clipboard-history.bin");
+        let images = originals::dir_for(&path);
+
+        let raw = dib24(300, 200);
+        let mut h = History::new(50);
+        ingest(
+            &mut h,
+            ClipSnapshot {
+                dib: Some(raw.clone()),
+                only_bitmaps: true,
+                ..ClipSnapshot::default()
+            },
+            1,
+        );
+        run_write(&path, Write::Save(h.items().to_vec()));
+
+        // Simulate restart: load history from disk (no originals in memory).
+        let items = start_items(&path, true);
+        let mut restored = History::from_items(50, items);
+        let id = restored.items()[0].id;
+
+        // Without bring_back: formats_for yields the small thumbnail DIB, not the original.
+        let without = win::formats_for(restored.get(id).unwrap(), false);
+        assert_eq!(without.len(), 1);
+        assert_ne!(without[0].1, raw);
+
+        // With bring_back: formats_for yields the exact original DIB byte for byte.
+        let joined = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        let brought = originals::bring_back(&mut restored, id, &images);
+        let with_orig = win::formats_for(restored.get(id).unwrap(), false);
+        if joined {
+            unsafe { CoUninitialize() };
+        }
+        assert!(brought);
+        assert_eq!(with_orig.len(), 1);
+        assert_eq!(with_orig[0].1, raw);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

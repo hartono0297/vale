@@ -501,6 +501,12 @@ impl History {
         true
     }
 
+    /// Applies the full-size memory budget (for originals brought back from
+    /// disk via `set_saved` when no subsequent mutation enforced it).
+    pub fn enforce_budget(&mut self) {
+        self.enforce();
+    }
+
     /// The last unpinned entry matching `f`, never the newest one.
     fn oldest_unpinned(&self, f: impl Fn(&Clip) -> bool) -> Option<usize> {
         (1..self.items.len())
@@ -1260,5 +1266,46 @@ pub mod tests {
     fn previews_are_one_short_line() {
         assert_eq!(preview("a\n  b\tc", 10), "a b c");
         assert_eq!(preview("abcdefghij", 4), "abcd…");
+    }
+
+    #[test]
+    fn clip_originals_enforce_budget_drops_saved_originals_past_limit() {
+        let mut h = History::new(50);
+        // Four images, oldest to newest: id_a (oldest), id_b, id_c, id_d (newest, exempt).
+        let id_a = id_of(ingest(&mut h, image(40, 20), 1));
+        let id_b = id_of(ingest(&mut h, image(44, 20), 2));
+        let id_c = id_of(ingest(&mut h, image(48, 20), 3));
+        let id_d = id_of(ingest(&mut h, image(52, 20), 4));
+        for id in [id_a, id_b, id_c, id_d] {
+            h.forget_original(id);
+        }
+
+        // Bring back 7 MB packed originals for all four (3 non-newest = 21 MB > 16 MB FULL_BUDGET).
+        let make_packed = || Packed {
+            head: Vec::new(),
+            png: vec![0u8; 7 * 1024 * 1024],
+            tail: Vec::new(),
+            raw_len: 7 * 1024 * 1024,
+            layout: PngLayout::Bgra { w: 1, h: 1 },
+        };
+        for id in [id_a, id_b, id_c, id_d] {
+            assert!(h.set_saved(id, make_packed()));
+        }
+        assert!(h.items().iter().all(|c| c.image().unwrap().has_original()));
+
+        h.enforce_budget();
+
+        // Newest (exempt) + two newest older ones (14 MB <= 16 MB) stay; oldest is dropped.
+        assert!(h.get(id_d).unwrap().image().unwrap().has_original());
+        assert!(h.get(id_c).unwrap().image().unwrap().has_original());
+        assert!(h.get(id_b).unwrap().image().unwrap().has_original());
+        assert!(!h.get(id_a).unwrap().image().unwrap().has_original());
+        let non_newest_bytes: usize = h.items()[1..]
+            .iter()
+            .filter_map(Clip::image)
+            .filter_map(ClipImage::packed)
+            .map(|p| p.bytes())
+            .sum();
+        assert!(non_newest_bytes <= FULL_BUDGET);
     }
 }

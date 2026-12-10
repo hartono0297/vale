@@ -164,7 +164,15 @@ fn known_cost(path: &Path) -> Option<u64> {
 fn write_sealed(dir: &Path, path: &Path, sealed: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension("bin.tmp");
-    if let Err(e) = std::fs::write(&tmp, sealed).and_then(|()| std::fs::rename(&tmp, path)) {
+    let res = (|| -> io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(sealed)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = res {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }

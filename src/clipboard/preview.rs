@@ -62,13 +62,13 @@ pub enum Source {
 /// `None` for a text, and for an image with no original in memory or in
 /// `originals` (its thumbnail is all there is). Runs on the UI thread: only
 /// checks whether the saved file exists.
-pub fn source(clip: &Clip, originals: &Path) -> Option<Source> {
+pub fn source(clip: &Clip, originals: Option<&Path>) -> Option<Source> {
     match &clip.data {
         ClipData::Image(img) => {
             if let Some(full) = img.full.clone() {
                 return Some(Source::Original(full));
             }
-            let path = originals::file(originals, img);
+            let path = originals::file(originals?, img);
             path.is_file().then_some(Source::Saved(path))
         }
         ClipData::Files(paths) => match paths.as_slice() {
@@ -254,7 +254,8 @@ mod tests {
         let dir = temp_dir("source");
         let raw = Original::Raw(Arc::new(vec![1, 2, 3]));
         let raw_clip = image_clip(true, 10, 10, Some(raw.clone()));
-        assert_eq!(source(&raw_clip, &dir), Some(Source::Original(raw)));
+        assert_eq!(source(&raw_clip, Some(&dir)), Some(Source::Original(raw.clone())));
+        assert_eq!(source(&raw_clip, None), Some(Source::Original(raw)));
 
         let packed = Original::Packed(Arc::new(Packed {
             head: vec![0; 40],
@@ -264,30 +265,32 @@ mod tests {
             layout: PngLayout::Bgra { w: 1, h: 1 },
         }));
         let packed_clip = image_clip(false, 1, 1, Some(packed.clone()));
-        assert_eq!(source(&packed_clip, &dir), Some(Source::Original(packed)));
+        assert_eq!(source(&packed_clip, Some(&dir)), Some(Source::Original(packed)));
 
         let thumb_only = image_clip(true, 10, 10, None);
-        assert_eq!(source(&thumb_only, &dir), None);
+        assert_eq!(source(&thumb_only, Some(&dir)), None);
 
-        // When a sealed original file exists for the card, source points to it.
+        // When a sealed original file exists for the card, source points to it
+        // only when persistence gave an originals folder.
         let saved_path = crate::clipboard::originals::file(&dir, thumb_only.image().unwrap());
         std::fs::write(&saved_path, b"sealed").unwrap();
-        assert_eq!(source(&thumb_only, &dir), Some(Source::Saved(saved_path)));
+        assert_eq!(source(&thumb_only, Some(&dir)), Some(Source::Saved(saved_path)));
+        assert_eq!(source(&thumb_only, None), None);
         // A card with an original in memory still prefers Source::Original over disk.
         let with_orig = image_clip(true, 10, 10, Some(Original::Raw(Arc::new(vec![9]))));
         assert_eq!(
-            source(&with_orig, &dir),
+            source(&with_orig, Some(&dir)),
             Some(Source::Original(Original::Raw(Arc::new(vec![9]))))
         );
 
         let one_file = files_clip(&[r"C:\pics\a.PNG"]);
         assert_eq!(
-            source(&one_file, &dir),
+            source(&one_file, Some(&dir)),
             Some(Source::File(PathBuf::from(r"C:\pics\a.PNG")))
         );
 
         let text = text_clip(ClipKind::Text, "halo");
-        assert_eq!(source(&text, &dir), None);
+        assert_eq!(source(&text, Some(&dir)), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
