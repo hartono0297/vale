@@ -910,6 +910,8 @@ pub enum PageLayout {
     PhoneRecv(PhoneRecvLayout),
     /// The image preview over the Shelf page.
     ShelfPreview(ShelfPreviewLayout),
+    /// The picture or text preview over the Clipboard page.
+    ClipPreview(ClipPreviewLayout),
     Devices(DevicesLayout),
     Arrange(ArrangeLayout),
     Record(RecordLayout),
@@ -2655,18 +2657,24 @@ pub fn clip_wheel_step(delta: i32, scroll: usize, max: usize) -> Option<usize> {
     Some((scroll as i64 + i64::from(rows)).clamp(0, max as i64) as usize)
 }
 
-/// The thumb of the Clipboard scrollbar for `n` cards, `rows` shown from row
-/// `scroll`; `None` when everything fits. It sits in the page's right margin,
-/// as high as the share of the rows that shows (never under 24 px).
-pub fn clip_scrollbar(list: Rect, n: usize, rows: usize, scroll: usize) -> Option<Rect> {
-    let max = clip_max_scroll(n, rows);
+/// The thumb of a right-margin scrollbar beside `list`, for `total` rows of
+/// which `rows` show from `scroll`; `None` when everything fits. It sits in the
+/// page's right margin, as high as the share of the rows that shows (never
+/// under 24 px).
+fn rows_scrollbar(list: Rect, total: usize, rows: usize, scroll: usize) -> Option<Rect> {
+    let max = total.saturating_sub(rows);
     if max == 0 {
         return None;
     }
-    let total = n.div_ceil(2) as f32;
-    let h = (list.h * rows as f32 / total).clamp(24.0, list.h);
+    let h = (list.h * rows as f32 / total as f32).clamp(24.0, list.h);
     let y = list.y + (list.h - h) * scroll.min(max) as f32 / max as f32;
     Some(rect(list.right() + 6.0, y, CLIP_SCROLLBAR_W, h))
+}
+
+/// The thumb of the Clipboard scrollbar for `n` cards, `rows` shown from row
+/// `scroll`; `None` when everything fits.
+pub fn clip_scrollbar(list: Rect, n: usize, rows: usize, scroll: usize) -> Option<Rect> {
+    rows_scrollbar(list, n.div_ceil(2), rows, scroll)
 }
 
 /// The scrollbar's width.
@@ -3563,6 +3571,48 @@ pub fn shelf_preview_layout(s: ShapeRect, strip: bool) -> ShelfPreviewLayout {
     let (l, r) = (left(s), right(s));
     let image = rect(l, body, r - l, (content_bottom(s) - body).max(0.0));
     ShelfPreviewLayout { back, title, image }
+}
+
+/// The line height of the Clipboard text preview.
+pub const CLIP_TEXT_LINE_H: f32 = 16.0;
+
+/// The Clipboard text preview's scroll window and right-margin thumb.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipTextLayout {
+    pub rows: usize,
+    pub total: usize,
+    pub scroll: usize,
+    pub scrollbar: Option<Rect>,
+}
+
+/// The Clipboard preview: the shelf preview's header and body box, plus the
+/// text scroll window when showing text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPreviewLayout {
+    pub frame: ShelfPreviewLayout,
+    pub text: Option<ClipTextLayout>,
+}
+
+/// `text`: the wrapped line count and the wanted scroll (clamped here); `None`
+/// for a picture.
+pub fn clip_preview_layout(
+    s: ShapeRect,
+    strip: bool,
+    text: Option<(usize, usize)>,
+) -> ClipPreviewLayout {
+    let frame = shelf_preview_layout(s, strip);
+    let text = text.map(|(total, wanted)| {
+        let rows = ((frame.image.h / CLIP_TEXT_LINE_H).floor() as usize).max(1);
+        let scroll = wanted.min(total.saturating_sub(rows));
+        let scrollbar = rows_scrollbar(frame.image, total, rows, scroll);
+        ClipTextLayout {
+            rows,
+            total,
+            scroll,
+            scrollbar,
+        }
+    });
+    ClipPreviewLayout { frame, text }
 }
 
 /// The Mixer page for `n` rows (at least one): rows of up to
@@ -4971,6 +5021,9 @@ pub fn regions(s: ShapeRect, layout: &PageLayout, strip: impl Into<StripKind>) -
             add(l.back, Hit::ShelfPreviewBack);
             add(l.image, Hit::ShelfPreviewImage);
         }
+        PageLayout::ClipPreview(l) => {
+            add(l.frame.back, Hit::ClipPreviewBack);
+        }
         PageLayout::Arrange(l) => {
             for (i, r) in l.chips.iter().enumerate() {
                 add(*r, Hit::ArrangeMonitor(i));
@@ -5431,6 +5484,18 @@ mod tests {
         out.push((
             "shelf preview".into(),
             PageLayout::ShelfPreview(shelf_preview_layout(s, strip)),
+        ));
+        out.push((
+            "clip preview image".into(),
+            PageLayout::ClipPreview(clip_preview_layout(s, strip, None)),
+        ));
+        out.push((
+            "clip preview short text".into(),
+            PageLayout::ClipPreview(clip_preview_layout(s, strip, Some((3, 0)))),
+        ));
+        out.push((
+            "clip preview long text".into(),
+            PageLayout::ClipPreview(clip_preview_layout(s, strip, Some((100, 10)))),
         ));
         for n in [0, 1, 3, crate::search::MAX_RESULTS] {
             out.push((
@@ -7719,6 +7784,59 @@ mod tests {
     }
 
     #[test]
+    fn clip_preview_layout_scrolls_a_long_text() {
+        for style in [Style::Pill, Style::Notch] {
+            let s = shape_for(style, ShapeKind::PanelTall);
+            for strip in [false, true] {
+                let tag = format!("{style:?} strip={strip}");
+                let long = clip_preview_layout(s, strip, Some((100, 999)));
+                let text = long.text.expect("long text layout");
+                let want_rows = (long.frame.image.h / CLIP_TEXT_LINE_H).floor() as usize;
+                assert_eq!(text.rows, want_rows, "{tag}");
+                assert_eq!(text.total, 100, "{tag}");
+                assert_eq!(text.scroll, 100 - want_rows, "{tag}");
+                let bar = text.scrollbar.expect("scrollbar for long text");
+                assert_eq!(bar.w, CLIP_SCROLLBAR_W, "{tag}");
+                assert!(bar.x > long.frame.image.right(), "{tag}: {bar:?}");
+                assert!(
+                    (bar.bottom() - long.frame.image.bottom()).abs() <= 0.5,
+                    "{tag}: bar={bar:?}, image={:?}",
+                    long.frame.image
+                );
+                if !strip {
+                    assert!(text.rows >= 22, "{tag}: rows={}", text.rows);
+                }
+
+                let short = clip_preview_layout(s, strip, Some((3, 5)));
+                let short_text = short.text.expect("short text layout");
+                assert_eq!(short_text.scroll, 0, "{tag}");
+                assert_eq!(short_text.scrollbar, None, "{tag}");
+
+                let pic = clip_preview_layout(s, strip, None);
+                assert_eq!(pic.text, None, "{tag}");
+            }
+        }
+    }
+
+    #[test]
+    fn clip_preview_takes_clicks_on_its_back_button_only() {
+        for style in [Style::Pill, Style::Notch] {
+            let s = shape_for(style, ShapeKind::PanelTall);
+            for strip in [false, true] {
+                for text in [None, Some((100, 10))] {
+                    let layout = PageLayout::ClipPreview(clip_preview_layout(s, strip, text));
+                    let hits: Vec<Hit> = regions(s, &layout, strip)
+                        .into_iter()
+                        .map(|r| r.hit)
+                        .filter(|h| !matches!(h, Hit::Strip | Hit::OpenSettings))
+                        .collect();
+                    assert_eq!(hits, [Hit::ClipPreviewBack]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_copy_hit_exists_only_over_a_live_code() {
         use crate::config::PhoneNet;
         use crate::model::PhoneStage;
@@ -8367,6 +8485,10 @@ mod tests {
                 }
             }
             PageLayout::ShelfPreview(l) => drawn.extend([l.back, l.title, l.image]),
+            PageLayout::ClipPreview(l) => {
+                drawn.extend([l.frame.back, l.frame.title, l.frame.image]);
+                drawn.extend(l.text.as_ref().and_then(|t| t.scrollbar));
+            }
             PageLayout::Shelf(l) => {
                 drawn.push(l.header);
                 drawn.push(l.phone);
