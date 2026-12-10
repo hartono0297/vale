@@ -1763,6 +1763,7 @@ impl App {
                     | Event::Toast(_)
                     | Event::ClipPacked { .. }
                     | Event::ShelfDecoded { .. }
+                    | Event::ClipPreviewReady { .. }
                     | Event::Update(_)
                     | Event::Rec(..)
                     | Event::Screen(..)
@@ -1881,6 +1882,10 @@ impl App {
                 }
                 Event::ShelfDecoded { key, preview, thumb } => {
                     self.on_shelf_decoded(&key, preview, thumb, now);
+                    continue;
+                }
+                Event::ClipPreviewReady { id, thumb } => {
+                    self.on_clip_preview_ready(id, thumb);
                     continue;
                 }
                 // The self-update's workers: `App` decides what shows.
@@ -2229,8 +2234,8 @@ impl App {
             Under::Island(hit) => Some(hit),
             Under::Halo | Under::Off => return RightClick::Done,
         };
-        if self.clip_right_click(hit.as_ref()) {
-            return RightClick::Done;
+        if let Some(rc) = self.clip_right_click(hit.as_ref()) {
+            return rc;
         }
         let shelf_path = |i: usize| self.shelf.shelf.get(i).map(PathBuf::from);
         if let Some(i) =
@@ -4554,6 +4559,9 @@ impl App {
         // The sleep clock follows mouse and keyboard input anywhere on the PC.
         self.fold_pc_input(now);
         self.sync_lyrics(now);
+        if clip::preview_gone(self.state.clip_preview(), &self.clip.history) {
+            self.apply(Event::ClipPreview(None), now);
+        }
         // A busy toast's logo beside the lyric line: the width, the box and
         // the scroll plan are worked out with it. After `sync_lyrics`, whose
         // `LyricsReady` may change the view the slot is read from; before
@@ -4876,6 +4884,7 @@ impl App {
         self.captions_card_sync();
         self.sync_settings();
         self.tip_check();
+        self.drop_unused_clip_preview();
     }
 
     fn animating(&self) -> bool {
@@ -7084,6 +7093,7 @@ impl App {
             self.eyes_morph = false;
             // The panel that was closing is gone with its morph.
             self.leaving = None;
+            self.drop_unused_clip_preview();
             if self.state.toast_slot().is_none() {
                 self.slot_keep = None;
             }
@@ -7842,6 +7852,7 @@ impl App {
             return;
         }
         let over = client && self.renderer.over_cli_output(pt.x as f32, pt.y as f32);
+        let over_clip_preview = client && self.renderer.over_clip_preview(pt.x as f32, pt.y as f32);
         let over_clips = client && self.renderer.over_clip_list(pt.x as f32, pt.y as f32);
         let over_devices = client && self.renderer.over_devices_list(pt.x as f32, pt.y as f32);
         let over_notifs = client && self.renderer.over_notif_list(pt.x as f32, pt.y as f32);
@@ -7862,6 +7873,24 @@ impl App {
             self.redraw_cli();
         } else if let Some(row) = self.mixer_row_under(client, &pt) {
             self.mixer_wheel(delta, row);
+        } else if self.state.view() == View::Panel(Page::Clipboard)
+            && match clip::clip_preview_wheel(
+                self.state.clip_preview().is_some(),
+                over_clip_preview,
+                self.tip_in_flux(),
+            ) {
+                clip::ClipPreviewWheel::Scroll => {
+                    let lines = (delta * WHEEL_LINES / 120).clamp(-60, 60);
+                    let lines = if lines == 0 { delta.signum() } else { lines };
+                    self.clip_preview_scroll(-lines);
+                    true
+                }
+                clip::ClipPreviewWheel::Spend => true,
+                clip::ClipPreviewWheel::Pass => false,
+            }
+        {
+            // The preview spent the notch (scrolled text, or held it over a
+            // picture or while the panel is moving).
         } else if over_clips
             && self.state.view() == View::Panel(Page::Clipboard)
             && self.clip_wheel(delta)
@@ -8883,6 +8912,7 @@ impl App {
         let search_text = search_field.map(CliInput::text).unwrap_or_default();
         let search_selection = search_field.map_or((0, 0), CliInput::selection);
         let search_open = state.search_open();
+        let clip_preview_id = leaving.map_or_else(|| state.clip_preview(), |s| s.clip_preview);
         let clip = clip::clip_view(
             &self.clip,
             self.config.clipboard.enabled,
@@ -8890,6 +8920,7 @@ impl App {
             search_sel,
             clip_focused,
             state.clip_armed(),
+            clip_preview_id,
         );
         let notif =
             notif_page::notif_view(&self.notif, self.config.notifications, state.notif_armed());
@@ -10663,6 +10694,8 @@ enum RightClick {
     RecRowMenu(usize),
     /// The "Tanda tangani" / "Pratinjau gambar" menu opens for this shelf card.
     ShelfMenu(usize),
+    /// The "Pratinjau gambar" / "Pratinjau teks" menu opens for this clipboard card.
+    ClipMenu(u64),
 }
 
 /// The note whose card a right-click at `hit` is on, on the Notes page.
@@ -11536,6 +11569,31 @@ fn open_shelf_card_menu(hwnd: HWND, i: usize) {
                 }
             }
         }
+    });
+}
+
+/// The clipboard card menu: one item ("Pratinjau gambar" or "Pratinjau teks").
+/// Modal like `open_shelf_card_menu`, holding the panel open (`Event::MenuOpen`)
+/// and opening the preview before releasing it so Hover mode keeps the panel.
+fn open_clip_card_menu(hwnd: HWND, id: u64) {
+    if MENU_OPEN.get() {
+        return;
+    }
+    let Some(kind) = with_app(|app| app.clip_preview_kind(id)).flatten() else {
+        return;
+    };
+    let label = clip::clip_menu_label(kind);
+    MENU_OPEN.set(true);
+    with_app(|app| app.apply_now(Event::MenuOpen(true)));
+    let chosen = tray::card_menu(hwnd, &[label]);
+    MENU_OPEN.set(false);
+    with_app(|app| {
+        if chosen == Some(0)
+            && let Some(kind) = app.clip_preview_kind(id)
+        {
+            app.clip_preview_open(id, kind);
+        }
+        app.apply_now(Event::MenuOpen(false));
     });
 }
 
@@ -12592,6 +12650,7 @@ unsafe extern "system" fn wnd_proc(
                 Some(RightClick::NoteMenu(id)) => open_note_card_menu(hwnd, &id),
                 Some(RightClick::RecRowMenu(i)) => open_rec_row_menu(hwnd, i),
                 Some(RightClick::ShelfMenu(i)) => open_shelf_card_menu(hwnd, i),
+                Some(RightClick::ClipMenu(id)) => open_clip_card_menu(hwnd, id),
                 Some(RightClick::Done) => {}
             }
             LRESULT(0)

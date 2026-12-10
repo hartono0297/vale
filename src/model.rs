@@ -741,6 +741,12 @@ pub enum Event {
         preview: bool,
         thumb: Option<std::sync::Arc<Thumb>>,
     },
+    /// A worker loaded (or failed to load) the preview picture of clipboard
+    /// card `id`. `App` keeps it; the reducer ignores it.
+    ClipPreviewReady {
+        id: u64,
+        thumb: Option<std::sync::Arc<Thumb>>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
