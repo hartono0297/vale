@@ -55,56 +55,32 @@ follow it for every worker command.
 
 ### The Orca flow
 
-1. **Planner.** For a new code-change task, the main chat (the orchestrator)
-   starts a planner worker right away, without asking me, and tells me in one
-   line which tab it is: `--agent claude --model claude-opus-5-5 --effort high
-   --keep-open --worktree new-child --name <short-name>`. The brief holds my
-   request in my own words plus what it needs from the chat, and says: "You were
-   started by the orchestrator to brainstorm and plan this task with the user in
-   this chat. Follow steps 1 and 2 of 'Every code change goes through
-   Superpowers' in AGENTS.md. Skip 'Session start'. Do not implement and do not
-   start workers. When the user approves the plan, commit the spec and the plan
-   on your branch and report with `worker_done`: the plan path, your branch, the
-   plan's tasks with their dependencies, and that the user approved." I talk to
-   the planner in its tab; follow-ups about that task go to it with
-   `orchestration send`.
-2. **Gate.** The orchestrator turns the plan's tasks into Orca tasks with their
-   dependencies, all behind one decision gate ("plan approved"). It resolves the
-   gate only when the planner's report says I approved the plan. Nothing is
-   coded before that.
-3. **Coding.** One coding worker per task: `--agent antigravity --model
-   gemini-4-neon --effort high --worktree new-child --name <task> --base-branch
-   <planner branch>`. Tasks with no open dependency run in parallel (about 4 at
-   once); a task starts once the tasks it depends on are merged into the planner
-   branch. Each brief holds the task from the plan, the files it may touch, and:
-   test first, run only the test filters for what it touches (not the full
-   suite), `systematic-debugging` for failures, `verification-before-completion`,
-   commit, then report the evidence with `worker_done`.
-4. **Review.** After each task, a review worker (`--agent claude --model
-   claude-opus-5-5 --effort high`) reviews that task's commits read-only with
-   `requesting-code-review`. Findings go back to the coding worker with
-   `orchestration send`. Once a task is clean, the orchestrator merges its branch
-   into the planner branch. After the last task, one more Claude Opus high review
-   covers the whole planner branch.
-5. **Finish.** The orchestrator merges the planner branch into `main` locally and
-   runs steps 4 to 6 of "Every code change goes through Superpowers".
+Inside Orca, follow the global Orca rules in `~/.claude/ORCA.md` (planner
+worker, plan-approved gate, Antigravity coding workers, Claude review workers,
+models, cleanup). For this project:
+
+- The planner follows steps 1 and 2 of "Every code change goes through
+  Superpowers" and skips "Session start".
+- Coding workers run only the `cargo test --locked <filter>` filters for what
+  they touch, not the full suite.
+- Finish means steps 4 to 6 of "Every code change goes through Superpowers":
+  merge locally into `main`, docs, push (pre-approved), cleanup.
 
 ## Models
 
-| Role | Orca | Claude Code |
-|---|---|---|
-| Orchestrator (main chat) | Claude Opus 5.5, effort high | Claude Opus 5.5, effort high |
-| Brainstorming and planning | planner worker: Claude Opus 5.5, high | the new session itself: Claude Opus 5.5, high |
-| Coding, bug fixing | Antigravity `gemini-4-neon`, effort high | Superpowers' own "Model Selection" rules |
-| Task review and final review | review worker: Claude Opus 5.5, high | Superpowers rules; the final whole-branch review uses Opus |
+Inside Orca the models come from `~/.claude/ORCA.md`. In Claude Code:
 
-- Effort high for Claude sessions comes from `.claude/settings.json`
-  (`modelSettings`). Orca passes the effort picked in its chat (`--effort`),
-  which beats that file. If `CLAUDE_EFFORT` (or the session's `--effort`) is not
-  `high`, tell me once in one line so I can pick "High" in Orca's chat.
-- Always name the model explicitly when spawning a subagent or a worker. If a
-  model cannot be selected (for example `model_not_found`), say so and ask
-  before falling back to another model.
+| Role | Model |
+|---|---|
+| Main session | Claude Opus 5.5, effort high |
+| Brainstorming and planning | the new session itself: Claude Opus 5.5, effort high |
+| Coding, bug fixing | Superpowers' own "Model Selection" rules |
+| Final whole-branch review | Opus |
+
+- Effort high comes from `.claude/settings.json` (`modelSettings`).
+- Always name the model explicitly when spawning a subagent. If a model cannot
+  be selected (for example `model_not_found`), say so and ask before falling
+  back to another model.
 
 ## Clean up worktrees once they are pushed
 
@@ -119,10 +95,8 @@ and branch:
   (such as `target/`) blocks it, delete that folder first.
 - `git branch -d` its branch and the tool's own `worktree-<folder>` branch,
   never `-D`. Then `git worktree prune`.
-- Inside Orca, run `orca workspace cleanup preview` first, then remove each
-  worktree Orca made with `orca worktree rm --worktree <selector>
-  --delete-branch` (it deletes the branch only when it can prove it merged),
-  never `--force`. The link rule above comes first here too.
+- Inside Orca, worktrees Orca made are removed with the cleanup in
+  `~/.claude/ORCA.md`; the link rule above comes first there too.
 - Skip anything not merged into `main`, with changes, or still used by a running
   session, and report it (path, branch, why). Report what was removed and
   roughly how much space it freed.
@@ -133,7 +107,8 @@ The main session only takes tasks in; the thinking happens elsewhere. When I giv
 a new code-change task (new feature, bug fix, refactor), do not brainstorm or
 plan it here. Start a new session for it right away, without asking me first,
 and tell me in one line which session it is. Inside Orca the new session is the
-planner worker of "The Orca flow"; the rest of this section is for Claude Code.
+planner worker from `~/.claude/ORCA.md`; the rest of this section is for Claude
+Code.
 
 - Start it with `start_session`, context `fresh`. If this session has no
   `start_session` tool, use `spawn_task` instead (the Claude desktop app shows it
