@@ -28,10 +28,10 @@ Run 7 of the v3.1 plan (Keputusan #5). Code in `src/clipboard/` (pure:
   opaque) is made straight from the DIB on the UI thread: cheap, no full
   decode. All thumbnails together stay under 4 MB (memory and file): the
   oldest unpinned image entries go first. The original DIB is kept in memory
-  only, within 16 MB counted in compressed bytes (oldest images lose theirs
-  first; see "Originals packed in memory").
-  **A restored image (after a restart) copies back at thumbnail size**: the
-  file never holds full-size pixels.
+  within 16 MB counted in compressed bytes (oldest images lose theirs
+  first; see "Originals packed in memory") and, with "Simpan setelah restart" on,
+  in its own sealed file, so a restored image copies back at full size
+  ([[clipboard-originals-on-disk]], 2026-12-10).
   "Screenshot · W × H" when only bitmap formats were on the clipboard,
   else "Gambar · W × H". `clip_image_arrived` hands a new image to the
   screenshot preview ([[screenshot-preview]]).
@@ -194,8 +194,8 @@ auto-copy was on (`OwnCopy.managed`) do not take the normal `ingest` path:
 `ClipImage.full` is an `Original`: `Raw` (the CF_DIB as the clipboard gave it)
 or `Packed` (`store::Packed`: `head` = the DIB bytes before the pixels,
 `png` = the pixel array as PNG, `tail` = any bytes after it, `raw_len`, and the
-`PngLayout` used). Memory only, as before: `persist` still writes no originals
-(DICB v1 unchanged). `FULL_BUDGET` is 16 MB, counted in the bytes an original
+`PngLayout` used). The history file holds no originals (DICB v1 unchanged); since
+2026-12-10 they have files of their own ([[clipboard-originals-on-disk]]). `FULL_BUDGET` is 16 MB, counted in the bytes an original
 takes (a packed one counts head + png + tail).
 
 - **Newest image rule.** The newest *image* entry (the first entry whose data

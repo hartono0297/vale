@@ -534,3 +534,14 @@ and `chacha20`):
 | 8d91f4e (after the merge) | 6,541,312 (+12,288, +12.0 KiB, +0.19 %) |
 
 No new crate or `windows` feature.
+
+## Clipboard originals and zoom (2026-12-10)
+
+`cargo build --release --locked`, same target dir, [[clipboard-originals-on-disk]]:
+
+| Build | Bytes |
+|---|---|
+| 8d91f4e (the code on `main` before) | 6,541,312 |
+| 91ca0af (after the merge) | 6,569,984 (+28,672, +28.0 KiB, +0.44 %) |
+
+No new crate or `windows` feature.

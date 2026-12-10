@@ -32,8 +32,8 @@ only). Spec `docs/superpowers/specs/2026-11-12-clip-image-drag-design.md`.
   real alpha is kept. `pack::encode_png` (the pack encoder, generalised) writes
   it with WIC on the UI thread. Live: a 4K card was on disk well under 300 ms
   after the threshold.
-- **Thumbnail-only cards** (restored after a restart, or the budget dropped the
-  original) drag their small picture; after an accepted drop the notch shows
+- **Thumbnail-only cards** (no original in memory nor, since 2026-12-10, in
+  [[clipboard-originals-on-disk]]) drag their small picture; after an accepted drop the notch shows
   "Ditarik" with the copy notice's "pratinjau kecil" body. An unpack failure
   that falls back to the thumbnail counts as small too (`drag::full_size`).
 - **History untouched.** No bump, no `set_raw`, no save.

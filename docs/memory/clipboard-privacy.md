@@ -29,6 +29,9 @@ Rules behind [[clipboard-history]].
   `ClipSnapshot` fakes to the pure `ingest`; the demo builds its cards from
   fixed data (`demo_clips`, a fixed "now"). The file tests use a folder under
   `target/test-tmp/`, never `%APPDATA%`.
+- **Originals on disk are sealed too** (2026-12-10): `clipboard-images\`, only with
+  "Simpan setelah restart" on, each file gone with its card
+  ([[clipboard-originals-on-disk]]).
 
 Listed in [[index]].
 
