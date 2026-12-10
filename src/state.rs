@@ -2768,6 +2768,7 @@ impl IslandState {
             | Hit::ClipDelete(_)
             | Hit::ClipClear
             | Hit::ClipPreviewBack
+            | Hit::ClipPreviewImage
                 if self.view() != View::Panel(Page::Clipboard) => {}
             // The first click arms; a second within `CLEAN_CONFIRM` clears.
             Hit::ClipClear => match self.clip_armed.take() {
@@ -2777,6 +2778,11 @@ impl IslandState {
                 _ => self.clip_armed = Some(now + CLEAN_CONFIRM),
             },
             Hit::ClipPreviewBack => self.clip_preview = None,
+            Hit::ClipPreviewImage => {
+                if self.clip_preview.is_some() {
+                    effects.push(Effect::Clip(ClipAction::PreviewZoom));
+                }
+            }
             Hit::ClipSearch => effects.push(Effect::FocusClipSearch),
             Hit::ClipCard(id) => effects.push(Effect::Clip(ClipAction::Copy(id))),
             Hit::ClipPin(id) => effects.push(Effect::Clip(ClipAction::TogglePin(id))),
@@ -13201,5 +13207,21 @@ mod tests {
         s.apply(Event::Fullscreen(true), t0);
         assert_eq!(s.clip_preview(), None);
         assert_eq!(s.view(), View::Hidden);
+    }
+
+    #[test]
+    fn clip_zoom_click_keeps_the_preview_open() {
+        let t0 = Instant::now();
+        let mut s = st();
+        open_on(&mut s, Page::Clipboard, t0);
+        s.apply(Event::ClipPreview(Some(7)), t0);
+        assert_eq!(
+            s.apply(Event::Click(Hit::ClipPreviewImage), t0),
+            vec![Effect::Clip(ClipAction::PreviewZoom)]
+        );
+        assert_eq!(s.clip_preview(), Some(7));
+
+        open_on(&mut s, Page::Notes, t0);
+        assert!(s.apply(Event::Click(Hit::ClipPreviewImage), t0).is_empty());
     }
 }

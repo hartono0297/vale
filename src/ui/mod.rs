@@ -2,6 +2,7 @@ pub mod app_icon;
 pub mod card_surface;
 pub mod cat_style;
 pub mod cli_input;
+pub mod clip_zoom;
 pub mod device_menu;
 pub mod quality_menu;
 pub mod dirty;

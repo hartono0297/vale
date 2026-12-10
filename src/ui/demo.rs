@@ -213,9 +213,9 @@
 //! a drawn thumbnail and three made-up file names; never the real clipboard.
 //!
 //! The Clipboard card preview's scenes (`clipboard-preview-image`,
-//! `clipboard-preview-small`, `clipboard-preview-text`,
-//! `clipboard-preview-code`) draw the tall panel with generated gradients or
-//! fixed text; never the real clipboard.
+//! `clipboard-preview-strip`, `clipboard-preview-small`,
+//! `clipboard-preview-text`, `clipboard-preview-code`) draw the tall panel
+//! with generated gradients or fixed text; never the real clipboard.
 //!
 //! The cleaner's scenes (`cleaner`, `cleaner-confirm`, `cleaner-done`)
 //! use fixed sizes and never start the scanner or the cleaner. Its Mole
@@ -331,8 +331,8 @@ use super::glass::{
 use super::glass_policy;
 use super::notch_fill::{self, fill_alpha};
 use super::render::{
-    CleanerView, CliView, ClipNoticeView, ClipPreviewBody, ClipPreviewView, ClipView, DevicesView,
-    FolderMenuView, Frame, MoleView, RecFrame, RecordView, VideoThumbView,
+    CleanerView, CliView, ClipNoticeView, ClipPicture, ClipPreviewBody, ClipPreviewView, ClipView,
+    DevicesView, FolderMenuView, Frame, MoleView, RecFrame, RecordView, VideoThumbView,
     DigitFx, NoticeCloseView, NotifView, PlayFrame, Progress, Renderer, RobotFrame, SearchView, SheetKind, ShotView,
     ShelfPreviewView, SystemView, ToastBadgeView, ToastLogoView,
 };
@@ -578,6 +578,8 @@ enum ClipDemo {
     Armed,
     /// Card preview of a full-size screenshot (1024 x 576 gradient).
     PreviewImage,
+    /// Card preview of a wide screenshot strip, opened enlarged at the left.
+    PreviewStrip,
     /// Card preview with only the kept thumbnail (184 x 104 gradient).
     PreviewSmall,
     /// Card preview of a long prose text, scrolled down 5 lines.
@@ -915,6 +917,7 @@ const fn clipboard(name: &'static str, which: ClipDemo) -> Scene {
         kind: if matches!(
             which,
             ClipDemo::PreviewImage
+                | ClipDemo::PreviewStrip
                 | ClipDemo::PreviewSmall
                 | ClipDemo::PreviewText
                 | ClipDemo::PreviewCode
@@ -1691,7 +1694,7 @@ const fn arrange_page(name: &'static str, which: ArrangeDemo) -> Scene {
     }
 }
 
-const SCENES: [Scene; 260] = [
+const SCENES: [Scene; 261] = [
     Scene {
         name: "idle",
         kind: ShapeKind::Idle,
@@ -2169,6 +2172,7 @@ const SCENES: [Scene; 260] = [
     clipboard("clipboard-long", ClipDemo::Long),
     clipboard("clipboard-armed", ClipDemo::Armed),
     clipboard("clipboard-preview-image", ClipDemo::PreviewImage),
+    clipboard("clipboard-preview-strip", ClipDemo::PreviewStrip),
     clipboard("clipboard-preview-small", ClipDemo::PreviewSmall),
     clipboard("clipboard-preview-text", ClipDemo::PreviewText),
     clipboard("clipboard-preview-code", ClipDemo::PreviewCode),
@@ -4327,7 +4331,12 @@ struct DemoClipPreview {
 }
 
 enum DemoClipPreviewBody {
-    Image(crate::shelf_thumbs::PreviewState),
+    Image {
+        state: crate::shelf_thumbs::PreviewState,
+        full: Option<std::sync::Arc<crate::clipboard::image::Thumb>>,
+        zoom: Option<(f32, f32)>,
+        clickable: bool,
+    },
     Text {
         text: String,
         mono: bool,
@@ -4341,7 +4350,17 @@ impl DemoClipPreview {
             id: self.id,
             title: &self.title,
             body: match &self.body {
-                DemoClipPreviewBody::Image(state) => ClipPreviewBody::Image(state),
+                DemoClipPreviewBody::Image {
+                    state,
+                    full,
+                    zoom,
+                    clickable,
+                } => ClipPreviewBody::Image(ClipPicture {
+                    state,
+                    full: full.as_ref(),
+                    zoom: *zoom,
+                    clickable: *clickable,
+                }),
                 DemoClipPreviewBody::Text { text, mono, scroll } => ClipPreviewBody::Text {
                     text,
                     mono: *mono,
@@ -4358,26 +4377,43 @@ fn demo_clip_preview(which: ClipDemo) -> Option<DemoClipPreview> {
         ClipDemo::PreviewImage => Some(DemoClipPreview {
             id: 901,
             title: crate::i18n::clip_image_meta(lang, true, 1920, 1080),
-            body: DemoClipPreviewBody::Image(crate::shelf_thumbs::PreviewState::Ready(
-                std::sync::Arc::new(demo_gradient(
-                    1024,
-                    576,
+            body: DemoClipPreviewBody::Image {
+                state: crate::shelf_thumbs::PreviewState::Ready(std::sync::Arc::new(
+                    demo_gradient(1024, 576, [0x2F, 0x6B, 0xC9], [0xF0, 0x9A, 0x4B]),
+                )),
+                full: None,
+                zoom: None,
+                clickable: true,
+            },
+        }),
+        ClipDemo::PreviewStrip => Some(DemoClipPreview {
+            id: 905,
+            title: crate::i18n::clip_image_meta(lang, true, 1676, 317),
+            body: DemoClipPreviewBody::Image {
+                state: crate::shelf_thumbs::PreviewState::Ready(std::sync::Arc::new(
+                    demo_gradient(1024, 194, [0x2F, 0x6B, 0xC9], [0xF0, 0x9A, 0x4B]),
+                )),
+                full: Some(std::sync::Arc::new(demo_gradient(
+                    1676,
+                    317,
                     [0x2F, 0x6B, 0xC9],
                     [0xF0, 0x9A, 0x4B],
-                )),
-            )),
+                ))),
+                zoom: Some((0.0, 0.0)),
+                clickable: true,
+            },
         }),
         ClipDemo::PreviewSmall => Some(DemoClipPreview {
             id: 902,
-            title: crate::i18n::clip_image_small(lang, true),
-            body: DemoClipPreviewBody::Image(crate::shelf_thumbs::PreviewState::Ready(
-                std::sync::Arc::new(demo_gradient(
-                    184,
-                    104,
-                    [0x2F, 0x6B, 0xC9],
-                    [0xF0, 0x9A, 0x4B],
+            title: crate::i18n::clip_small_title(lang, true),
+            body: DemoClipPreviewBody::Image {
+                state: crate::shelf_thumbs::PreviewState::Ready(std::sync::Arc::new(
+                    demo_gradient(184, 104, [0x2F, 0x6B, 0xC9], [0xF0, 0x9A, 0x4B]),
                 )),
-            )),
+                full: None,
+                zoom: None,
+                clickable: false,
+            },
         }),
         ClipDemo::PreviewText => {
             let text = (1..=40)
@@ -4440,6 +4476,7 @@ fn clip_view<'a>(
     let mut view = match which {
         ClipDemo::Design
         | ClipDemo::PreviewImage
+        | ClipDemo::PreviewStrip
         | ClipDemo::PreviewSmall
         | ClipDemo::PreviewText
         | ClipDemo::PreviewCode => ClipView {

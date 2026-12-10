@@ -45,7 +45,9 @@ use crate::ui::cli_input::{CliInput, Key as InputKey};
 use crate::ui::editor;
 use crate::ui::geometry::{ShapeKind, shape_for};
 use crate::ui::panel_layout::{clip_max_scroll, clip_rows, clip_scroll_to, clip_wheel_step};
-use crate::ui::render::{ClipNoticeView, ClipPreviewBody, ClipPreviewView, ClipView};
+use crate::ui::render::{
+    ClipNoticeView, ClipPicture, ClipPreviewBody, ClipPreviewView, ClipView,
+};
 
 /// One-shot: the clipboard was busy; read it again. (17 and 18 are the
 /// System page's timers in `app`.)
@@ -188,7 +190,12 @@ impl ClipPreview {
 
     fn view(&self) -> ClipPreviewView<'_> {
         let body = match &self.body {
-            PreviewBody::Image(state) => ClipPreviewBody::Image(state),
+            PreviewBody::Image(state) => ClipPreviewBody::Image(ClipPicture {
+                state,
+                full: None,
+                zoom: None,
+                clickable: false,
+            }),
             PreviewBody::Text { text, mono, scroll } => ClipPreviewBody::Text {
                 text,
                 mono: *mono,
@@ -828,6 +835,7 @@ impl App {
     pub(super) fn perform_clip(&mut self, action: ClipAction) -> Option<Event> {
         match action {
             ClipAction::ClearUnpinned => self.clip_clear_unpinned(),
+            ClipAction::PreviewZoom => {}
             ClipAction::Copy(id) => return self.copy_clip(id, false),
             ClipAction::CopyPlain(id) => return self.copy_clip(id, true),
             ClipAction::TogglePin(id) => {
