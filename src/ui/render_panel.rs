@@ -4196,8 +4196,8 @@ impl Renderer {
         match view.body {
             ClipPreviewBody::Image(pic) => {
                 let lang = i18n::lang();
-                let heading = if pic.clickable {
-                    let hint = text(
+                let hint = pic.clickable.then(|| {
+                    let label = text(
                         lang,
                         if pic.zoom.is_some() {
                             Key::ClipZoomOut
@@ -4205,14 +4205,16 @@ impl Renderer {
                             Key::ClipZoomIn
                         },
                     );
-                    std::borrow::Cow::Owned(format!("{} · {hint}", view.title))
-                } else {
-                    std::borrow::Cow::Borrowed(view.title)
-                };
+                    let tw = self.text_width(view.title, &self.fonts.heading).ceil();
+                    let hw = self.text_width(label, &self.fonts.small).ceil();
+                    let (title_box, hint_box) = clip_zoom_head_boxes(l.frame.title, tw, hw);
+                    (label, title_box, hint_box)
+                });
+                let title_box = hint.map_or(l.frame.title, |(_, t, _)| t);
                 let key = format!("clip:{}", view.id);
                 if let (Some(look), PreviewState::Ready(thumb)) = (pic.zoom, pic.state) {
                     self.paint_phone_back(l.frame.back);
-                    self.heading(&heading, l.frame.title);
+                    self.heading(view.title, title_box);
                     let shown = pic.full.unwrap_or(thumb);
                     if let Some(bitmap) = self.shelf_preview_bitmap(&key, shown).ok().flatten() {
                         let at = clip_zoom::place(
@@ -4246,13 +4248,26 @@ impl Renderer {
                         );
                     }
                 } else {
+                    let frame = ShelfPreviewLayout {
+                        title: title_box,
+                        ..l.frame.clone()
+                    };
                     self.paint_shelf_preview(
-                        &l.frame,
+                        &frame,
                         ShelfPreviewView {
-                            name: &heading,
+                            name: view.title,
                             state: pic.state,
                             key: &key,
                         },
+                    );
+                }
+                if let Some((label, _, hint_box)) = hint {
+                    self.text_colored(
+                        label,
+                        &self.fonts.small,
+                        hint_box,
+                        self.palette.secondary,
+                        1.0,
                     );
                 }
             }
@@ -6431,6 +6446,27 @@ fn primary_icon(status: PomoStatus) -> Icon {
         PomoStatus::Running { .. } => Icon::Pause,
         PomoStatus::Idle | PomoStatus::Ready | PomoStatus::Paused { .. } => Icon::Play,
     }
+}
+
+/// Gap between the Clipboard picture preview's title and its click hint.
+const CLIP_ZOOM_HINT_GAP: f32 = 10.0;
+
+/// Splits the preview's title box into `(title, hint)` so the click hint is
+/// never trimmed: a short title keeps its width with the hint right behind it
+/// after `CLIP_ZOOM_HINT_GAP`, and a long title is shortened so the hint stays
+/// whole inside `area`.
+pub(super) fn clip_zoom_head_boxes(area: Rect, title_w: f32, hint_w: f32) -> (Rect, Rect) {
+    let hw = hint_w.max(0.0).min(area.w);
+    let max_title = (area.w - CLIP_ZOOM_HINT_GAP - hw).max(0.0);
+    let tw = title_w.max(0.0).min(max_title);
+    let title = Rect { w: tw, ..area };
+    let hx = (area.x + tw + CLIP_ZOOM_HINT_GAP).min(area.right() - hw);
+    let hint = Rect {
+        x: hx,
+        w: hw,
+        ..area
+    };
+    (title, hint)
 }
 
 #[cfg(test)]
@@ -8709,5 +8745,57 @@ mod tests {
             }
         }
         i18n::set_lang(Lang::Id);
+    }
+
+    #[test]
+    fn clip_zoom_hint_is_never_cut() {
+        let area = Rect {
+            x: 80.0,
+            y: 20.0,
+            w: 450.0,
+            h: 28.0,
+        };
+        let (title, hint) = clip_zoom_head_boxes(area, 180.0, 80.0);
+        assert_eq!(
+            title,
+            Rect {
+                x: 80.0,
+                y: 20.0,
+                w: 180.0,
+                h: 28.0,
+            }
+        );
+        assert_eq!(
+            hint,
+            Rect {
+                x: 270.0,
+                y: 20.0,
+                w: 80.0,
+                h: 28.0,
+            }
+        );
+        assert!(hint.right() < area.right());
+
+        let (title, hint) = clip_zoom_head_boxes(area, 500.0, 80.0);
+        assert_eq!(
+            title,
+            Rect {
+                x: 80.0,
+                y: 20.0,
+                w: 360.0,
+                h: 28.0,
+            }
+        );
+        assert_eq!(
+            hint,
+            Rect {
+                x: 450.0,
+                y: 20.0,
+                w: 80.0,
+                h: 28.0,
+            }
+        );
+        assert!(hint.x >= title.right() + 10.0);
+        assert!(hint.x >= area.x && hint.right() <= area.right());
     }
 }

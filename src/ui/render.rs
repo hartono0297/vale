@@ -12537,4 +12537,39 @@ mod tests {
             pixel(&whole, left_outside),
         );
     }
+
+    #[test]
+    fn clip_zoom_hint_fits_for_every_font_and_language() {
+        let mut r = renderer();
+        let title = "Screenshot · 1920 × 1080";
+        for ui in [UiFont::Sans, UiFont::Mono] {
+            r.set_ui_font(ui).expect("set ui font");
+            for style in [Style::Pill, Style::Notch] {
+                let s = shape_for(style, ShapeKind::PanelTall);
+                let area = crate::ui::panel_layout::clip_preview_layout(s, false, None)
+                    .frame
+                    .title;
+                let tw = r.text_width(title, &r.fonts.heading).ceil();
+                for lang in [i18n::Lang::Id, i18n::Lang::En] {
+                    for key in [Key::ClipZoomIn, Key::ClipZoomOut] {
+                        let hint = i18n::text(lang, key);
+                        let hw_raw = r.text_width(hint, &r.fonts.small);
+                        let (title_box, hint_box) =
+                            panel::clip_zoom_head_boxes(area, tw, hw_raw.ceil());
+                        let tag = format!("{ui:?} {style:?} {lang:?} {key:?}");
+                        assert!(hint_box.w >= hw_raw, "{tag}: {hint_box:?} < {hw_raw}");
+                        assert!(
+                            hint_box.x >= area.x && hint_box.right() <= area.right(),
+                            "{tag}: {hint_box:?} outside {area:?}"
+                        );
+                        assert!(
+                            hint_box.x >= title_box.right() + 10.0 - 1e-4,
+                            "{tag}: {title_box:?} overlaps {hint_box:?}"
+                        );
+                        assert!(title_box.w > 0.0, "{tag}: empty title box");
+                    }
+                }
+            }
+        }
+    }
 }

@@ -114,4 +114,21 @@ mod tests {
         let b = place((1676, 317), 1.0, BODY, (1.0, 1.0));
         assert_eq!((b.right(), b.y), (540.0, a.y));
     }
+
+    #[test]
+    fn clip_zoom_snaps_origin_to_physical_pixels() {
+        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+            let r = place((2400, 1500), scale, BODY, (0.37, 0.61));
+            let px_x = r.x * scale;
+            let px_y = r.y * scale;
+            assert!(
+                (px_x - px_x.round()).abs() < 0.01,
+                "scale {scale}: x*scale = {px_x}"
+            );
+            assert!(
+                (px_y - px_y.round()).abs() < 0.01,
+                "scale {scale}: y*scale = {px_y}"
+            );
+        }
+    }
 }
