@@ -14,7 +14,7 @@ One note per decision, gotcha or convention. Link each new note here.
 
 - [[studio-palette-accent-aliases]]
 - [[studio-font-sources]]
-- [[exe-size]]: size measured per change (dependency update, 2026-12-09, +2,048 bytes to 6,529,024, is the last entry; shipped release sizes v5.2.0 to v5.5.2 at the end); icon small sizes as PNG (-38 KB), opt-level z option (-326 KB) left to the owner
+- [[exe-size]]: size measured per change (Clipboard preview, 2026-12-10, +12,288 bytes to 6,541,312, is the last entry; shipped release sizes v5.2.0 to v5.5.2 at the end); icon small sizes as PNG (-38 KB), opt-level z option (-326 KB) left to the owner
 - [[dependency-updates]]: 2026-12-09 lockfile update and `lopdf` 0.48 (`Object::Real` is `f64`); `windows` 0.101 left out on purpose (module and feature rename across 178 files, a migration of its own)
 - [[studio-icons]]
 - [[studio-calendar-day-view]]
@@ -82,6 +82,7 @@ One note per decision, gotcha or convention. Link each new note here.
 - [[sign-typed-fonts]]: the maker's Type tab picks one of four bundled handwriting fonts ("Aa" tiles; Dancing Script, Sacramento, Kalam, Great Vibes renamed "Vale Sign *" for the OFL Reserved Font Names), no weight words in family names (DirectWrite ate "Thin"), last-used font in memory only
 - [[sign-mark-ink]]: a placed signature or initials switches ink (black, blue, red) from its bar by recolouring the mark; all-pages initials take the selected colour instead of stacking
 - [[shelf-folder-zip]]: a shelf folder shows on the link page as `<name>.zip`, built while streaming (`phone/zip_stream.rs`, stored, exact Content-Length, ZIP64, 20,000-file cap, no resume); the bug sat in `sync_plan` and `Handle::share` both (2026-11-26); its tests read the zip back themselves, since Windows bsdtar 3.8.9 skips Unicode names; Explorer "Extract all" verified (2026-12-02)
+- [[clipboard-preview]]: right-click an image, text, link or code card for "Pratinjau gambar" / "Pratinjau teks": the panel grows to `PanelTall` and shows the whole picture or the whole text (2026-12-10); the reducer owns open or not, `App` the content; the rule that ends it runs after the linger is armed; an image without its original shows only its thumbnail
 - [[shelf-image-preview]]: right-click an image card for "Pratinjau gambar": the panel shows the picture as a sub-view (not a window), image cards get a 192 px thumbnail from one lazy worker while the Shelf page is open (1024 px preview, 64 MiB cap, no card thumbnail for network paths, failures remembered, 12 cached by key, no mtime stamp), `MenuOpen` holds the panel; not verified live (2026-11-14)
 - [[shelf-motion]]: shelf cards animate in (200 ms), out as ghosts (180 ms) and across (220 ms), no timer, per-draw alpha, reduced motion (v3.5)
 - [[search]]: quick search on a hotkey: apps, calculator, Windows settings, web; back button returns to the previous page
@@ -161,6 +162,7 @@ One note per decision, gotcha or convention. Link each new note here.
 - [[native-menu-holds-panel]]: the tray menu and the Notes card menu are modal native popups; they must run inside `hold_panel_over_app` (`MenuOpen`) or the hover panel collapses under them
 - [[play-ends-on-notch-press]]: a running mascot story ends only on a press on the idle notch (Hover modes: the press opens the panel); no hover dwell or notch peek during it; gotcha: "input without a cursor move" is not a key (sub-pixel and edge-pinned mice); `pointer_near` is the top 150 dip of the whole monitor, start-only (2026-11-15)
 - [[play-click-through]]: a playing island passes clicks with `WS_EX_TRANSPARENT` (HTTRANSPARENT only reaches the same thread), derived from the play slot at one place so it cannot stick
+- [[tabular-figures-long-text]]: `SetTypography` per digit run is quadratic, 60,000 characters of numbers froze the UI thread for 5 s; whole-document formats skip it for wrapping and drawing alike
 - [[test-tmp-leak]]: a full `cargo test` leaves ~513 MB in `target/test-tmp`; delete it after a run; the `app::record` missing-drive test fails on a PC with a Z: drive
 
 ## Conventions

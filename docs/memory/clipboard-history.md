@@ -8,7 +8,7 @@ date: 2026-11-02
 Run 7 of the v3.1 plan (Keputusan #5). Code in `src/clipboard/` (pure:
 `kinds`, `image`, `store`, the `persist` format; Win32: `win`) and
 `src/app_clip.rs` (the island's side). Privacy rules are in
-[[clipboard-privacy]].
+[[clipboard-privacy]]. The right-click preview is [[clipboard-preview]].
 
 - **Kinds.** Text, Link, Code, Color (hex `#RGB`/`#RGBA`/`#RRGGBB`/`#RRGGBBAA`),
   Image (thumbnail + width × height), Files (paths). `detect_kind` is pure:

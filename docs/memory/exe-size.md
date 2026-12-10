@@ -523,3 +523,14 @@ and `chacha20`):
 |---|---|
 | f730685 (main before, built 2026-12-04) | 6,526,976 |
 | c44f2cc (worktree `dep-update`) | 6,529,024 (+2,048, +0.03 %) |
+
+## Clipboard preview (2026-12-10)
+
+`cargo build --release --locked`, same target dir, [[clipboard-preview]]:
+
+| Build | Bytes |
+|---|---|
+| c44f2cc (the code on `main` before) | 6,529,024 |
+| 8d91f4e (after the merge) | 6,541,312 (+12,288, +12.0 KiB, +0.19 %) |
+
+No new crate or `windows` feature.
