@@ -40,10 +40,7 @@ Code: `src/clipboard/originals.rs`, driven by the save in `persist.rs`. Spec:
 - Image cards that were there when this version was installed stay small: the old
   version never saved their originals.
 
-## Open
-
-`site/privacy.html` still says "Full-size images stay in memory only". Pushing
-`site/` publishes the live page, so change it together with the release that ships
-this: the history row, a `clipboard-images\` row, and "Last updated".
+Shipped in 5.9.1. `site/privacy.html` lists the folder: a change to what is kept
+on disk belongs on that page too, in the same push as the release.
 
 Listed in [[index]].

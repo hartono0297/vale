@@ -14,7 +14,7 @@ One note per decision, gotcha or convention. Link each new note here.
 
 - [[studio-palette-accent-aliases]]
 - [[studio-font-sources]]
-- [[exe-size]]: size measured per change (Clipboard preview, 2026-12-10, +12,288 bytes to 6,541,312, is the last entry; shipped release sizes v5.2.0 to v5.5.2 at the end); icon small sizes as PNG (-38 KB), opt-level z option (-326 KB) left to the owner
+- [[exe-size]]: size measured per change (Clipboard originals and zoom, 2026-12-10, +28,672 bytes to 6,569,984, is the last entry; shipped release sizes v5.2.0 to v5.5.2 at the end); icon small sizes as PNG (-38 KB), opt-level z option (-326 KB) left to the owner
 - [[dependency-updates]]: 2026-12-09 lockfile update and `lopdf` 0.48 (`Object::Real` is `f64`); `windows` 0.101 left out on purpose (module and feature rename across 178 files, a migration of its own)
 - [[studio-icons]]
 - [[studio-calendar-day-view]]
@@ -83,7 +83,7 @@ One note per decision, gotcha or convention. Link each new note here.
 - [[sign-mark-ink]]: a placed signature or initials switches ink (black, blue, red) from its bar by recolouring the mark; all-pages initials take the selected colour instead of stacking
 - [[shelf-folder-zip]]: a shelf folder shows on the link page as `<name>.zip`, built while streaming (`phone/zip_stream.rs`, stored, exact Content-Length, ZIP64, 20,000-file cap, no resume); the bug sat in `sync_plan` and `Handle::share` both (2026-11-26); its tests read the zip back themselves, since Windows bsdtar 3.8.9 skips Unicode names; Explorer "Extract all" verified (2026-12-02)
 - [[clipboard-preview]]: right-click an image, text, link or code card for "Pratinjau gambar" / "Pratinjau teks": the panel grows to `PanelTall` and shows the whole picture or the whole text (2026-12-10); the reducer owns open or not, `App` the content; the rule that ends it runs after the linger is armed; a click on the picture shows it at its real size, the pointer moves it (`ui/clip_zoom.rs`); an image without its original shows only its thumbnail
-- [[clipboard-originals-on-disk]]: image originals survive a restart as one DPAPI file each in `clipboard-images\` (20 MB, pinned first, gone with their card); why packing never runs under the save lock; **open: `site/privacy.html` must change with the release that ships it**
+- [[clipboard-originals-on-disk]]: image originals survive a restart as one DPAPI file each in `clipboard-images\` (20 MB, pinned first, gone with their card); why packing never runs under the save lock; `site/privacy.html` lists it (5.9.1)
 - [[shelf-image-preview]]: right-click an image card for "Pratinjau gambar": the panel shows the picture as a sub-view (not a window), image cards get a 192 px thumbnail from one lazy worker while the Shelf page is open (1024 px preview, 64 MiB cap, no card thumbnail for network paths, failures remembered, 12 cached by key, no mtime stamp), `MenuOpen` holds the panel; not verified live (2026-11-14)
 - [[shelf-motion]]: shelf cards animate in (200 ms), out as ghosts (180 ms) and across (220 ms), no timer, per-draw alpha, reduced motion (v3.5)
 - [[search]]: quick search on a hotkey: apps, calculator, Windows settings, web; back button returns to the previous page
