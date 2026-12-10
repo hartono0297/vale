@@ -9,6 +9,7 @@ use crate::calendar::CalendarSnapshot;
 use crate::clean::{CleanCat, CleanEvent, CleanMode};
 use crate::cli::CliEvent;
 use crate::clipboard::image::Thumb;
+use crate::clipboard::preview::Loaded;
 use crate::config::{OpenMode, PhoneNet, ToastStyle};
 use crate::devices::DevicesEvent;
 use crate::greeting::DayPeriod;
@@ -745,7 +746,7 @@ pub enum Event {
     /// card `id`. `App` keeps it; the reducer ignores it.
     ClipPreviewReady {
         id: u64,
-        thumb: Option<std::sync::Arc<Thumb>>,
+        loaded: Option<Loaded>,
     },
 }
 
@@ -974,6 +975,8 @@ pub enum Hit {
     ClipClear,
     /// The Clipboard preview's back button: returns to the cards.
     ClipPreviewBack,
+    /// The Clipboard preview's picture: enlarges it, or shows it whole again.
+    ClipPreviewImage,
     /// The screenshot preview's buttons and its thumbnail (screenshot id):
     /// "Salin lagi", "Simpan", "Hapus", and opening the file.
     ShotCopy(u64),
@@ -1254,6 +1257,8 @@ pub enum ClipAction {
     Delete(u64),
     /// Every entry not pinned.
     ClearUnpinned,
+    /// Enlarge the previewed picture, or show it whole again.
+    PreviewZoom,
 }
 
 /// A Pomodoro setting the settings window's steppers can change.

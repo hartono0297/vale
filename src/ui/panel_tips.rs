@@ -748,6 +748,7 @@ mod tests {
                 Hit::ShelfCard(1),
                 Hit::ShelfClear,
                 Hit::ShelfPreviewImage,
+                Hit::ClipPreviewImage,
                 Hit::DeviceEject(0),
                 Hit::CliInput,
                 Hit::CliStop,
@@ -1075,6 +1076,8 @@ mod tests {
             tip_for(&Hit::ClipPreviewBack, &c),
             tip_for(&Hit::ShelfPreviewBack, &c)
         );
+        assert!(!has_tip(&Hit::ClipPreviewImage));
+        assert!(tip_for(&Hit::ClipPreviewImage, &c).is_none());
     }
 
     #[test]
