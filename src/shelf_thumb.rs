@@ -9,14 +9,16 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICRect,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGR,
+    GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
+    WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICRect,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
+use windows::core::Interface;
 
+use crate::clipboard::drag::{PngPixels, png_pixels};
 use crate::clipboard::image::Thumb;
 use crate::phone::thumb::{MAX_BYTES, oriented_source, scaled_to};
 
@@ -56,11 +58,50 @@ pub fn decode(path: &Path, max_side: u32) -> Option<Thumb> {
     thumb
 }
 
+/// A packed DIB scaled to `max_side` on its long side (never enlarged), opaque.
+pub fn from_dib(dib: &[u8], max_side: u32) -> Option<Thumb> {
+    let pixels = png_pixels(dib)?;
+    let joined = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let thumb = unsafe { decode_pixels(&pixels, max_side) };
+    if joined {
+        unsafe { CoUninitialize() };
+    }
+    thumb
+}
+
 unsafe fn decode_file(file: &std::fs::File, max_side: u32) -> Option<Thumb> {
     unsafe {
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let source = oriented_source(&wic, file)?;
+        scaled(&wic, &source, max_side)
+    }
+}
+
+unsafe fn decode_pixels(pixels: &PngPixels, max_side: u32) -> Option<Thumb> {
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let format = if pixels.bgra {
+            &GUID_WICPixelFormat32bppBGR
+        } else {
+            &GUID_WICPixelFormat24bppBGR
+        };
+        let source: IWICBitmapSource = wic
+            .CreateBitmapFromMemory(pixels.w, pixels.h, format, pixels.stride, &pixels.rows)
+            .ok()?
+            .cast()
+            .ok()?;
+        scaled(&wic, &source, max_side)
+    }
+}
+
+unsafe fn scaled(
+    wic: &IWICImagingFactory,
+    source: &IWICBitmapSource,
+    max_side: u32,
+) -> Option<Thumb> {
+    unsafe {
         let (mut w, mut h) = (0u32, 0u32);
         source.GetSize(&mut w, &mut h).ok()?;
         if w == 0 || h == 0 || too_many_pixels(w, h) {
@@ -69,7 +110,7 @@ unsafe fn decode_file(file: &std::fs::File, max_side: u32) -> Option<Thumb> {
         let (tw, th) = scaled_to(w, h, max_side);
         let scaler = wic.CreateBitmapScaler().ok()?;
         scaler
-            .Initialize(&source, tw, th, WICBitmapInterpolationModeFant)
+            .Initialize(source, tw, th, WICBitmapInterpolationModeFant)
             .ok()?;
         let converter = wic.CreateFormatConverter().ok()?;
         converter
@@ -195,5 +236,37 @@ mod tests {
         assert!(decode(&dir.join("nope.png"), CARD_SIDE).is_none());
         assert!(decode(&dir, CARD_SIDE).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_preview_from_dib_scales_and_keeps_the_picture() {
+        use crate::clipboard::image::tests::dib24;
+
+        let t = from_dib(&dib24(2048, 1024), PREVIEW_SIDE).unwrap();
+        assert_eq!((t.w, t.h), (1024, 512));
+        assert_eq!(&t.bgra[..4], &[255, 0, 0, 255]); // left is blue
+        assert_eq!(&t.bgra[t.bgra.len() - 4..], &[0, 0, 255, 255]); // right is red
+        let small = from_dib(&dib24(50, 40), PREVIEW_SIDE).unwrap();
+        assert_eq!((small.w, small.h), (50, 40));
+        assert!(from_dib(b"garbage", PREVIEW_SIDE).is_none());
+    }
+
+    #[test]
+    fn clip_preview_from_dib_is_upright_and_opaque() {
+        let mut dib = Vec::new();
+        dib.extend(40u32.to_le_bytes());
+        dib.extend(1i32.to_le_bytes());
+        dib.extend(2i32.to_le_bytes()); // bottom-up
+        dib.extend(1u16.to_le_bytes());
+        dib.extend(32u16.to_le_bytes());
+        dib.extend(0u32.to_le_bytes());
+        dib.extend(8u32.to_le_bytes());
+        dib.extend([0u8; 16]);
+        dib.extend([9, 8, 7, 128]); // bottom pixel
+        dib.extend([1, 2, 3, 0]); // top pixel
+
+        let t = from_dib(&dib, PREVIEW_SIDE).unwrap();
+        assert_eq!((t.w, t.h), (1, 2));
+        assert_eq!(t.bgra, [1, 2, 3, 255, 9, 8, 7, 255]);
     }
 }
