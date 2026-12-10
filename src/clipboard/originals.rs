@@ -192,8 +192,12 @@ impl Drop for Com {
 
 /// The original sealed in `path`; `None` when missing, not ours or damaged.
 pub fn read(path: &Path) -> Option<Packed> {
+    read_within(path, DISK_BUDGET)
+}
+
+fn read_within(path: &Path, limit: u64) -> Option<Packed> {
     let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > DISK_BUDGET {
+    if !meta.is_file() || meta.len() > limit {
         return None;
     }
     let sealed = std::fs::read(path).ok()?;
@@ -218,10 +222,12 @@ impl Plan {
 }
 
 /// `dir` follows `items`: files without a card go, originals not yet there are written.
+#[cfg(test)]
 pub fn sync(dir: &Path, items: &[Clip]) {
     sync_within(dir, items, DISK_BUDGET);
 }
 
+#[cfg(test)]
 fn sync_within(dir: &Path, items: &[Clip], budget: u64) {
     sweep(dir, items);
     if let Some(p) = plan(dir, items, budget, || true) {
@@ -278,10 +284,7 @@ fn plan_with(
         {
             let cost = meta.len();
             if used.saturating_add(cost) > budget {
-                out.remove.push(path.clone());
-                if img.has_original() {
-                    out.remember.push((path, cost));
-                }
+                out.remove.push(path);
             } else {
                 used += cost;
             }
@@ -291,10 +294,14 @@ fn plan_with(
         let Some(full) = &img.full else {
             continue;
         };
-        if let Some(known) = known_cost(&path)
-            && (known == u64::MAX || used.saturating_add(known) > budget)
-        {
-            continue;
+        if let Some(known) = known_cost(&path) {
+            let blocked = match known {
+                u64::MAX => matches!(full, Original::Raw(_)),
+                cost => used.saturating_add(cost) > budget,
+            };
+            if blocked {
+                continue;
+            }
         }
 
         let sealed = match full {
@@ -304,7 +311,6 @@ fn plan_with(
                 }
                 on_work(&path);
                 let Some(plain) = encode(p) else {
-                    out.remember.push((path, u64::MAX));
                     continue;
                 };
                 let Some(sealed) = seal_plain(plain) else {
@@ -691,6 +697,14 @@ mod tests {
             assert!(read(&path).is_none());
         }
 
+        // A valid sealed file is refused when its length passes the limit, accepted at the limit.
+        let valid_path = dir.join("valid.bin");
+        let sealed_valid = dpapi::protect(&valid, w!("Vale clipboard image")).unwrap();
+        std::fs::write(&valid_path, &sealed_valid).unwrap();
+        let len = sealed_valid.len() as u64;
+        assert!(read_within(&valid_path, len - 1).is_none());
+        assert_eq!(read_within(&valid_path, len), Some(packed));
+
         // File larger than DISK_BUDGET is refused before reading.
         let big = dir.join("too-big.bin");
         std::fs::File::create(&big)
@@ -907,6 +921,75 @@ mod tests {
         assert!(checked);
         assert!(!path_a.exists());
         assert!(path_b.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_originals_packed_overrides_remembered_unpackable() {
+        let dir = temp_dir("packed-overrides-max");
+        let mut h = History::new(50);
+        let raw = dib24(40, 24);
+        ingest(&mut h, dib_snap(raw.clone()), 1);
+
+        let packed = {
+            let _com = Com::join();
+            pack::pack(&raw).expect("pack")
+        };
+
+        // First make the card's Raw original fail to pack so u64::MAX is remembered.
+        let mut items = h.items().to_vec();
+        let path = file(&dir, items[0].image().unwrap());
+        if let crate::clipboard::store::ClipData::Image(img) = &mut items[0].data {
+            img.full = Some(Original::Raw(Arc::new(b"not a dib".to_vec())));
+        }
+        sync_within(&dir, &items, DISK_BUDGET);
+        assert!(!path.exists());
+        assert_eq!(known_cost(&path), Some(u64::MAX));
+
+        // Still Raw: stays blocked without re-packing.
+        let mut worked = Vec::new();
+        let p = plan_with(&dir, &items, DISK_BUDGET, || true, |p| {
+            worked.push(p.to_path_buf());
+        })
+        .expect("plan raw");
+        apply(&dir, p);
+        assert!(worked.is_empty());
+        assert!(!path.exists());
+
+        // Background packer supplies a Packed original: u64::MAX must not block it.
+        if let crate::clipboard::store::ClipData::Image(img) = &mut items[0].data {
+            img.full = Some(Original::Packed(Arc::new(packed.clone())));
+        }
+        sync_within(&dir, &items, DISK_BUDGET);
+        assert!(path.exists());
+        assert_eq!(read(&path), Some(packed));
+        assert_eq!(known_cost(&path), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_originals_oversized_foreign_file_does_not_block_real_original() {
+        let dir = temp_dir("foreign-oversized");
+        let mut h = History::new(50);
+        ingest(&mut h, dib_snap(dib24(32, 20)), 1);
+        let img = h.items()[0].image().unwrap();
+        let path = file(&dir, img);
+
+        // Place a foreign oversized file at the card's path (over budget).
+        let budget = 4096;
+        std::fs::write(&path, vec![0xAAu8; (budget + 100) as usize]).unwrap();
+
+        // First sync removes the oversized file without remembering its bogus length.
+        sync_within(&dir, h.items(), budget);
+        assert!(!path.exists());
+        assert_eq!(known_cost(&path), None);
+
+        // Next sync writes the real original, which fits comfortably in the budget.
+        sync_within(&dir, h.items(), budget);
+        assert!(path.exists());
+        assert!(read(&path).is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
