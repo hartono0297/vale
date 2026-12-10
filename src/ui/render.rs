@@ -1061,6 +1061,9 @@ pub struct Renderer {
     /// The shelf preview's image as a bitmap of the current target, by card
     /// key and decode: one, replaced when either changes.
     shelf_preview_bm: std::cell::RefCell<Option<(String, Arc<Thumb>, ID2D1Bitmap)>>,
+    /// The Clipboard text preview's wrapped lines, cached by card id, mono
+    /// flag, UI font and column width bits.
+    clip_preview_lines: std::cell::RefCell<Option<((u64, bool, UiFont, u32), std::rc::Rc<Vec<String>>)>>,
     /// App logos of the Notifikasi page as bitmaps of the current target, by
     /// logo key; keys no longer drawn are dropped each frame.
     notif_logos: std::cell::RefCell<Vec<(String, ID2D1Bitmap)>>,
@@ -1393,6 +1396,10 @@ struct Fonts {
     /// DM Mono 10.5.
     clip_value: IDWriteTextFormat,
     clip_mono: IDWriteTextFormat,
+    /// The Clipboard preview's wrapped text: prose (12) and code (11), uniform
+    /// 16 / 12 line spacing, no trimming.
+    clip_preview_text: IDWriteTextFormat,
+    clip_preview_mono: IDWriteTextFormat,
     /// A Clipboard card's kind label (uppercase): DM Sans 9 medium.
     clip_kind: IDWriteTextFormat,
     /// The search field: DM Sans 11.5.
@@ -1584,6 +1591,7 @@ impl Renderer {
                 clip_thumbs: std::cell::RefCell::new(Vec::new()),
                 shelf_thumbs: std::cell::RefCell::new(Vec::new()),
                 shelf_preview_bm: std::cell::RefCell::new(None),
+                clip_preview_lines: std::cell::RefCell::new(None),
                 notif_logos: std::cell::RefCell::new(Vec::new()),
                 search_icons: std::cell::RefCell::new(Vec::new()),
                 arrange_icons: std::cell::RefCell::new(Vec::new()),
@@ -2627,6 +2635,27 @@ impl Renderer {
         self.regions
             .clip_list
             .is_some_and(|r| r.contains(x / self.scale, y / self.scale))
+    }
+
+    /// Whether this client point (physical pixels) is over the Clipboard
+    /// preview's body (the picture or the text), where the wheel never turns
+    /// the page.
+    pub fn over_clip_preview(&self, x: f32, y: f32) -> bool {
+        self.regions
+            .clip_preview
+            .is_some_and(|r| r.contains(x / self.scale, y / self.scale))
+    }
+
+    /// `(rows, total)` of the text preview the last settled frame drew; `None`
+    /// for a picture preview or any other view.
+    pub fn clip_preview_span(&self) -> Option<(usize, usize)> {
+        self.regions.clip_preview_span
+    }
+
+    /// Frees the preview's big bitmap and wrapped lines.
+    pub fn drop_clip_preview(&self) {
+        *self.shelf_preview_bm.borrow_mut() = None;
+        *self.clip_preview_lines.borrow_mut() = None;
     }
 
     /// Whether the wheel at this client point (physical pixels) scrolls the
@@ -6301,9 +6330,10 @@ impl Renderer {
     }
 
     /// `text` in `format` laid out in a `w` × `h` box: tabular figures on its
-    /// digits and, for a display format, the display tracking. Both
-    /// `text_width` and `text_colored` go through here, so what is measured
-    /// is what is drawn.
+    /// digits (except for the Clipboard preview's body formats, where per-run
+    /// typography freezes on number-heavy 64 KB clips) and, for a display
+    /// format, the display tracking. Both `text_width` and `text_colored` go
+    /// through here, so what is measured is what is drawn.
     fn layout(
         &self,
         text: &[u16],
@@ -6311,6 +6341,12 @@ impl Renderer {
         w: f32,
         h: f32,
     ) -> Result<IDWriteTextLayout> {
+        if self.fonts.is_clip_preview(format) {
+            return unsafe {
+                self.dwrite
+                    .CreateTextLayout(text, format, w.max(0.0), h.max(0.0))
+            };
+        }
         let layout = fonts::text_layout(&self.dwrite, text, format, w, h, &self.tabular)?;
         if self.fonts.is_display(format) {
             let size = unsafe { format.GetFontSize() };
@@ -6514,6 +6550,12 @@ impl Fonts {
         .contains(&format)
     }
 
+    /// `format` is one of the Clipboard preview's body formats, which skip
+    /// per-digit-run typography so number-heavy 64 KB clips stay responsive.
+    fn is_clip_preview(&self, format: &IDWriteTextFormat) -> bool {
+        format == &self.clip_preview_text || format == &self.clip_preview_mono
+    }
+
     fn new(dwrite: &IDWriteFactory, ui: UiFont) -> Result<Self> {
         // DM Sans (display: 600, tracked) or JetBrains Mono (display: 600, not
         // tracked) and DM Mono for code when embedded, else Segoe UI Variable
@@ -6586,6 +6628,21 @@ impl Fonts {
             )?;
         }
         let clip_mono = wrapped(&mono, 10.5)?;
+        let clip_preview_fmt = |face: &Face, size: f32| -> Result<IDWriteTextFormat> {
+            let format = face.format(dwrite, normal, size)?;
+            unsafe {
+                format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+                format.SetLineSpacing(
+                    windows::Win32::Graphics::DirectWrite::DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                    super::panel_layout::CLIP_TEXT_LINE_H,
+                    12.0,
+                )?;
+            }
+            Ok(format)
+        };
+        let clip_preview_text = clip_preview_fmt(&text, 12.0)?;
+        let clip_preview_mono = clip_preview_fmt(&mono, 11.0)?;
         let chip_mono = line(&mono, normal, caption)?;
         unsafe {
             let ellipsis = dwrite.CreateEllipsisTrimmingSign(&chip_mono)?;
@@ -6643,6 +6700,8 @@ impl Fonts {
             mono_log: line(&mono, normal, 9.5)?,
             clip_value,
             clip_mono,
+            clip_preview_text,
+            clip_preview_mono,
             clip_kind: line(&text, medium, 9.0)?,
             clip_search: line(&text, normal, 11.5)?,
             rec_center: centered(&text, medium, 11.5)?,
@@ -12244,5 +12303,128 @@ mod tests {
             });
             assert_eq!(after, Matrix3x2::identity(), "play {}", play.is_some());
         }
+    }
+
+    #[test]
+    fn clip_preview_paints_and_reports_its_body() {
+        let mut r = renderer();
+        let view: &'static View = leak(View::Panel(Page::Clipboard));
+        let text: &'static str = Box::leak(
+            (1..=100)
+                .map(|i| format!("Line {i} of the clipboard preview"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into_boxed_str(),
+        );
+        let s_tall = shape_for(Style::Pill, ShapeKind::PanelTall);
+        let s_panel = shape_for(Style::Pill, ShapeKind::Panel);
+        let dip = (s_tall.x + s_tall.w + 24.0, s_tall.y + s_tall.h + 24.0);
+        let body = crate::ui::panel_layout::clip_preview_layout(s_tall, false, Some((100, 0)));
+        let want_rows = body.text.as_ref().expect("text layout").rows;
+        let cx = (body.frame.image.x + body.frame.image.w / 2.0) * r.scale;
+        let cy = (body.frame.image.y + body.frame.image.h / 2.0) * r.scale;
+
+        let px0 = with_frame_tweaked(
+            None,
+            None,
+            None,
+            1.0,
+            |f| {
+                f.view = view;
+                f.page = Page::Clipboard;
+                f.clip.preview = Some(ClipPreviewView {
+                    id: 1,
+                    title: "Teks · 3100 karakter",
+                    body: ClipPreviewBody::Text {
+                        text,
+                        mono: false,
+                        scroll: 0,
+                    },
+                });
+            },
+            |frame| {
+                r.palette = frame.palette;
+                painted(&mut r, dip, |r| r.paint_island(Style::Pill, s_tall, frame).unwrap())
+            },
+        );
+        assert!(r.over_clip_preview(cx, cy));
+        assert!(!r.over_clip_list(cx, cy));
+        assert_eq!(r.clip_preview_span(), Some((want_rows, 100)));
+
+        let px10 = with_frame_tweaked(
+            None,
+            None,
+            None,
+            1.0,
+            |f| {
+                f.view = view;
+                f.page = Page::Clipboard;
+                f.clip.preview = Some(ClipPreviewView {
+                    id: 1,
+                    title: "Teks · 3100 karakter",
+                    body: ClipPreviewBody::Text {
+                        text,
+                        mono: false,
+                        scroll: 10,
+                    },
+                });
+            },
+            |frame| {
+                r.palette = frame.palette;
+                painted(&mut r, dip, |r| r.paint_island(Style::Pill, s_tall, frame).unwrap())
+            },
+        );
+        assert_ne!(px0.bgra, px10.bgra, "scrolling the text preview must change painted pixels");
+
+        let img_state: &'static PreviewState = Box::leak(Box::new(PreviewState::Ready(Arc::new(
+            Thumb {
+                w: 4,
+                h: 4,
+                bgra: vec![255; 64],
+            },
+        ))));
+        with_frame_tweaked(
+            None,
+            None,
+            None,
+            1.0,
+            |f| {
+                f.view = view;
+                f.page = Page::Clipboard;
+                f.clip.preview = Some(ClipPreviewView {
+                    id: 2,
+                    title: "Screenshot · 1920 × 1080",
+                    body: ClipPreviewBody::Image(img_state),
+                });
+            },
+            |frame| {
+                r.palette = frame.palette;
+                painted(&mut r, dip, |r| r.paint_island(Style::Pill, s_tall, frame).unwrap());
+            },
+        );
+        assert!(r.over_clip_preview(cx, cy));
+        assert!(!r.over_clip_list(cx, cy));
+        assert_eq!(r.clip_preview_span(), None);
+
+        with_frame_tweaked(
+            None,
+            None,
+            None,
+            1.0,
+            |f| {
+                f.view = view;
+                f.page = Page::Clipboard;
+            },
+            |frame| {
+                r.palette = frame.palette;
+                painted(&mut r, dip, |r| r.paint_island(Style::Pill, s_panel, frame).unwrap());
+            },
+        );
+        assert!(!r.over_clip_preview(cx, cy));
+        assert_eq!(r.clip_preview_span(), None);
+
+        r.drop_clip_preview();
+        assert!(r.shelf_preview_bm.borrow().is_none());
+        assert!(r.clip_preview_lines.borrow().is_none());
     }
 }

@@ -1465,6 +1465,12 @@ pub struct HitRegions {
     pub cli_output: Option<Rect>,
     /// The Clipboard page's cards, where the wheel scrolls them.
     pub clip_list: Option<Rect>,
+    /// The Clipboard preview's body (picture or text), where the wheel never
+    /// turns the page.
+    pub clip_preview: Option<Rect>,
+    /// `(rows, total)` of the text preview last drawn; `None` for a picture or
+    /// any other view.
+    pub clip_preview_span: Option<(usize, usize)>,
     /// The Notifikasi page's rows, where the wheel scrolls them.
     pub notif_list: Option<Rect>,
     /// The Mixer page's slider tracks, by row: where a press sets a level.
