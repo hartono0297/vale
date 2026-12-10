@@ -244,6 +244,7 @@ pub(super) fn clip_view<'a>(
         now: Local::now().naive_local(),
         clearable: clip_clearable(enabled, query, clip.history.items()),
         armed,
+        preview: None,
     }
 }
 
