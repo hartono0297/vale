@@ -1070,6 +1070,7 @@ keys! {
     ClipPreviewImage => "Gambar disalin", "Image copied";
     ClipPreviewFiles => "Berkas disalin", "Files copied";
     ClipPreviewChip => "Riwayat", "History";
+    ClipPreviewTextMenu => "Pratinjau teks", "Preview text";
     ClipImageSmall => "pratinjau kecil, aslinya tidak tersimpan",
         "small preview, the original is no longer kept";
     SecClipboard => "Clipboard", "Clipboard";
@@ -5867,5 +5868,11 @@ mod copy_preview_tests {
         );
         assert_eq!(text(Lang::Id, Key::ShelfPreviewLoading), "Memuat\u{2026}");
         assert_eq!(text(Lang::En, Key::ShelfPreviewLoading), "Loading\u{2026}");
+    }
+
+    #[test]
+    fn clip_preview_menu_text() {
+        assert_eq!(text(Lang::Id, Key::ClipPreviewTextMenu), "Pratinjau teks");
+        assert_eq!(text(Lang::En, Key::ClipPreviewTextMenu), "Preview text");
     }
 }

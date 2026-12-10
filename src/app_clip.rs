@@ -21,13 +21,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::shelf_page::{DRAG_START_DIP, past_threshold, primary_down};
 use super::shot::ShotArrival;
-use super::{App, WM_APP_EVENT, client_xy, poster};
+use super::{App, RightClick, WM_APP_EVENT, client_xy, poster};
 use crate::clipboard::drag::{self, DragFiles};
+use crate::clipboard::image::Thumb;
+use crate::clipboard::kinds::ClipKind;
 use crate::clipboard::notice::{
     NoticeCtx, NoticeGate, PREVIEW_CHARS, clip_notice_lines, clip_notice_wanted,
 };
-use crate::clipboard::persist::{self, Write};
 use crate::clipboard::pack;
+use crate::clipboard::persist::{self, Write};
+use crate::clipboard::preview::{self, PreviewKind, Source};
 use crate::clipboard::store::{self, ClipSnapshot, Ingested, Packed, ingest};
 use crate::clipboard::win::{self, Read};
 use crate::clipboard::{Clip, ClipData, History};
@@ -36,11 +39,13 @@ use crate::i18n::{self, Key, Lang, tr};
 use crate::model::{
     CLIP_IMAGE_KEY, CLIP_PREVIEW_KEY, ClipAction, Event, Hit, Notice, NoticeKind, Page, View,
 };
+use crate::shelf::{self, Probe};
+use crate::shelf_thumbs::PreviewState;
 use crate::ui::cli_input::{CliInput, Key as InputKey};
 use crate::ui::editor;
 use crate::ui::geometry::{ShapeKind, shape_for};
 use crate::ui::panel_layout::{clip_max_scroll, clip_rows, clip_scroll_to, clip_wheel_step};
-use crate::ui::render::{ClipNoticeView, ClipView};
+use crate::ui::render::{ClipNoticeView, ClipPreviewBody, ClipPreviewView, ClipView};
 
 /// One-shot: the clipboard was busy; read it again. (17 and 18 are the
 /// System page's timers in `app`.)
@@ -94,6 +99,171 @@ pub(super) struct ClipState {
     pub press: Option<(u64, i32, i32)>,
     /// The temporary PNGs handed to drags, and when each may go.
     pub drag_files: DragFiles,
+    /// The open card preview (or one kept for a closing panel's fade).
+    pub preview: Option<ClipPreview>,
+}
+
+/// The content of an open Clipboard card preview.
+pub(super) struct ClipPreview {
+    pub id: u64,
+    pub title: String,
+    pub body: PreviewBody,
+}
+
+pub(super) enum PreviewBody {
+    Image(PreviewState),
+    Text {
+        text: String,
+        mono: bool,
+        scroll: usize,
+    },
+}
+
+impl ClipPreview {
+    /// The preview as it opens, and what the worker must load (`None`: nothing, it is complete).
+    fn open(clip: &Clip, kind: PreviewKind, lang: Lang) -> (ClipPreview, Option<Source>) {
+        let (title, body, source) = match kind {
+            PreviewKind::Image => match preview::source(clip) {
+                Some(src) => (
+                    preview::title(lang, clip, false),
+                    PreviewBody::Image(PreviewState::Loading),
+                    Some(src),
+                ),
+                None => match clip.image() {
+                    Some(img) => (
+                        preview::title(lang, clip, true),
+                        PreviewBody::Image(PreviewState::Ready(Arc::new(img.thumb.clone()))),
+                        None,
+                    ),
+                    None => (
+                        preview::title(lang, clip, false),
+                        PreviewBody::Image(PreviewState::Failed),
+                        None,
+                    ),
+                },
+            },
+            PreviewKind::Text => {
+                let text = match &clip.data {
+                    ClipData::Text(t) => t.clone(),
+                    _ => String::new(),
+                };
+                (
+                    preview::title(lang, clip, false),
+                    PreviewBody::Text {
+                        text,
+                        mono: clip.kind == ClipKind::Code,
+                        scroll: 0,
+                    },
+                    None,
+                )
+            }
+        };
+        (
+            ClipPreview {
+                id: clip.id,
+                title,
+                body,
+            },
+            source,
+        )
+    }
+
+    /// The worker's answer; `clip` is the card now.
+    fn answer(&mut self, id: u64, thumb: Option<Arc<Thumb>>, clip: Option<&Clip>, lang: Lang) {
+        if self.id != id || !matches!(self.body, PreviewBody::Image(PreviewState::Loading)) {
+            return;
+        }
+        match thumb {
+            Some(t) => self.body = PreviewBody::Image(PreviewState::Ready(t)),
+            None => match clip.and_then(|c| c.image().map(|img| (c, img))) {
+                Some((c, img)) => {
+                    self.title = preview::title(lang, c, true);
+                    self.body =
+                        PreviewBody::Image(PreviewState::Ready(Arc::new(img.thumb.clone())));
+                }
+                None => self.body = PreviewBody::Image(PreviewState::Failed),
+            },
+        }
+    }
+
+    fn view(&self) -> ClipPreviewView<'_> {
+        let body = match &self.body {
+            PreviewBody::Image(state) => ClipPreviewBody::Image(state),
+            PreviewBody::Text { text, mono, scroll } => ClipPreviewBody::Text {
+                text,
+                mono: *mono,
+                scroll: *scroll,
+            },
+        };
+        ClipPreviewView {
+            id: self.id,
+            title: &self.title,
+            body,
+        }
+    }
+}
+
+/// The open preview's card is no longer in the history.
+pub(super) fn preview_gone(open: Option<u64>, history: &History) -> bool {
+    open.is_some_and(|id| history.get(id).is_none())
+}
+
+/// The card Enter copies: the previewed one, else the selected one.
+fn enter_target(open: Option<u64>, items: &[&Clip], chosen: Option<u64>) -> Option<u64> {
+    open.or_else(|| effective(items, chosen))
+}
+
+/// The right-click menu item's label for `kind`.
+pub(super) fn clip_menu_label(kind: PreviewKind) -> &'static str {
+    tr(match kind {
+        PreviewKind::Image => Key::ShelfPreview,
+        PreviewKind::Text => Key::ClipPreviewTextMenu,
+    })
+}
+
+/// Whether the open preview (and its large pixels/lines) must stay alive:
+/// kept while the open panel or a closing panel still shows one.
+fn clip_preview_kept(
+    state: Option<u64>,
+    leaving: Option<u64>,
+    closed: Option<u64>,
+) -> bool {
+    state.is_some() || leaving.is_some() || closed.is_some()
+}
+
+/// Next scroll position for a text preview: clamps the stored scroll to the
+/// settled `(rows, total)` span first so scrolling up after more rows fit moves
+/// at once.
+fn clip_preview_scroll_step(scroll: usize, lines: i32, rows: usize, total: usize) -> usize {
+    preview::scroll_by(scroll.min(total.saturating_sub(rows)), lines, rows, total)
+}
+
+/// What a wheel notch on the Clipboard page does for an open preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClipPreviewWheel {
+    /// No preview open, or the pointer is outside its settled body: handle normally.
+    Pass,
+    /// Over the settled preview body: spend the notch, and scroll if it is text.
+    Scroll,
+    /// Preview is open while the panel/page/strip is moving (body region not
+    /// settled yet): spend the notch so it does not turn the page.
+    Spend,
+}
+
+pub(super) fn clip_preview_wheel(
+    open: bool,
+    over_body: bool,
+    in_flux: bool,
+) -> ClipPreviewWheel {
+    if !open {
+        ClipPreviewWheel::Pass
+    } else if in_flux {
+        ClipPreviewWheel::Spend
+    } else if over_body {
+        ClipPreviewWheel::Scroll
+    } else {
+        ClipPreviewWheel::Pass
+    }
 }
 
 /// An image card pulled off the page: the file the drag carries, and whether
@@ -229,9 +399,16 @@ pub(super) fn clip_view<'a>(
     selection: (usize, usize),
     focused: bool,
     armed: bool,
+    preview_id: Option<u64>,
 ) -> ClipView<'a> {
     let items = shown(&clip.history, query);
     let selected = effective(&items, clip.selected);
+    let preview = preview_id.and_then(|id| {
+        clip.preview
+            .as_ref()
+            .filter(|p| p.id == id)
+            .map(ClipPreview::view)
+    });
     ClipView {
         enabled,
         total: clip.history.len(),
@@ -244,7 +421,7 @@ pub(super) fn clip_view<'a>(
         now: Local::now().naive_local(),
         clearable: clip_clearable(enabled, query, clip.history.items()),
         armed,
-        preview: None,
+        preview,
     }
 }
 
@@ -548,9 +725,12 @@ impl App {
         self.shot_from_image(Some(id), &img, sequence)
     }
 
-    /// Redraws the page if it is on screen.
+    /// Redraws the page if it is on screen, or refreshes if an open preview's
+    /// card left the history so the panel shrinks back.
     pub(super) fn redraw_clip(&mut self) {
-        if self.state.view() == View::Panel(Page::Clipboard) && !self.animating() {
+        if preview_gone(self.state.clip_preview(), &self.clip.history) {
+            self.refresh(Instant::now());
+        } else if self.state.view() == View::Panel(Page::Clipboard) && !self.animating() {
             self.draw(Instant::now());
         }
     }
@@ -616,6 +796,7 @@ impl App {
             self.clip.selected = None;
             self.clip.scroll = 0;
             self.write_clip_file_now();
+            self.redraw_clip();
         }
     }
 
@@ -948,7 +1129,9 @@ impl App {
     /// that scrolled, or one resting after the keyboard chose, keeps the
     /// selection.
     pub(super) fn clip_hover(&mut self, at: (i32, i32), hit: Option<&Hit>) {
-        if self.state.view() != View::Panel(Page::Clipboard) {
+        if self.state.view() != View::Panel(Page::Clipboard)
+            || self.state.clip_preview().is_some()
+        {
             return;
         }
         if !pointer_moved(&mut self.clip.pointer, at, &mut self.clip.keyboard_held) {
@@ -975,19 +1158,108 @@ impl App {
         }
     }
 
-    /// A right-click on a card selects it (its buttons show); true when it
-    /// was one, so the tray menu stays shut.
-    pub(super) fn clip_right_click(&mut self, hit: Option<&Hit>) -> bool {
-        if self.state.view() != View::Panel(Page::Clipboard) {
-            return false;
+    /// What a right-click on card `id` can preview right now.
+    pub(super) fn clip_preview_kind(&self, id: u64) -> Option<PreviewKind> {
+        let clip = self.clip.history.get(id)?;
+        preview::kind(clip, |p| shelf::probe(p) == Probe::File)
+    }
+
+    /// A right-click on a card selects it (its buttons show) and opens its
+    /// preview menu when the card can be previewed; `Done` otherwise so the
+    /// tray menu stays shut.
+    pub(super) fn clip_right_click(&mut self, hit: Option<&Hit>) -> Option<RightClick> {
+        if self.state.view() != View::Panel(Page::Clipboard)
+            || self.state.clip_preview().is_some()
+        {
+            return None;
         }
-        match hit {
-            Some(Hit::ClipCard(id)) => {
-                self.clip.selected = Some(*id);
-                self.redraw_clip();
-                true
-            }
-            _ => false,
+        let Some(Hit::ClipCard(id)) = hit else {
+            return None;
+        };
+        let id = *id;
+        self.clip.selected = Some(id);
+        self.redraw_clip();
+        Some(if self.clip_preview_kind(id).is_some() {
+            RightClick::ClipMenu(id)
+        } else {
+            RightClick::Done
+        })
+    }
+
+    /// "Pratinjau gambar" or "Pratinjau teks" was picked on card `id`: stores
+    /// the preview, opens it in the reducer, and hands any picture source to
+    /// one short-lived worker thread.
+    pub(super) fn clip_preview_open(&mut self, id: u64, kind: PreviewKind) {
+        let Some(clip) = self.clip.history.get(id) else {
+            return;
+        };
+        let (preview, source) = ClipPreview::open(clip, kind, i18n::lang());
+        self.clip.preview = Some(preview);
+        self.apply_now(Event::ClipPreview(Some(id)));
+        if self.state.clip_preview() != Some(id) {
+            return;
+        }
+        if let Some(source) = source {
+            self.clip_preview_load(id, source);
+        }
+    }
+
+    fn clip_preview_load(&mut self, id: u64, source: Source) {
+        let (tx, wake) = (self.tx.clone(), poster(self.hwnd, WM_APP_EVENT));
+        let spawned = std::thread::Builder::new()
+            .name("clip-preview".into())
+            .spawn(move || {
+                let thumb = preview::load(&source).map(Arc::new);
+                if tx.send(Event::ClipPreviewReady { id, thumb }).is_ok() {
+                    wake();
+                }
+            });
+        if spawned.is_err() {
+            self.on_clip_preview_ready(id, None);
+        }
+    }
+
+    /// The preview worker's answer: updates the open preview and redraws.
+    pub(super) fn on_clip_preview_ready(&mut self, id: u64, thumb: Option<Arc<Thumb>>) {
+        let clip = self.clip.history.get(id);
+        if let Some(p) = self.clip.preview.as_mut() {
+            p.answer(id, thumb, clip, i18n::lang());
+        }
+        self.redraw_clip();
+    }
+
+    /// Drops the preview pixels and wrapped lines once neither the open panel
+    /// nor a closing panel needs them. Only clears the renderer slot when a
+    /// Clipboard preview was held (the File shelf shares that bitmap slot).
+    pub(super) fn drop_unused_clip_preview(&mut self) {
+        let kept = clip_preview_kept(
+            self.state.clip_preview(),
+            self.leaving.as_ref().and_then(|s| s.clip_preview),
+            self.closed_panel.as_ref().and_then(|s| s.clip_preview),
+        );
+        if !kept && self.clip.preview.take().is_some() {
+            self.renderer.drop_clip_preview();
+        }
+    }
+
+    /// Scrolls the open text preview by `lines` (positive: down), clamped to
+    /// the last settled wrapped line span. Does nothing for a picture or while
+    /// the span is not settled yet.
+    pub(super) fn clip_preview_scroll(&mut self, lines: i32) {
+        let Some((rows, total)) = self.renderer.clip_preview_span() else {
+            return;
+        };
+        let Some(ClipPreview {
+            body: PreviewBody::Text { scroll, .. },
+            ..
+        }) = self.clip.preview.as_mut()
+        else {
+            return;
+        };
+        let next = clip_preview_scroll_step(*scroll, lines, rows, total);
+        if next != *scroll {
+            *scroll = next;
+            self.redraw_clip();
         }
     }
 
@@ -1046,10 +1318,11 @@ impl App {
 
     /// A key the search field hands over.
     pub(super) fn on_clip_key(&mut self, key: InputKey) {
+        let preview = self.state.clip_preview();
         match key {
             InputKey::Enter => {
                 let items = shown(&self.clip.history, &self.clip.query);
-                let Some(id) = effective(&items, self.clip.selected) else {
+                let Some(id) = enter_target(preview, &items, self.clip.selected) else {
                     return;
                 };
                 // Not written (another app holds the clipboard): the page
@@ -1061,6 +1334,9 @@ impl App {
                 // lets go), then "Disalin".
                 self.apply_now(Event::ClipCommit);
                 self.apply_now(notice);
+            }
+            InputKey::Up | InputKey::Down if preview.is_some() => {
+                self.clip_preview_scroll(if key == InputKey::Up { -1 } else { 1 });
             }
             InputKey::Up | InputKey::Down => {
                 let items = shown(&self.clip.history, &self.clip.query);
@@ -1080,12 +1356,22 @@ impl App {
                 self.clip.keyboard_held = true;
                 self.redraw_clip();
             }
+            InputKey::PageUp | InputKey::PageDown if preview.is_some() => {
+                let Some((rows, _)) = self.renderer.clip_preview_span() else {
+                    return;
+                };
+                let step = i32::try_from(rows).unwrap_or(i32::MAX);
+                self.clip_preview_scroll(if key == InputKey::PageUp { -step } else { step });
+            }
             InputKey::PageUp | InputKey::PageDown => {
                 self.clip.keyboard_held = true;
                 let rows = self.clip_rows() as i32 * 120;
                 self.clip_wheel(if key == InputKey::PageUp { rows } else { -rows });
             }
-            // Text first; the next Esc lets go.
+            // Preview first; then text; the next Esc lets go.
+            InputKey::Escape if preview.is_some() => {
+                self.apply_now(Event::ClipPreview(None));
+            }
             InputKey::Escape => match &self.clip_input {
                 Some(input) if !input.text().is_empty() => input.set_text(""),
                 _ => self.release_clip(),
@@ -1101,7 +1387,7 @@ impl App {
     }
 
     /// The field's text or selection changed: the list filters again from
-    /// its first card.
+    /// its first card, and an open preview closes so the results show.
     pub(super) fn on_clip_changed(&mut self) {
         let typed = self
             .clip_input
@@ -1112,6 +1398,10 @@ impl App {
             self.clip.query = typed;
             self.clip.selected = None;
             self.clip.scroll = 0;
+            if self.state.clip_preview().is_some() {
+                self.apply_now(Event::ClipPreview(None));
+                return;
+            }
         }
         self.redraw_clip();
     }
@@ -1499,5 +1789,201 @@ mod tests {
             copied_notice(&clip).body,
             "Screenshot · pratinjau kecil, aslinya tidak tersimpan"
         );
+    }
+
+    #[test]
+    fn clip_preview_opens_by_kind() {
+        use crate::clipboard::ClipKind;
+        use crate::clipboard::preview::{PreviewKind, Source};
+        use crate::shelf_thumbs::PreviewState;
+
+        let mut h = History::new(50);
+        ingest(&mut h, image(1280, 720), 0);
+        let img_clip = h.items()[0].clone();
+        let expected_thumb = img_clip.image().expect("image").thumb.clone();
+
+        // Image with an original: Loading + Source + full title.
+        let (p, src) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id);
+        assert_eq!(p.id, img_clip.id);
+        assert_eq!(p.title, "Screenshot · 1280 × 720");
+        assert!(matches!(p.body, PreviewBody::Image(PreviewState::Loading)));
+        assert!(matches!(src, Some(Source::Original(_))));
+
+        // Image without an original: Ready with the card's thumbnail, no source, small title.
+        let mut small_clip = img_clip.clone();
+        if let ClipData::Image(img) = &mut small_clip.data {
+            img.full = None;
+        }
+        let (p, src) = ClipPreview::open(&small_clip, PreviewKind::Image, Lang::Id);
+        assert!(src.is_none());
+        assert_eq!(p.title, i18n::clip_image_small(Lang::Id, true));
+        match p.body {
+            PreviewBody::Image(PreviewState::Ready(t)) => assert_eq!(*t, expected_thumb),
+            _ => panic!("expected Ready with the card's thumbnail"),
+        }
+
+        // Code: mono = true, scroll = 0, text kept verbatim (leading spaces + final newline).
+        let raw_code = "  fn main() {\n      let x = 1;\n  }\n";
+        ingest(&mut h, text(raw_code), 1);
+        let code_clip = &h.items()[0];
+        assert_eq!(code_clip.kind, ClipKind::Code);
+        let (p, src) = ClipPreview::open(code_clip, PreviewKind::Text, Lang::Id);
+        assert!(src.is_none());
+        match p.body {
+            PreviewBody::Text { text, mono, scroll } => {
+                assert!(mono);
+                assert_eq!(scroll, 0);
+                assert_eq!(text, raw_code);
+            }
+            _ => panic!("expected text preview"),
+        }
+
+        // Plain prose: mono = false.
+        ingest(&mut h, text("halo dunia"), 2);
+        let prose_clip = &h.items()[0];
+        let (p, src) = ClipPreview::open(prose_clip, PreviewKind::Text, Lang::Id);
+        assert!(src.is_none());
+        assert_eq!(p.title, "Teks · 10 karakter");
+        match p.body {
+            PreviewBody::Text { text, mono, scroll } => {
+                assert!(!mono);
+                assert_eq!(scroll, 0);
+                assert_eq!(text, "halo dunia");
+            }
+            _ => panic!("expected text preview"),
+        }
+    }
+
+    #[test]
+    fn clip_preview_falls_back_to_the_thumbnail() {
+        use crate::clipboard::image::Thumb;
+        use crate::clipboard::preview::PreviewKind;
+        use crate::shelf_thumbs::PreviewState;
+
+        let mut h = History::new(50);
+        ingest(&mut h, image(1280, 720), 0);
+        let img_clip = h.items()[0].clone();
+        let expected_thumb = img_clip.image().expect("image").thumb.clone();
+        let other_thumb = Arc::new(Thumb {
+            w: 2,
+            h: 2,
+            bgra: vec![42; 16],
+        });
+
+        let (mut p, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id);
+        // Another id changes nothing.
+        p.answer(img_clip.id + 99, None, Some(&img_clip), Lang::Id);
+        assert!(matches!(p.body, PreviewBody::Image(PreviewState::Loading)));
+        assert_eq!(p.title, "Screenshot · 1280 × 720");
+
+        // None for an image clip falls back to its kept thumbnail and small title.
+        p.answer(img_clip.id, None, Some(&img_clip), Lang::Id);
+        assert_eq!(p.title, i18n::clip_image_small(Lang::Id, true));
+        match &p.body {
+            PreviewBody::Image(PreviewState::Ready(t)) => assert_eq!(t.as_ref(), &expected_thumb),
+            _ => panic!("expected fallback thumbnail"),
+        }
+
+        // A second answer changes nothing.
+        p.answer(
+            img_clip.id,
+            Some(Arc::clone(&other_thumb)),
+            Some(&img_clip),
+            Lang::Id,
+        );
+        match &p.body {
+            PreviewBody::Image(PreviewState::Ready(t)) => assert_eq!(t.as_ref(), &expected_thumb),
+            _ => panic!("second answer should be ignored"),
+        }
+
+        // For a Files clip, None becomes Failed.
+        let file_snap = ClipSnapshot {
+            files: vec![PathBuf::from(r"C:\pics\a.png")],
+            ..ClipSnapshot::default()
+        };
+        ingest(&mut h, file_snap, 1);
+        let file_clip = h.items()[0].clone();
+        let (mut fp, src) = ClipPreview::open(&file_clip, PreviewKind::Image, Lang::Id);
+        assert!(src.is_some());
+        fp.answer(file_clip.id, None, Some(&file_clip), Lang::Id);
+        assert!(matches!(fp.body, PreviewBody::Image(PreviewState::Failed)));
+
+        // For clip: None, None becomes Failed.
+        let (mut gp, _) = ClipPreview::open(&img_clip, PreviewKind::Image, Lang::Id);
+        gp.answer(img_clip.id, None, None, Lang::Id);
+        assert!(matches!(gp.body, PreviewBody::Image(PreviewState::Failed)));
+    }
+
+    #[test]
+    fn clip_preview_ends_when_its_card_is_gone() {
+        let mut h = History::new(50);
+        ingest(&mut h, text("a"), 0);
+        let id = h.items()[0].id;
+        assert!(!preview_gone(Some(id), &h));
+        assert!(!preview_gone(None, &h));
+        assert!(h.delete(id));
+        assert!(preview_gone(Some(id), &h));
+        assert!(!preview_gone(None, &h));
+    }
+
+    #[test]
+    fn clip_preview_enter_copies_the_previewed_card() {
+        let mut h = History::new(50);
+        ingest(&mut h, text("first"), 0);
+        ingest(&mut h, text("second"), 1);
+        let items = shown(&h, "");
+        let (a, b) = (items[0].id, items[1].id);
+        assert_eq!(enter_target(Some(a), &items, Some(b)), Some(a));
+        assert_eq!(enter_target(Some(b), &items, Some(a)), Some(b));
+        assert_eq!(enter_target(None, &items, Some(b)), effective(&items, Some(b)));
+        assert_eq!(enter_target(None, &items, None), effective(&items, None));
+        assert_eq!(enter_target(None, &[], Some(b)), effective(&[], Some(b)));
+    }
+
+    #[test]
+    fn clip_preview_wheel_spends_over_body_and_while_moving() {
+        assert_eq!(clip_preview_wheel(false, false, false), ClipPreviewWheel::Pass);
+        assert_eq!(clip_preview_wheel(false, true, false), ClipPreviewWheel::Pass);
+        assert_eq!(clip_preview_wheel(false, false, true), ClipPreviewWheel::Pass);
+        assert_eq!(clip_preview_wheel(true, true, false), ClipPreviewWheel::Scroll);
+        assert_eq!(clip_preview_wheel(true, false, true), ClipPreviewWheel::Spend);
+        assert_eq!(clip_preview_wheel(true, true, true), ClipPreviewWheel::Spend);
+        assert_eq!(clip_preview_wheel(true, false, false), ClipPreviewWheel::Pass);
+    }
+
+    #[test]
+    fn clip_preview_scroll_moves_up_at_once_when_more_rows_fit() {
+        // Scrolled to the bottom while a toast strip left 21 rows (max = 79).
+        // The strip leaves so 23 rows fit (max = 77): one Up press moves to 76.
+        assert_eq!(clip_preview_scroll_step(79, -1, 23, 100), 76);
+        // Normal steps stay clamped in 0..=total - rows.
+        assert_eq!(clip_preview_scroll_step(0, 3, 23, 100), 3);
+        assert_eq!(clip_preview_scroll_step(76, 3, 23, 100), 77);
+        assert_eq!(clip_preview_scroll_step(5, -1, 23, 10), 0);
+    }
+
+    #[test]
+    fn clip_preview_view_matches_requested_id() {
+        let mut clip = ClipState::default();
+        clip.history = History::new(50);
+        ingest(&mut clip.history, text("halo"), 0);
+        let card = &clip.history.items()[0];
+        let id = card.id;
+        let (preview, _) = ClipPreview::open(card, PreviewKind::Text, Lang::Id);
+        clip.preview = Some(preview);
+
+        let view = clip_view(&clip, true, "", (0, 0), false, false, Some(id));
+        assert_eq!(view.preview.map(|p| p.id), Some(id));
+        assert!(clip_view(&clip, true, "", (0, 0), false, false, None).preview.is_none());
+        assert!(clip_view(&clip, true, "", (0, 0), false, false, Some(id + 1)).preview.is_none());
+    }
+
+    #[test]
+    fn clip_preview_kept_until_all_three_clear() {
+        assert!(clip_preview_kept(Some(1), None, None));
+        assert!(clip_preview_kept(None, Some(1), None));
+        assert!(clip_preview_kept(None, None, Some(1)));
+        assert!(clip_preview_kept(Some(1), Some(2), Some(3)));
+        assert!(!clip_preview_kept(None, None, None));
     }
 }
