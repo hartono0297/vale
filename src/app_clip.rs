@@ -221,6 +221,23 @@ pub(super) fn clip_menu_label(kind: PreviewKind) -> &'static str {
     })
 }
 
+/// Whether the open preview (and its large pixels/lines) must stay alive:
+/// kept while the open panel or a closing panel still shows one.
+fn clip_preview_kept(
+    state: Option<u64>,
+    leaving: Option<u64>,
+    closed: Option<u64>,
+) -> bool {
+    state.is_some() || leaving.is_some() || closed.is_some()
+}
+
+/// Next scroll position for a text preview: clamps the stored scroll to the
+/// settled `(rows, total)` span first so scrolling up after more rows fit moves
+/// at once.
+fn clip_preview_scroll_step(scroll: usize, lines: i32, rows: usize, total: usize) -> usize {
+    preview::scroll_by(scroll.min(total.saturating_sub(rows)), lines, rows, total)
+}
+
 /// What a wheel notch on the Clipboard page does for an open preview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClipPreviewWheel {
@@ -1215,12 +1232,11 @@ impl App {
     /// nor a closing panel needs them. Only clears the renderer slot when a
     /// Clipboard preview was held (the File shelf shares that bitmap slot).
     pub(super) fn drop_unused_clip_preview(&mut self) {
-        let kept = self.state.clip_preview().is_some()
-            || self.leaving.as_ref().is_some_and(|s| s.clip_preview.is_some())
-            || self
-                .closed_panel
-                .as_ref()
-                .is_some_and(|s| s.clip_preview.is_some());
+        let kept = clip_preview_kept(
+            self.state.clip_preview(),
+            self.leaving.as_ref().and_then(|s| s.clip_preview),
+            self.closed_panel.as_ref().and_then(|s| s.clip_preview),
+        );
         if !kept && self.clip.preview.take().is_some() {
             self.renderer.drop_clip_preview();
         }
@@ -1240,7 +1256,7 @@ impl App {
         else {
             return;
         };
-        let next = preview::scroll_by(*scroll, lines, rows, total);
+        let next = clip_preview_scroll_step(*scroll, lines, rows, total);
         if next != *scroll {
             *scroll = next;
             self.redraw_clip();
@@ -1933,5 +1949,41 @@ mod tests {
         assert_eq!(clip_preview_wheel(true, false, true), ClipPreviewWheel::Spend);
         assert_eq!(clip_preview_wheel(true, true, true), ClipPreviewWheel::Spend);
         assert_eq!(clip_preview_wheel(true, false, false), ClipPreviewWheel::Pass);
+    }
+
+    #[test]
+    fn clip_preview_scroll_moves_up_at_once_when_more_rows_fit() {
+        // Scrolled to the bottom while a toast strip left 21 rows (max = 79).
+        // The strip leaves so 23 rows fit (max = 77): one Up press moves to 76.
+        assert_eq!(clip_preview_scroll_step(79, -1, 23, 100), 76);
+        // Normal steps stay clamped in 0..=total - rows.
+        assert_eq!(clip_preview_scroll_step(0, 3, 23, 100), 3);
+        assert_eq!(clip_preview_scroll_step(76, 3, 23, 100), 77);
+        assert_eq!(clip_preview_scroll_step(5, -1, 23, 10), 0);
+    }
+
+    #[test]
+    fn clip_preview_view_matches_requested_id() {
+        let mut clip = ClipState::default();
+        clip.history = History::new(50);
+        ingest(&mut clip.history, text("halo"), 0);
+        let card = &clip.history.items()[0];
+        let id = card.id;
+        let (preview, _) = ClipPreview::open(card, PreviewKind::Text, Lang::Id);
+        clip.preview = Some(preview);
+
+        let view = clip_view(&clip, true, "", (0, 0), false, false, Some(id));
+        assert_eq!(view.preview.map(|p| p.id), Some(id));
+        assert!(clip_view(&clip, true, "", (0, 0), false, false, None).preview.is_none());
+        assert!(clip_view(&clip, true, "", (0, 0), false, false, Some(id + 1)).preview.is_none());
+    }
+
+    #[test]
+    fn clip_preview_kept_until_all_three_clear() {
+        assert!(clip_preview_kept(Some(1), None, None));
+        assert!(clip_preview_kept(None, Some(1), None));
+        assert!(clip_preview_kept(None, None, Some(1)));
+        assert!(clip_preview_kept(Some(1), Some(2), Some(3)));
+        assert!(!clip_preview_kept(None, None, None));
     }
 }
