@@ -9,6 +9,7 @@ use crate::calendar::CalendarSnapshot;
 use crate::clean::{CleanCat, CleanEvent, CleanMode};
 use crate::cli::CliEvent;
 use crate::clipboard::image::Thumb;
+use crate::clipboard::preview::Loaded;
 use crate::config::{OpenMode, PhoneNet, ToastStyle};
 use crate::devices::DevicesEvent;
 use crate::greeting::DayPeriod;
@@ -745,7 +746,7 @@ pub enum Event {
     /// card `id`. `App` keeps it; the reducer ignores it.
     ClipPreviewReady {
         id: u64,
-        thumb: Option<std::sync::Arc<Thumb>>,
+        loaded: Option<Loaded>,
     },
 }
 

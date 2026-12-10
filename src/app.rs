@@ -1884,8 +1884,8 @@ impl App {
                     self.on_shelf_decoded(&key, preview, thumb, now);
                     continue;
                 }
-                Event::ClipPreviewReady { id, thumb } => {
-                    self.on_clip_preview_ready(id, thumb);
+                Event::ClipPreviewReady { id, loaded } => {
+                    self.on_clip_preview_ready(id, loaded);
                     continue;
                 }
                 // The self-update's workers: `App` decides what shows.
