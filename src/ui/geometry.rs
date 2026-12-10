@@ -51,12 +51,18 @@ pub enum ShapeKind {
     PanelClean,
 }
 
-/// The open panel's shape: the CLI page enlarged when asked for, the
-/// cleaner taller than a page, every other page the same.
-pub fn panel_kind(page: crate::model::Page, cli_tall: bool, cleaner: bool) -> ShapeKind {
+/// The open panel's shape: the CLI page enlarged or a Clipboard preview when
+/// asked for, the cleaner taller than a page, every other page the same.
+pub fn panel_kind(
+    page: crate::model::Page,
+    cli_tall: bool,
+    cleaner: bool,
+    clip_preview: bool,
+) -> ShapeKind {
     use crate::model::Page;
     match page {
         Page::Cli if cli_tall => ShapeKind::PanelTall,
+        Page::Clipboard if clip_preview => ShapeKind::PanelTall,
         Page::System if cleaner => ShapeKind::PanelClean,
         _ => ShapeKind::Panel,
     }
@@ -1459,6 +1465,12 @@ pub struct HitRegions {
     pub cli_output: Option<Rect>,
     /// The Clipboard page's cards, where the wheel scrolls them.
     pub clip_list: Option<Rect>,
+    /// The Clipboard preview's body (picture or text), where the wheel never
+    /// turns the page.
+    pub clip_preview: Option<Rect>,
+    /// `(rows, total)` of the text preview last drawn; `None` for a picture or
+    /// any other view.
+    pub clip_preview_span: Option<(usize, usize)>,
     /// The Notifikasi page's rows, where the wheel scrolls them.
     pub notif_list: Option<Rect>,
     /// The Mixer page's slider tracks, by row: where a press sets a level.
@@ -1746,11 +1758,28 @@ mod tests {
                 assert!(s.y + s.h <= TALL_WINDOW_H, "{style:?} from {from:?}: {s:?}");
             }
         }
-        assert_eq!(panel_kind(Page::System, false, true), ShapeKind::PanelClean);
-        assert_eq!(panel_kind(Page::System, true, false), ShapeKind::Panel);
-        assert_eq!(panel_kind(Page::Cli, true, true), ShapeKind::PanelTall);
-        assert_eq!(panel_kind(Page::Cli, false, true), ShapeKind::Panel);
-        assert_eq!(panel_kind(Page::Media, true, true), ShapeKind::Panel);
+        assert_eq!(panel_kind(Page::System, false, true, false), ShapeKind::PanelClean);
+        assert_eq!(panel_kind(Page::System, true, false, false), ShapeKind::Panel);
+        assert_eq!(panel_kind(Page::Cli, true, true, false), ShapeKind::PanelTall);
+        assert_eq!(panel_kind(Page::Cli, false, true, false), ShapeKind::Panel);
+        assert_eq!(panel_kind(Page::Media, true, true, false), ShapeKind::Panel);
+    }
+
+    #[test]
+    fn clip_preview_panel_is_tall() {
+        use crate::model::Page;
+        assert_eq!(
+            panel_kind(Page::Clipboard, false, false, true),
+            ShapeKind::PanelTall
+        );
+        assert_eq!(
+            panel_kind(Page::Clipboard, true, true, false),
+            ShapeKind::Panel
+        );
+        assert_eq!(
+            panel_kind(Page::Notes, false, false, true),
+            ShapeKind::Panel
+        );
     }
 
     #[test]

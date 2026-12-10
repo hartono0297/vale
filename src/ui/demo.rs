@@ -212,6 +212,11 @@
 //! `-files`, each also as `...-plain` without Bata) draw fixed made-up text,
 //! a drawn thumbnail and three made-up file names; never the real clipboard.
 //!
+//! The Clipboard card preview's scenes (`clipboard-preview-image`,
+//! `clipboard-preview-small`, `clipboard-preview-text`,
+//! `clipboard-preview-code`) draw the tall panel with generated gradients or
+//! fixed text; never the real clipboard.
+//!
 //! The cleaner's scenes (`cleaner`, `cleaner-confirm`, `cleaner-done`)
 //! use fixed sizes and never start the scanner or the cleaner. Its Mole
 //! scenes (`cleaner-mole`, `cleaner-mole-scanning`, `cleaner-mole-confirm`,
@@ -326,7 +331,8 @@ use super::glass::{
 use super::glass_policy;
 use super::notch_fill::{self, fill_alpha};
 use super::render::{
-    CleanerView, CliView, ClipNoticeView, ClipView, DevicesView, FolderMenuView, Frame, MoleView, RecFrame, RecordView, VideoThumbView,
+    CleanerView, CliView, ClipNoticeView, ClipPreviewBody, ClipPreviewView, ClipView, DevicesView,
+    FolderMenuView, Frame, MoleView, RecFrame, RecordView, VideoThumbView,
     DigitFx, NoticeCloseView, NotifView, PlayFrame, Progress, Renderer, RobotFrame, SearchView, SheetKind, ShotView,
     ShelfPreviewView, SystemView, ToastBadgeView, ToastLogoView,
 };
@@ -570,6 +576,14 @@ enum ClipDemo {
     Long,
     /// The design's cards with "Hapus semua" pressed once: it reads "Yakin?".
     Armed,
+    /// Card preview of a full-size screenshot (1024 x 576 gradient).
+    PreviewImage,
+    /// Card preview with only the kept thumbnail (184 x 104 gradient).
+    PreviewSmall,
+    /// Card preview of a long prose text, scrolled down 5 lines.
+    PreviewText,
+    /// Card preview of indented code in the mono font.
+    PreviewCode,
 }
 
 /// The Notifikasi page's states. Fixed fake toasts and a fixed "now": never
@@ -898,6 +912,17 @@ const fn clipboard(name: &'static str, which: ClipDemo) -> Scene {
     Scene {
         name,
         view: View0::Panel(Page::Clipboard),
+        kind: if matches!(
+            which,
+            ClipDemo::PreviewImage
+                | ClipDemo::PreviewSmall
+                | ClipDemo::PreviewText
+                | ClipDemo::PreviewCode
+        ) {
+            ShapeKind::PanelTall
+        } else {
+            ShapeKind::Panel
+        },
         clip: which,
         ..BASE
     }
@@ -1666,7 +1691,7 @@ const fn arrange_page(name: &'static str, which: ArrangeDemo) -> Scene {
     }
 }
 
-const SCENES: [Scene; 256] = [
+const SCENES: [Scene; 260] = [
     Scene {
         name: "idle",
         kind: ShapeKind::Idle,
@@ -2143,6 +2168,10 @@ const SCENES: [Scene; 256] = [
     clipboard("clipboard-off", ClipDemo::Off),
     clipboard("clipboard-long", ClipDemo::Long),
     clipboard("clipboard-armed", ClipDemo::Armed),
+    clipboard("clipboard-preview-image", ClipDemo::PreviewImage),
+    clipboard("clipboard-preview-small", ClipDemo::PreviewSmall),
+    clipboard("clipboard-preview-text", ClipDemo::PreviewText),
+    clipboard("clipboard-preview-code", ClipDemo::PreviewCode),
     // The Notifikasi page: fixed fake toasts, one with a drawn logo.
     notifications("notifications", NotifDemo::Design),
     notifications("notifications-selected", NotifDemo::Selected),
@@ -3522,6 +3551,7 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 "shelf-preview-failed" => Some(crate::shelf_thumbs::PreviewState::Failed),
                 _ => None,
             };
+            let clip_preview = demo_clip_preview(scene.clip);
             let shelf_elapsed = shelf_span.map_or(0, |ms| match frozen_shelf {
                 Some(p) => (p.clamp(0.0, 1.0) * ms as f32) as u64,
                 None => into as u64,
@@ -3759,7 +3789,7 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 lyrics_card_open: false,
                 volume: scene.volume,
                 cli: cli.view(),
-                clip: clip_view(&clips, scene.clip),
+                clip: clip_view(&clips, scene.clip, clip_preview.as_ref().map(DemoClipPreview::view)),
                 notif: notif_view(&notif_items, &notif_logos, scene.notif),
                 arrange: demo_arrange_view(scene.arrange),
                 search: SearchView {
@@ -4289,11 +4319,130 @@ fn demo_thumb() -> Thumb {
     Thumb { w, h, bgra }
 }
 
-/// The Clipboard page for `which`, from `clips` (`demo_clips`).
-fn clip_view(clips: &[Clip], which: ClipDemo) -> ClipView<'_> {
-    let now = demo_clip_now();
+/// Owned data for a Clipboard preview demo scene.
+struct DemoClipPreview {
+    id: u64,
+    title: String,
+    body: DemoClipPreviewBody,
+}
+
+enum DemoClipPreviewBody {
+    Image(crate::shelf_thumbs::PreviewState),
+    Text {
+        text: String,
+        mono: bool,
+        scroll: usize,
+    },
+}
+
+impl DemoClipPreview {
+    fn view(&self) -> ClipPreviewView<'_> {
+        ClipPreviewView {
+            id: self.id,
+            title: &self.title,
+            body: match &self.body {
+                DemoClipPreviewBody::Image(state) => ClipPreviewBody::Image(state),
+                DemoClipPreviewBody::Text { text, mono, scroll } => ClipPreviewBody::Text {
+                    text,
+                    mono: *mono,
+                    scroll: *scroll,
+                },
+            },
+        }
+    }
+}
+
+fn demo_clip_preview(which: ClipDemo) -> Option<DemoClipPreview> {
+    let lang = crate::i18n::lang();
     match which {
-        ClipDemo::Design => ClipView {
+        ClipDemo::PreviewImage => Some(DemoClipPreview {
+            id: 901,
+            title: crate::i18n::clip_image_meta(lang, true, 1920, 1080),
+            body: DemoClipPreviewBody::Image(crate::shelf_thumbs::PreviewState::Ready(
+                std::sync::Arc::new(demo_gradient(
+                    1024,
+                    576,
+                    [0x2F, 0x6B, 0xC9],
+                    [0xF0, 0x9A, 0x4B],
+                )),
+            )),
+        }),
+        ClipDemo::PreviewSmall => Some(DemoClipPreview {
+            id: 902,
+            title: crate::i18n::clip_image_small(lang, true),
+            body: DemoClipPreviewBody::Image(crate::shelf_thumbs::PreviewState::Ready(
+                std::sync::Arc::new(demo_gradient(
+                    184,
+                    104,
+                    [0x2F, 0x6B, 0xC9],
+                    [0xF0, 0x9A, 0x4B],
+                )),
+            )),
+        }),
+        ClipDemo::PreviewText => {
+            let text = (1..=40)
+                .map(|i| match i {
+                    1 => "Catatan rapat revisi denah lantai dua dan tiga:".to_owned(),
+                    2 => String::new(),
+                    7 => "Pastikan ukuran bukaan jendela di sisi timur sesuai dengan gambar kerja terakhir sebelum dikirim ke tim lapangan sore ini.".to_owned(),
+                    _ => format!("{i}. Poin pemeriksaan dokumen dan penyesuaian jadwal proyek minggu ini."),
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let title = crate::i18n::clip_text_meta(lang, ClipKind::Text, text.chars().count());
+            Some(DemoClipPreview {
+                id: 903,
+                title,
+                body: DemoClipPreviewBody::Text {
+                    text,
+                    mono: false,
+                    scroll: 5,
+                },
+            })
+        }
+        ClipDemo::PreviewCode => {
+            let text = [
+                "fn wrap_lines(input: &str, max_width: usize) -> Vec<String> {",
+                "    let mut out = Vec::new();",
+                "    for raw in input.split('\\n') {",
+                "        if raw.len() <= max_width {",
+                "            out.push(raw.to_owned());",
+                "        } else {",
+                "            out.push(raw[..max_width].to_owned());",
+                "        }",
+                "    }",
+                "    out",
+                "}",
+            ]
+            .join("\n");
+            let title = crate::i18n::clip_text_meta(lang, ClipKind::Code, text.chars().count());
+            Some(DemoClipPreview {
+                id: 904,
+                title,
+                body: DemoClipPreviewBody::Text {
+                    text,
+                    mono: true,
+                    scroll: 0,
+                },
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The Clipboard page for `which`, from `clips` (`demo_clips`).
+fn clip_view<'a>(
+    clips: &'a [Clip],
+    which: ClipDemo,
+    preview: Option<ClipPreviewView<'a>>,
+) -> ClipView<'a> {
+    let now = demo_clip_now();
+    let mut view = match which {
+        ClipDemo::Design
+        | ClipDemo::PreviewImage
+        | ClipDemo::PreviewSmall
+        | ClipDemo::PreviewText
+        | ClipDemo::PreviewCode => ClipView {
             items: clips.iter().collect(),
             total: DEMO_CLIP_TOTAL,
             selected: clips.first().map(|c| c.id),
@@ -4343,7 +4492,9 @@ fn clip_view(clips: &[Clip], which: ClipDemo) -> ClipView<'_> {
             enabled: false,
             ..ClipView::empty(now)
         },
-    }
+    };
+    view.preview = preview;
+    view
 }
 
 /// One notice per badge style, with the design's texts; the cleaner's are

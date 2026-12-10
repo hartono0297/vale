@@ -546,6 +546,8 @@ pub enum Event {
     /// Enter in the search field copied an entry: the panel closes like
     /// after a shortcut, and the keyboard goes back.
     ClipCommit,
+    /// Open the Clipboard page's preview on this card id, or close it.
+    ClipPreview(Option<u64>),
     /// Scroll the CLI output `lines` up (negative: down), at most `max` lines
     /// above the newest: the wheel over the output, PageUp and PageDown.
     CliScroll {
@@ -737,6 +739,12 @@ pub enum Event {
     ShelfDecoded {
         key: String,
         preview: bool,
+        thumb: Option<std::sync::Arc<Thumb>>,
+    },
+    /// A worker loaded (or failed to load) the preview picture of clipboard
+    /// card `id`. `App` keeps it; the reducer ignores it.
+    ClipPreviewReady {
+        id: u64,
         thumb: Option<std::sync::Arc<Thumb>>,
     },
 }
@@ -964,6 +972,8 @@ pub enum Hit {
     ClipDelete(u64),
     /// "Hapus semua" on the Clipboard page.
     ClipClear,
+    /// The Clipboard preview's back button: returns to the cards.
+    ClipPreviewBack,
     /// The screenshot preview's buttons and its thumbnail (screenshot id):
     /// "Salin lagi", "Simpan", "Hapus", and opening the file.
     ShotCopy(u64),

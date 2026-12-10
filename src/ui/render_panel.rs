@@ -5,6 +5,7 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::mem::ManuallyDrop;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,14 +20,16 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_LAYER_PARAMETERS, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Bitmap,
     ID2D1Brush, ID2D1Geometry,
 };
-use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, IDWriteTextFormat,
+};
 use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::{
-    CleanerView, CliView, ClipView, DevicesView, FolderMenuView, Frame, GroupShown, NotifView,
-    Progress, Renderer, RobotFrame, RowSize, SearchView, ShelfPreviewView, SystemView,
-    ToastBadgeView, color, d2d_rect, mix,
+    CleanerView, CliView, ClipPreviewBody, ClipPreviewView, ClipView, DevicesView, FolderMenuView,
+    Frame, GroupShown, NotifView, Progress, Renderer, RobotFrame, RowSize, SearchView,
+    ShelfPreviewView, SystemView, ToastBadgeView, color, d2d_rect, mix,
 };
 use crate::audio::{self, MixerRow, Target};
 use crate::calendar::{CalEvent, CalStatus, EventTime, events_on, range_for};
@@ -68,21 +71,24 @@ use crate::ui::month_grid::{CellCanvas, CellLook, DayState, Filled, day_geometry
 use crate::ui::motion::{ease_out_cubic, page_fade_frame, panel_fade, panel_regions_wanted};
 use crate::ui::panel_layout::{
     ArrangeLayout, ArrangeShape, CLEAN_CHECK, CLEANER_READY, StripKind, CLI_LINE_H, CLI_TERM_RADIUS,
-    CLIP_RADIUS, CLIP_SCROLLBAR_W, CLIP_THUMB_W, CalendarLayout, CleanFoot, CleanHead,
-    CleanerLayout, CliHead, CliLayout, ClipButton, ClipLayout, DEV_BAR_H, DevicesHead,
-    DevicesLayout, HOUR_GUTTER, ListLayout, MENU_RADIUS, MENU_ROW_RADIUS, MIXER_TRACK_H,
-    MOLE_LOG_LINE_H, MOLE_LOG_PAD, MenuLayout, MeterLayout, MixerLayout, MoleFoot, MoleLayout,
-    NOTE_PIN, NOTIF_DOT, NOTIF_RADIUS, NOTIF_TIME_W, note_pin_rect, NotifHead, NotifLayout, PageLayout, PomodoroLayout, RING_STROKE,
-    SEG_PAD, SYS_RING_STROKE, SearchLayout, ShelfLayout, ShelfPreviewLayout, ShortcutsLayout,
-    SystemHead, SystemLayout,
-    VOLUME_HUD_H, WEEK_HEAD_H, arrange_layout, calendar_layout, cleaner_layout, cli_folder_menu,
-    cli_layout, cli_suggestions, clipboard_layout, device_shapes, devices_layout,
-    media_hits_for, media_panel_layout, media_progress_layout, mixer_layout, mole_layout, mole_log_rows,
-    mole_log_skip, notes_layout, notif_layout, page_dots, pomodoro_compact_layout,
-    pomodoro_compact_layout_robot, pomodoro_layout, caption_compact_layout, record_compact_layout, tail_fit, rec_meter_heights, rec_mute_regions, REC_BAR_REST, REC_SRC_BARS, REC_SRC_METER_H, REC_WELL, rec_word_slot, record_layout, rec_new_days, rec_group_day, screen_compact_sources, screen_label_slot, RecListInput, RecordHead, RecordLayout, regions, REC_BAR_GAP, REC_BAR_W, reminders_layout, search_layout,
-    settings_button, shelf_card_layout, shelf_layout, shelf_phone_tag, shelf_preview_layout,
-    shortcuts_layout,
-    system_layout, tile_parts, update_strip_parts, volume_hud_layout, waiting_strip,
+    CLIP_RADIUS, CLIP_SCROLLBAR_W, CLIP_TEXT_LINE_H, CLIP_THUMB_W, CalendarLayout, CleanFoot,
+    CleanHead, CleanerLayout, CliHead, CliLayout, ClipButton, ClipLayout, ClipPreviewLayout,
+    DEV_BAR_H, DevicesHead, DevicesLayout, HOUR_GUTTER, ListLayout, MENU_RADIUS, MENU_ROW_RADIUS,
+    MIXER_TRACK_H, MOLE_LOG_LINE_H, MOLE_LOG_PAD, MenuLayout, MeterLayout, MixerLayout, MoleFoot,
+    MoleLayout, NOTE_PIN, NOTIF_DOT, NOTIF_RADIUS, NOTIF_TIME_W, note_pin_rect, NotifHead,
+    NotifLayout, PageLayout, PomodoroLayout, RING_STROKE, SEG_PAD, SYS_RING_STROKE, SearchLayout,
+    ShelfLayout, ShelfPreviewLayout, ShortcutsLayout, SystemHead, SystemLayout, VOLUME_HUD_H,
+    WEEK_HEAD_H, arrange_layout, calendar_layout, cleaner_layout, cli_folder_menu, cli_layout,
+    cli_suggestions, clip_preview_layout, clipboard_layout, device_shapes, devices_layout,
+    media_hits_for, media_panel_layout, media_progress_layout, mixer_layout, mole_layout,
+    mole_log_rows, mole_log_skip, notes_layout, notif_layout, page_dots, pomodoro_compact_layout,
+    pomodoro_compact_layout_robot, pomodoro_layout, caption_compact_layout, record_compact_layout,
+    tail_fit, rec_meter_heights, rec_mute_regions, REC_BAR_REST, REC_SRC_BARS, REC_SRC_METER_H,
+    REC_WELL, rec_word_slot, record_layout, rec_new_days, rec_group_day, screen_compact_sources,
+    screen_label_slot, RecListInput, RecordHead, RecordLayout, regions, REC_BAR_GAP, REC_BAR_W,
+    reminders_layout, search_layout, settings_button, shelf_card_layout, shelf_layout,
+    shelf_phone_tag, shelf_preview_layout, shortcuts_layout, system_layout, tile_parts,
+    update_strip_parts, volume_hud_layout, waiting_strip,
 };
 use crate::ui::robot::{Expr, Pose};
 use crate::ui::phone_view::PhoneView;
@@ -490,7 +496,12 @@ impl Renderer {
         shape: ShapeRect,
         frame: &Frame,
     ) -> Result<()> {
-        let kind = panel_kind(frame.page, frame.cli.tall, frame.cleaner.is_some());
+        let kind = panel_kind(
+            frame.page,
+            frame.cli.tall,
+            frame.cleaner.is_some(),
+            frame.clip.preview.is_some(),
+        );
         let rest = shape_for(style, kind);
         let settled = shape == rest;
         // Content is fully visible by ~70 % of the growth, so the panel reads
@@ -528,7 +539,12 @@ impl Renderer {
         // Sized as it showed (`frame` carries what it showed, not the reset).
         let rest = shape_for(
             style,
-            panel_kind(page, frame.cli.tall, frame.cleaner.is_some()),
+            panel_kind(
+                page,
+                frame.cli.tall,
+                frame.cleaner.is_some(),
+                frame.clip.preview.is_some(),
+            ),
         );
         let fade = panel_fade(shape.h, rest.h, frame.transit.fade_floor_h);
         if fade <= 0.0 {
@@ -711,9 +727,18 @@ impl Renderer {
                     ..l.term
                 });
             }
-            if let PageLayout::Clipboard(l) = &layout {
-                self.regions.clip_list = Some(l.list);
-            }
+            self.regions.clip_list = match &layout {
+                PageLayout::Clipboard(l) => Some(l.list),
+                _ => None,
+            };
+            self.regions.clip_preview = match &layout {
+                PageLayout::ClipPreview(l) => Some(l.frame.image),
+                _ => None,
+            };
+            self.regions.clip_preview_span = match &layout {
+                PageLayout::ClipPreview(l) => l.text.as_ref().map(|t| (t.rows, t.total)),
+                _ => None,
+            };
             self.regions.notif_list = match &layout {
                 PageLayout::Notifications(l) => Some(l.list),
                 _ => None,
@@ -892,6 +917,18 @@ impl Renderer {
                 l.menu = frame.cli.menu.map(|m| cli_folder_menu(&l, &m.items));
                 PageLayout::Cli(l)
             }
+            Page::Clipboard if page == frame.page && frame.clip.preview.is_some() => {
+                let view = frame.clip.preview.expect("checked above");
+                let text = match view.body {
+                    ClipPreviewBody::Image(_) => None,
+                    ClipPreviewBody::Text { text, mono, scroll } => {
+                        let w = shelf_preview_layout(s, strip).image.w;
+                        let lines = self.clip_preview_lines(view.id, text, mono, w);
+                        Some((lines.len(), scroll))
+                    }
+                };
+                PageLayout::ClipPreview(clip_preview_layout(s, strip, text))
+            }
             Page::Clipboard => {
                 let clip = &frame.clip;
                 let ids: Vec<u64> = clip.items.iter().map(|c| c.id).collect();
@@ -1025,6 +1062,12 @@ impl Renderer {
             }
             PageLayout::Cli(l) => self.paint_cli(l, frame),
             PageLayout::Clipboard(l) => self.paint_clipboard(l, &frame.clip),
+            PageLayout::ClipPreview(l) => {
+                if let Some(view) = frame.clip.preview {
+                    self.paint_clip_preview(l, view);
+                }
+                Ok(())
+            }
             PageLayout::Notifications(l) => self.paint_notifications(l, &frame.notif),
             PageLayout::Shortcuts(l) => {
                 self.paint_shortcuts(l, &frame.tiles);
@@ -4094,6 +4137,93 @@ impl Renderer {
             self.palette.secondary,
             1.0,
         );
+    }
+
+    /// The text format for the Clipboard preview: prose (12) or code (11).
+    fn clip_preview_format(&self, mono: bool) -> &IDWriteTextFormat {
+        if mono {
+            &self.fonts.clip_preview_mono
+        } else {
+            &self.fonts.clip_preview_text
+        }
+    }
+
+    /// `text` wrapped to `w` logical px in the preview's text or mono format,
+    /// split into its visual lines verbatim (without line endings), and cached
+    /// by card id, `mono`, UI font and width.
+    fn clip_preview_lines(&self, id: u64, text: &str, mono: bool, w: f32) -> Rc<Vec<String>> {
+        let key = (id, mono, self.ui_font, w.to_bits());
+        if let Some((k, lines)) = self.clip_preview_lines.borrow().as_ref()
+            && *k == key
+        {
+            return Rc::clone(lines);
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let format = self.clip_preview_format(mono);
+        let mut out = Vec::new();
+        if let Ok(layout) = self.layout(&wide, format, w, 1e7) {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            if unsafe { layout.GetMetrics(&mut m) }.is_ok() {
+                let count = m.lineCount.max(1) as usize;
+                let mut metrics = vec![DWRITE_LINE_METRICS::default(); count];
+                let mut got = 0u32;
+                if unsafe { layout.GetLineMetrics(Some(&mut metrics), &mut got) }.is_ok() {
+                    let mut pos = 0usize;
+                    for line in &metrics[..got as usize] {
+                        let len = line.length as usize;
+                        let content = len.saturating_sub(line.newlineLength as usize);
+                        let end = (pos + content).min(wide.len());
+                        out.push(String::from_utf16_lossy(&wide[pos..end]));
+                        pos = (pos + len).min(wide.len());
+                    }
+                }
+            }
+        }
+        let lines = Rc::new(out);
+        *self.clip_preview_lines.borrow_mut() = Some((key, Rc::clone(&lines)));
+        lines
+    }
+
+    /// The Clipboard card preview: a picture delegates to `paint_shelf_preview`,
+    /// a text draws the header, only the visible wrapped lines and the
+    /// scrollbar. Per-draw alpha only, so it is safe inside a reveal.
+    fn paint_clip_preview(&self, l: &ClipPreviewLayout, view: ClipPreviewView) {
+        match view.body {
+            ClipPreviewBody::Image(state) => {
+                let key = format!("clip:{}", view.id);
+                self.paint_shelf_preview(
+                    &l.frame,
+                    ShelfPreviewView {
+                        name: view.title,
+                        state,
+                        key: &key,
+                    },
+                );
+            }
+            ClipPreviewBody::Text { text, mono, .. } => {
+                self.paint_phone_back(l.frame.back);
+                self.heading(view.title, l.frame.title);
+                if let Some(t) = &l.text {
+                    let lines = self.clip_preview_lines(view.id, text, mono, l.frame.image.w);
+                    let format = self.clip_preview_format(mono);
+                    // 4 px wider than the column so a wrapped line never wraps a second time.
+                    let box_w = l.frame.image.w + 4.0;
+                    for (i, line) in lines.iter().skip(t.scroll).take(t.rows).enumerate() {
+                        let row = Rect {
+                            x: l.frame.image.x,
+                            y: l.frame.image.y + i as f32 * CLIP_TEXT_LINE_H,
+                            w: box_w,
+                            h: CLIP_TEXT_LINE_H,
+                        };
+                        self.text_colored(line, format, row, self.palette.text, 1.0);
+                    }
+                    if let Some(bar) = t.scrollbar {
+                        self.set_color(self.palette.secondary, 0.55);
+                        self.fill_round(bar, CLIP_SCROLLBAR_W / 2.0);
+                    }
+                }
+            }
+        }
     }
 
     /// The round back button every phone view starts with.
@@ -7471,6 +7601,116 @@ mod tests {
         assert!(checked > 40, "only {checked} strings checked");
         cut.dedup();
         assert!(cut.is_empty(), "cut:\n{}", cut.join("\n"));
+    }
+
+    #[test]
+    fn clip_preview_lines_keep_every_character() {
+        use crate::config::Style;
+        use crate::ui::fonts;
+        use crate::ui::panel_layout::clip_preview_layout;
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut r = Renderer::new().expect("renderer");
+        if !fonts::embedded(&r.dwrite).loaded.jetbrains_mono {
+            eprintln!("skipped: the embedded fonts are not in this binary");
+            return;
+        }
+        let s = shape_for(Style::Pill, ShapeKind::PanelTall);
+        let w = clip_preview_layout(s, false, None).frame.image.w;
+        let sample = "a\r\n\r\n\tb  c\n    d \u{1F600}\n";
+        let want = ["a", "", "\tb  c", "    d \u{1F600}", ""];
+        let huge = "x".repeat(60_000);
+        let digits = "1,".repeat(30_000);
+
+        for ui in [UiFont::Sans, UiFont::Mono] {
+            r.set_ui_font(ui).expect("font");
+            for mono in [false, true] {
+                let tag = format!("{ui:?} mono={mono}");
+                let format = r.clip_preview_format(mono);
+
+                let lines = r.clip_preview_lines(1, sample, mono, w);
+                assert_eq!(lines.as_slice(), &want, "{tag}: verbatim lines");
+                let cached = r.clip_preview_lines(1, sample, mono, w);
+                assert!(Rc::ptr_eq(&lines, &cached), "{tag}: wrap cache should reuse lines");
+
+                let wrapped = r.clip_preview_lines(2, &huge, mono, w);
+                assert!(
+                    wrapped.len() > 100,
+                    "{tag}: 60 KB unbroken text gave only {} lines",
+                    wrapped.len()
+                );
+                assert_eq!(wrapped.concat(), huge, "{tag}: characters lost");
+                for (i, line) in wrapped.iter().enumerate() {
+                    let mw = r.text_width(line, format);
+                    assert!(
+                        mw <= w + 0.5,
+                        "{tag}: line {i} measures {mw} px in a {w} px box"
+                    );
+                }
+
+                let num_lines = r.clip_preview_lines(4, &digits, mono, w);
+                assert_eq!(num_lines.concat(), digits, "{tag}: digit characters lost");
+                for (i, line) in num_lines.iter().enumerate() {
+                    let wide: Vec<u16> = line.encode_utf16().collect();
+                    let layout = r
+                        .layout(&wide, format, w + 4.0, CLIP_TEXT_LINE_H)
+                        .expect("line layout");
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    unsafe { layout.GetMetrics(&mut m) }.expect("line metrics");
+                    assert_eq!(
+                        m.lineCount, 1,
+                        "{tag}: digit line {i} wrapped to {} lines in drawn box",
+                        m.lineCount
+                    );
+                }
+
+                let empty = r.clip_preview_lines(3, "", mono, w);
+                assert!(
+                    empty.len() <= 1 && empty.iter().all(|l| l.is_empty()),
+                    "{tag}: empty gave {empty:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clip_preview_layout_skips_digit_typography() {
+        use crate::ui::fonts;
+        use windows::Win32::Graphics::DirectWrite::{DWRITE_TEXT_RANGE, IDWriteTypography};
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut r = Renderer::new().expect("renderer");
+        if !fonts::embedded(&r.dwrite).loaded.jetbrains_mono {
+            eprintln!("skipped: the embedded fonts are not in this binary");
+            return;
+        }
+        let wide: Vec<u16> = "1,2,3".encode_utf16().collect();
+        let has_typo = |r: &Renderer, format: &IDWriteTextFormat| unsafe {
+            let layout = r.layout(&wide, format, 200.0, 20.0).expect("layout");
+            let mut typography: Option<IDWriteTypography> = None;
+            let mut range = DWRITE_TEXT_RANGE::default();
+            layout
+                .GetTypography(0, &mut typography, Some(&mut range))
+                .expect("typography query");
+            typography.is_some()
+        };
+        for ui in [UiFont::Sans, UiFont::Mono] {
+            r.set_ui_font(ui).expect("font");
+            assert!(
+                !has_typo(&r, &r.fonts.clip_preview_text),
+                "{ui:?}: preview prose format must skip digit typography"
+            );
+            assert!(
+                !has_typo(&r, &r.fonts.clip_preview_mono),
+                "{ui:?}: preview mono format must skip digit typography"
+            );
+            assert!(
+                has_typo(&r, &r.fonts.clip_value),
+                "{ui:?}: clip_value must keep digit typography"
+            );
+        }
     }
 
     /// The notice chips (their widths are constants: `ACTION_W`,

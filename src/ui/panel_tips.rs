@@ -93,6 +93,7 @@ pub fn has_tip(hit: &Hit) -> bool {
             | Hit::ShelfRemove(_)
             | Hit::PhoneBack
             | Hit::ShelfPreviewBack
+            | Hit::ClipPreviewBack
             | Hit::PhoneShowQr
             | Hit::PhoneCopyLink
             | Hit::ArrangePlay(_)
@@ -228,7 +229,7 @@ pub fn tip_for(hit: &Hit, ctx: &TipCtx) -> Option<Tip> {
 
         // Esc closes the search; the phone link and the cleaner have no key.
         Hit::SearchBack => Tip::named(Key::TipBack).key(KeyHint::Raw("Esc")),
-        Hit::PhoneBack | Hit::ShelfPreviewBack => Tip::named(Key::TipBack),
+        Hit::PhoneBack | Hit::ShelfPreviewBack | Hit::ClipPreviewBack => Tip::named(Key::TipBack),
         Hit::PhoneShowQr => Tip::named(Key::TipPhoneShowQr).about(Key::TipPhoneShowQrAbout),
         Hit::PhoneCopyLink => Tip::named(Key::TipPhoneCopyLink).about(Key::TipPhoneCopyLinkAbout),
         Hit::CleanBack => Tip::named(Key::TipCleanBack),
@@ -420,6 +421,7 @@ mod tests {
             Hit::ShelfRemove(1),
             Hit::PhoneBack,
             Hit::ShelfPreviewBack,
+            Hit::ClipPreviewBack,
             Hit::PhoneShowQr,
             Hit::PhoneCopyLink,
             Hit::ArrangePlay(2),
@@ -1063,6 +1065,16 @@ mod tests {
         let clean = tip_for(&Hit::CleanBack, &c).unwrap();
         assert_eq!(clean.name.as_deref(), Some(tr(Key::TipCleanBack)));
         assert!(clean.keys.is_empty());
+    }
+
+    #[test]
+    fn clip_preview_back_has_the_back_tip() {
+        let c = TipCtx::default();
+        assert!(has_tip(&Hit::ClipPreviewBack));
+        assert_eq!(
+            tip_for(&Hit::ClipPreviewBack, &c),
+            tip_for(&Hit::ShelfPreviewBack, &c)
+        );
     }
 
     #[test]
