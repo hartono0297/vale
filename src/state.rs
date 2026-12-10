@@ -1231,12 +1231,6 @@ impl IslandState {
         if self.cli_menu && (self.page != Page::Cli || !self.panel_open()) {
             self.cli_menu = false;
         }
-        // The preview belongs to the Clipboard page of an open panel.
-        if self.clip_preview.is_some()
-            && (self.page != Page::Clipboard || !self.panel_open())
-        {
-            self.clip_preview = None;
-        }
         // Hover and stay: the panel the pointer opened stays until a click
         // outside, once it is what shows (not while a notice covers it).
         if self.hover_stay_latches() {
@@ -1270,6 +1264,13 @@ impl IslandState {
         // Whatever closed the panel ends it.
         if !self.panel_open() {
             self.end_linger();
+        }
+        // The preview belongs to the Clipboard page of an open, visible panel
+        // (after linger is armed so closing the card menu keeps it open).
+        if self.clip_preview.is_some()
+            && (self.page != Page::Clipboard || !self.panel_open() || self.fullscreen)
+        {
+            self.clip_preview = None;
         }
         if hover_on && !panel_open_now && self.panel_open() {
             self.hover_opened = Some(now);
@@ -13169,5 +13170,35 @@ mod tests {
             ),
             ShapeKind::PanelTall
         );
+    }
+
+    #[test]
+    fn clip_preview_stays_open_when_its_menu_closes_and_ends_after_linger() {
+        let t0 = Instant::now();
+        let mut s = st();
+        open_on(&mut s, Page::Clipboard, t0);
+        // Past any linger from opening the page: only the menu holds the panel
+        // once the pointer moves onto it.
+        let t1 = t0 + ACTIVITY_LINGER;
+        s.apply(Event::MenuOpen(true), t1);
+        s.apply(Event::Hover(false), t1);
+        s.apply(Event::ClipPreview(Some(7)), t1);
+        s.apply(Event::MenuOpen(false), t1);
+        assert_eq!(s.clip_preview(), Some(7));
+        assert_eq!(s.view(), View::Panel(Page::Clipboard));
+        s.apply(Event::Tick, t1 + ACTIVITY_LINGER);
+        assert_eq!(s.clip_preview(), None);
+    }
+
+    #[test]
+    fn clip_preview_ends_in_fullscreen() {
+        let t0 = Instant::now();
+        let mut s = st();
+        open_on(&mut s, Page::Clipboard, t0);
+        s.apply(Event::ClipPreview(Some(7)), t0);
+        assert_eq!(s.clip_preview(), Some(7));
+        s.apply(Event::Fullscreen(true), t0);
+        assert_eq!(s.clip_preview(), None);
+        assert_eq!(s.view(), View::Hidden);
     }
 }
