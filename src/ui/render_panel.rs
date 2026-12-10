@@ -7621,6 +7621,7 @@ mod tests {
         let sample = "a\r\n\r\n\tb  c\n    d \u{1F600}\n";
         let want = ["a", "", "\tb  c", "    d \u{1F600}", ""];
         let huge = "x".repeat(60_000);
+        let digits = "1,".repeat(30_000);
 
         for ui in [UiFont::Sans, UiFont::Mono] {
             r.set_ui_font(ui).expect("font");
@@ -7630,6 +7631,8 @@ mod tests {
 
                 let lines = r.clip_preview_lines(1, sample, mono, w);
                 assert_eq!(lines.as_slice(), &want, "{tag}: verbatim lines");
+                let cached = r.clip_preview_lines(1, sample, mono, w);
+                assert!(Rc::ptr_eq(&lines, &cached), "{tag}: wrap cache should reuse lines");
 
                 let wrapped = r.clip_preview_lines(2, &huge, mono, w);
                 assert!(
@@ -7646,12 +7649,67 @@ mod tests {
                     );
                 }
 
+                let num_lines = r.clip_preview_lines(4, &digits, mono, w);
+                assert_eq!(num_lines.concat(), digits, "{tag}: digit characters lost");
+                for (i, line) in num_lines.iter().enumerate() {
+                    let wide: Vec<u16> = line.encode_utf16().collect();
+                    let layout = r
+                        .layout(&wide, format, w + 4.0, CLIP_TEXT_LINE_H)
+                        .expect("line layout");
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    unsafe { layout.GetMetrics(&mut m) }.expect("line metrics");
+                    assert_eq!(
+                        m.lineCount, 1,
+                        "{tag}: digit line {i} wrapped to {} lines in drawn box",
+                        m.lineCount
+                    );
+                }
+
                 let empty = r.clip_preview_lines(3, "", mono, w);
                 assert!(
                     empty.len() <= 1 && empty.iter().all(|l| l.is_empty()),
                     "{tag}: empty gave {empty:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn clip_preview_layout_skips_digit_typography() {
+        use crate::ui::fonts;
+        use windows::Win32::Graphics::DirectWrite::{DWRITE_TEXT_RANGE, IDWriteTypography};
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut r = Renderer::new().expect("renderer");
+        if !fonts::embedded(&r.dwrite).loaded.jetbrains_mono {
+            eprintln!("skipped: the embedded fonts are not in this binary");
+            return;
+        }
+        let wide: Vec<u16> = "1,2,3".encode_utf16().collect();
+        let has_typo = |r: &Renderer, format: &IDWriteTextFormat| unsafe {
+            let layout = r.layout(&wide, format, 200.0, 20.0).expect("layout");
+            let mut typography: Option<IDWriteTypography> = None;
+            let mut range = DWRITE_TEXT_RANGE::default();
+            layout
+                .GetTypography(0, &mut typography, Some(&mut range))
+                .expect("typography query");
+            typography.is_some()
+        };
+        for ui in [UiFont::Sans, UiFont::Mono] {
+            r.set_ui_font(ui).expect("font");
+            assert!(
+                !has_typo(&r, &r.fonts.clip_preview_text),
+                "{ui:?}: preview prose format must skip digit typography"
+            );
+            assert!(
+                !has_typo(&r, &r.fonts.clip_preview_mono),
+                "{ui:?}: preview mono format must skip digit typography"
+            );
+            assert!(
+                has_typo(&r, &r.fonts.clip_value),
+                "{ui:?}: clip_value must keep digit typography"
+            );
         }
     }
 

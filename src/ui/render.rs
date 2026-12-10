@@ -6330,9 +6330,10 @@ impl Renderer {
     }
 
     /// `text` in `format` laid out in a `w` × `h` box: tabular figures on its
-    /// digits and, for a display format, the display tracking. Both
-    /// `text_width` and `text_colored` go through here, so what is measured
-    /// is what is drawn.
+    /// digits (except for the Clipboard preview's body formats, where per-run
+    /// typography freezes on number-heavy 64 KB clips) and, for a display
+    /// format, the display tracking. Both `text_width` and `text_colored` go
+    /// through here, so what is measured is what is drawn.
     fn layout(
         &self,
         text: &[u16],
@@ -6340,6 +6341,12 @@ impl Renderer {
         w: f32,
         h: f32,
     ) -> Result<IDWriteTextLayout> {
+        if self.fonts.is_clip_preview(format) {
+            return unsafe {
+                self.dwrite
+                    .CreateTextLayout(text, format, w.max(0.0), h.max(0.0))
+            };
+        }
         let layout = fonts::text_layout(&self.dwrite, text, format, w, h, &self.tabular)?;
         if self.fonts.is_display(format) {
             let size = unsafe { format.GetFontSize() };
@@ -6541,6 +6548,12 @@ impl Fonts {
             &self.sys_big,
         ]
         .contains(&format)
+    }
+
+    /// `format` is one of the Clipboard preview's body formats, which skip
+    /// per-digit-run typography so number-heavy 64 KB clips stay responsive.
+    fn is_clip_preview(&self, format: &IDWriteTextFormat) -> bool {
+        format == &self.clip_preview_text || format == &self.clip_preview_mono
     }
 
     fn new(dwrite: &IDWriteFactory, ui: UiFont) -> Result<Self> {
@@ -12311,7 +12324,7 @@ mod tests {
         let cx = (body.frame.image.x + body.frame.image.w / 2.0) * r.scale;
         let cy = (body.frame.image.y + body.frame.image.h / 2.0) * r.scale;
 
-        with_frame_tweaked(
+        let px0 = with_frame_tweaked(
             None,
             None,
             None,
@@ -12331,12 +12344,37 @@ mod tests {
             },
             |frame| {
                 r.palette = frame.palette;
-                painted(&mut r, dip, |r| r.paint_island(Style::Pill, s_tall, frame).unwrap());
+                painted(&mut r, dip, |r| r.paint_island(Style::Pill, s_tall, frame).unwrap())
             },
         );
         assert!(r.over_clip_preview(cx, cy));
         assert!(!r.over_clip_list(cx, cy));
         assert_eq!(r.clip_preview_span(), Some((want_rows, 100)));
+
+        let px10 = with_frame_tweaked(
+            None,
+            None,
+            None,
+            1.0,
+            |f| {
+                f.view = view;
+                f.page = Page::Clipboard;
+                f.clip.preview = Some(ClipPreviewView {
+                    id: 1,
+                    title: "Teks · 3100 karakter",
+                    body: ClipPreviewBody::Text {
+                        text,
+                        mono: false,
+                        scroll: 10,
+                    },
+                });
+            },
+            |frame| {
+                r.palette = frame.palette;
+                painted(&mut r, dip, |r| r.paint_island(Style::Pill, s_tall, frame).unwrap())
+            },
+        );
+        assert_ne!(px0.bgra, px10.bgra, "scrolling the text preview must change painted pixels");
 
         let img_state: &'static PreviewState = Box::leak(Box::new(PreviewState::Ready(Arc::new(
             Thumb {
