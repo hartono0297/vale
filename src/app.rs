@@ -3327,6 +3327,7 @@ impl App {
                 cli_menu: s.cli_menu(),
                 phone: s.phone_stage(),
                 shelf_preview: self.shelf.preview.is_some(),
+                clip_preview: s.clip_preview().is_some(),
             },
         }
     }
@@ -3500,7 +3501,12 @@ impl App {
     /// taller for the cleaner.
     fn panel_kind(&self) -> ShapeKind {
         let cleaner = self.state.cleaner().is_some();
-        panel_kind(self.state.page(), self.state.cli_tall(), cleaner)
+        panel_kind(
+            self.state.page(),
+            self.state.cli_tall(),
+            cleaner,
+            self.state.clip_preview().is_some(),
+        )
     }
 
     /// The cleaner thread, started on first use; `None` when it cannot run.
@@ -12197,7 +12203,12 @@ fn leaving_on_morph(
 fn panel_rest_h(style: Style, shown: &ShownPanel) -> f32 {
     shape_for(
         style,
-        panel_kind(shown.page, shown.cli_tall, shown.cleaner.is_some()),
+        panel_kind(
+            shown.page,
+            shown.cli_tall,
+            shown.cleaner.is_some(),
+            shown.clip_preview.is_some(),
+        ),
     )
     .h
 }
@@ -12974,6 +12985,7 @@ mod tests {
             mole: crate::state::MolePhase::Unknown,
             cli_tall: false,
             cli_menu: false,
+            clip_preview: None,
             notes_page: 0,
             reminders_page: 0,
             day_page: 0,

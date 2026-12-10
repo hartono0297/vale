@@ -197,6 +197,7 @@ pub struct ShownPanel {
     pub mole: MolePhase,
     pub cli_tall: bool,
     pub cli_menu: bool,
+    pub clip_preview: Option<u64>,
     pub notes_page: usize,
     pub reminders_page: usize,
     pub day_page: usize,
@@ -354,6 +355,9 @@ pub struct IslandState {
     /// a second click before it clears every entry not pinned. Anything else
     /// disarms it.
     clip_armed: Option<Instant>,
+    /// The Clipboard card currently shown in the preview, if any. Ends on a
+    /// page change, the panel closing, or its back button.
+    clip_preview: Option<u64>,
     /// A hotkey opened the panel on this page (the Clipboard's or the
     /// Devices'): it stays open (no hover, no keyboard) until the pointer
     /// comes (then hover holds it), the hotkey again, a copy, or
@@ -534,6 +538,7 @@ impl IslandState {
             notif_focused: false,
             notif_armed: None,
             clip_armed: None,
+            clip_preview: None,
             hotkey_held: None,
             shelf_held: false,
             shelf_drop: DropVisit::No,
@@ -967,6 +972,12 @@ impl IslandState {
                     self.collapse();
                 }
             }
+            Event::ClipPreview(None) => self.clip_preview = None,
+            Event::ClipPreview(Some(id)) => {
+                if self.view() == View::Panel(Page::Clipboard) {
+                    self.clip_preview = Some(id);
+                }
+            }
             Event::CliScroll { lines, max } => {
                 if self.view() == View::Panel(Page::Cli) {
                     let scrolled = self.cli_scroll as i64 + i64::from(lines);
@@ -1220,6 +1231,12 @@ impl IslandState {
         if self.cli_menu && (self.page != Page::Cli || !self.panel_open()) {
             self.cli_menu = false;
         }
+        // The preview belongs to the Clipboard page of an open panel.
+        if self.clip_preview.is_some()
+            && (self.page != Page::Clipboard || !self.panel_open())
+        {
+            self.clip_preview = None;
+        }
         // Hover and stay: the panel the pointer opened stays until a click
         // outside, once it is what shows (not while a notice covers it).
         if self.hover_stay_latches() {
@@ -1437,6 +1454,11 @@ impl IslandState {
     /// The CLI page's folder menu is open.
     pub fn cli_menu(&self) -> bool {
         self.cli_menu
+    }
+
+    /// The Clipboard card shown in the preview, if any.
+    pub fn clip_preview(&self) -> Option<u64> {
+        self.clip_preview
     }
 
     /// The panel is open (hover, an editor or the CLI input holds it), even
@@ -2743,6 +2765,7 @@ impl IslandState {
             | Hit::ClipPlain(_)
             | Hit::ClipDelete(_)
             | Hit::ClipClear
+            | Hit::ClipPreviewBack
                 if self.view() != View::Panel(Page::Clipboard) => {}
             // The first click arms; a second within `CLEAN_CONFIRM` clears.
             Hit::ClipClear => match self.clip_armed.take() {
@@ -2751,6 +2774,7 @@ impl IslandState {
                 }
                 _ => self.clip_armed = Some(now + CLEAN_CONFIRM),
             },
+            Hit::ClipPreviewBack => self.clip_preview = None,
             Hit::ClipSearch => effects.push(Effect::FocusClipSearch),
             Hit::ClipCard(id) => effects.push(Effect::Clip(ClipAction::Copy(id))),
             Hit::ClipPin(id) => effects.push(Effect::Clip(ClipAction::TogglePin(id))),
@@ -3515,6 +3539,7 @@ impl IslandState {
             mole: self.mole,
             cli_tall: self.cli_tall,
             cli_menu: self.cli_menu,
+            clip_preview: self.clip_preview,
             notes_page: self.notes_page,
             reminders_page: self.reminders_page,
             day_page: self.day_page,
@@ -5506,7 +5531,7 @@ mod tests {
         assert!(s.shown_panel().is_none());
         assert!(s.cleaner().is_some());
         assert_eq!(
-            panel_kind(shown.page, shown.cli_tall, shown.cleaner.is_some()),
+            panel_kind(shown.page, shown.cli_tall, shown.cleaner.is_some(), false),
             ShapeKind::PanelClean
         );
         // The tall CLI: back to small in the state, tall in what it showed.
@@ -5517,7 +5542,7 @@ mod tests {
         leave(&mut s, t0);
         assert!(!s.cli_tall() && shown.cli_tall);
         assert_eq!(
-            panel_kind(shown.page, shown.cli_tall, shown.cleaner.is_some()),
+            panel_kind(shown.page, shown.cli_tall, shown.cleaner.is_some(), false),
             ShapeKind::PanelTall
         );
     }
@@ -6275,12 +6300,12 @@ mod tests {
         let shown = s.shown_panel().expect("the panel shows");
         assert!(shown.cleaner.is_none());
         assert_eq!(
-            panel_kind(s.page(), s.cli_tall(), s.cleaner().is_some()),
+            panel_kind(s.page(), s.cli_tall(), s.cleaner().is_some(), false),
             ShapeKind::Panel
         );
         s.apply(Event::Click(Hit::Shortcut(Shortcut::Go(Page::System))), t0);
         assert_eq!(
-            panel_kind(s.page(), s.cli_tall(), s.cleaner().is_some()),
+            panel_kind(s.page(), s.cli_tall(), s.cleaner().is_some(), false),
             ShapeKind::PanelClean
         );
         // The panel shut on System: the cleaner is still the System page's.
@@ -13087,5 +13112,62 @@ mod tests {
         assert_eq!(s.view(), View::Hidden);
         s.apply(Event::Fullscreen(false), t0 + secs(6));
         assert_eq!(s.view(), View::Notice(sticky_reminder("a")));
+    }
+
+    #[test]
+    fn clip_preview_opens_on_the_clipboard_page_only_and_back_closes_it() {
+        let t0 = Instant::now();
+        let mut s = st();
+        open_on(&mut s, Page::Notes, t0);
+        s.apply(Event::ClipPreview(Some(7)), t0);
+        assert_eq!(s.clip_preview(), None);
+        open_on(&mut s, Page::Clipboard, t0);
+        s.apply(Event::ClipPreview(Some(7)), t0);
+        assert_eq!(s.clip_preview(), Some(7));
+        assert!(s.apply(Event::Click(Hit::ClipPreviewBack), t0).is_empty());
+        assert_eq!(s.clip_preview(), None);
+        assert_eq!(s.view(), View::Panel(Page::Clipboard));
+    }
+
+    #[test]
+    fn clip_preview_ends_with_the_page_and_the_panel() {
+        let t0 = Instant::now();
+        let mut s = st();
+        open_on(&mut s, Page::Clipboard, t0);
+        s.apply(Event::ClipPreview(Some(7)), t0);
+        assert_eq!(s.clip_preview(), Some(7));
+        s.apply(Event::PageFlick { next: true }, t0);
+        assert_ne!(s.page(), Page::Clipboard);
+        assert_eq!(s.clip_preview(), None);
+        s.apply(Event::PageFlick { next: false }, t0);
+        assert_eq!(s.view(), View::Panel(Page::Clipboard));
+        assert_eq!(s.clip_preview(), None);
+
+        s.apply(Event::ClipPreview(Some(7)), t0);
+        assert_eq!(s.clip_preview(), Some(7));
+        leave(&mut s, t0);
+        assert_eq!(s.clip_preview(), None);
+    }
+
+    #[test]
+    fn clip_preview_keeps_the_closing_panel_tall() {
+        use crate::ui::geometry::{ShapeKind, panel_kind};
+        let t0 = Instant::now();
+        let mut s = st();
+        open_on(&mut s, Page::Clipboard, t0);
+        s.apply(Event::ClipPreview(Some(7)), t0);
+        let shown = s.shown_panel().expect("the panel shows");
+        assert_eq!(shown.clip_preview, Some(7));
+        leave(&mut s, t0);
+        assert_eq!(s.clip_preview(), None);
+        assert_eq!(
+            panel_kind(
+                shown.page,
+                shown.cli_tall,
+                shown.cleaner.is_some(),
+                shown.clip_preview.is_some(),
+            ),
+            ShapeKind::PanelTall
+        );
     }
 }

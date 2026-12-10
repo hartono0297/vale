@@ -490,7 +490,12 @@ impl Renderer {
         shape: ShapeRect,
         frame: &Frame,
     ) -> Result<()> {
-        let kind = panel_kind(frame.page, frame.cli.tall, frame.cleaner.is_some());
+        let kind = panel_kind(
+            frame.page,
+            frame.cli.tall,
+            frame.cleaner.is_some(),
+            frame.clip.preview.is_some(),
+        );
         let rest = shape_for(style, kind);
         let settled = shape == rest;
         // Content is fully visible by ~70 % of the growth, so the panel reads
@@ -528,7 +533,12 @@ impl Renderer {
         // Sized as it showed (`frame` carries what it showed, not the reset).
         let rest = shape_for(
             style,
-            panel_kind(page, frame.cli.tall, frame.cleaner.is_some()),
+            panel_kind(
+                page,
+                frame.cli.tall,
+                frame.cleaner.is_some(),
+                frame.clip.preview.is_some(),
+            ),
         );
         let fade = panel_fade(shape.h, rest.h, frame.transit.fade_floor_h);
         if fade <= 0.0 {

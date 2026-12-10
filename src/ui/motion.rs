@@ -610,6 +610,8 @@ pub struct SubView {
     pub phone: Option<PhoneStage>,
     /// The shelf's image preview shows over its cards.
     pub shelf_preview: bool,
+    /// The Clipboard preview shows over its cards.
+    pub clip_preview: bool,
 }
 
 /// Mole's stage without its payload: a new dry-run with other options
@@ -727,6 +729,11 @@ pub fn reveal_dir(before: &SubView, after: &SubView, page: Page) -> Option<Revea
                 _ => None,
             },
         },
+        Page::Clipboard => match (before.clip_preview, after.clip_preview) {
+            (false, true) => Some(RevealDir::Open),
+            (true, false) => Some(RevealDir::Close),
+            _ => None,
+        },
         Page::Cli => match (before.cli_menu, after.cli_menu) {
             // Only the menu appearing reveals; it closes at once.
             (false, true) => Some(RevealDir::Open),
@@ -754,6 +761,7 @@ mod tests {
             cli_menu: false,
             phone: None,
             shelf_preview: false,
+            clip_preview: false,
         }
     }
 
@@ -818,6 +826,26 @@ mod tests {
         let (a, b) = (
             snap(true, Page::Shelf, with(false)),
             snap(true, Page::Shelf, with(true)),
+        );
+        assert_eq!(transition(&a, &b, true), Transition::Reveal(RevealDir::Open));
+        assert_eq!(transition(&a, &b, false), Transition::None);
+    }
+
+    #[test]
+    fn clip_preview_reveals_over_the_clipboard_page_and_nowhere_else() {
+        let with = |clip_preview| SubView {
+            clip_preview,
+            ..sub()
+        };
+        let clip = |a, b| reveal_dir(&with(a), &with(b), Page::Clipboard);
+        assert_eq!(clip(false, true), Some(RevealDir::Open));
+        assert_eq!(clip(true, false), Some(RevealDir::Close));
+        assert_eq!(clip(true, true), None);
+        assert_eq!(clip(false, false), None);
+        assert_eq!(reveal_dir(&with(false), &with(true), Page::Notes), None);
+        let (a, b) = (
+            snap(true, Page::Clipboard, with(false)),
+            snap(true, Page::Clipboard, with(true)),
         );
         assert_eq!(transition(&a, &b, true), Transition::Reveal(RevealDir::Open));
         assert_eq!(transition(&a, &b, false), Transition::None);

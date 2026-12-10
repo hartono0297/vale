@@ -913,6 +913,26 @@ pub struct SearchView<'a> {
     pub indexing: bool,
 }
 
+/// The Clipboard page's preview for one frame: the card's id (the bitmap
+/// cache's key), its header title and what the body shows.
+#[derive(Clone, Copy)]
+pub struct ClipPreviewView<'a> {
+    pub id: u64,
+    pub title: &'a str,
+    pub body: ClipPreviewBody<'a>,
+}
+
+/// What the Clipboard preview draws in its body.
+#[derive(Clone, Copy)]
+pub enum ClipPreviewBody<'a> {
+    Image(&'a PreviewState),
+    Text {
+        text: &'a str,
+        mono: bool,
+        scroll: usize,
+    },
+}
+
 /// What the Clipboard page shows.
 pub struct ClipView<'a> {
     /// "Riwayat clipboard" is on.
@@ -936,6 +956,8 @@ pub struct ClipView<'a> {
     pub clearable: bool,
     /// "Hapus semua" was pressed once and now reads "Yakin?".
     pub armed: bool,
+    /// The open card preview, if any.
+    pub preview: Option<ClipPreviewView<'a>>,
 }
 
 impl ClipView<'_> {
@@ -954,6 +976,7 @@ impl ClipView<'_> {
             now,
             clearable: false,
             armed: false,
+            preview: None,
         }
     }
 }
@@ -7027,7 +7050,12 @@ fn panel_share(style: Style, shape: ShapeRect, frame: &Frame) -> f32 {
     };
     let rest = shape_for(
         style,
-        panel_kind(page, frame.cli.tall, frame.cleaner.is_some()),
+        panel_kind(
+            page,
+            frame.cli.tall,
+            frame.cleaner.is_some(),
+            frame.clip.preview.is_some(),
+        ),
     );
     let full = rest.h.min(shape_for(style, ShapeKind::Panel).h);
     if shape.h >= full {
@@ -7990,7 +8018,7 @@ mod tests {
     #[test]
     fn the_fill_turns_into_the_panel_s_with_the_shape() {
         use super::super::geometry::ShapeKind;
-        let rest = shape_for(Style::Notch, panel_kind(Page::ALL[0], false, false));
+        let rest = shape_for(Style::Notch, panel_kind(Page::ALL[0], false, false, false));
         let floor = 34.0;
         let at = |view: &'static View, leaving: Option<Page>, h: f32| {
             with_frame_tweaked(
@@ -9385,7 +9413,7 @@ mod tests {
         behind: Behind,
         tweak: &dyn Fn(&mut Frame),
     ) -> (Renderer, Px) {
-        let s = shape_for(Style::Notch, panel_kind(page, false, false));
+        let s = shape_for(Style::Notch, panel_kind(page, false, false, false));
         let mut r = renderer();
         let b = behind.backdrop(s);
         let e = glass::Extremes { darkest: b.darkest, lightest: b.lightest };
@@ -9516,6 +9544,7 @@ mod tests {
                     now: today.and_hms_opt(12, 0, 0).unwrap(),
                     clearable: true,
                     armed,
+                    preview: None,
                 };
             }
         };
@@ -9874,7 +9903,7 @@ mod tests {
                 f.pages = Page::ALL.to_vec();
                 f.palette = theme::island(accent, theme::Surface::Espresso);
             });
-            let s = shape_for(Style::Notch, panel_kind(page, false, false));
+            let s = shape_for(Style::Notch, panel_kind(page, false, false, false));
             // The paint puts the palette back when it is done, so ask for the
             // panel palette the same frame makes.
             let b = behind.backdrop(s);
@@ -9980,7 +10009,7 @@ mod tests {
     /// fill at `fill`, with the shadow the app draws for it. The renderer
     /// after the paint and the pixels as painted (not yet over a backdrop).
     fn see_through_panel_paint(page: Page, fill: f32, tweak: &dyn Fn(&mut Frame)) -> (Renderer, Px) {
-        let s = shape_for(Style::Notch, panel_kind(page, false, false));
+        let s = shape_for(Style::Notch, panel_kind(page, false, false, false));
         let mut r = renderer();
         let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
         let px = with_frame_tweaked(None, None, None, fill, |f| {
@@ -10143,7 +10172,7 @@ mod tests {
         use crate::model::Shortcut;
         use crate::tiles::Tile;
         let tiles = vec![Tile::Builtin(Shortcut::Screenshot), Tile::Builtin(Shortcut::Calculator)];
-        let s = shape_for(Style::Notch, panel_kind(Page::Shortcuts, false, false));
+        let s = shape_for(Style::Notch, panel_kind(Page::Shortcuts, false, false, false));
         let tile = crate::ui::panel_layout::shortcuts_layout(s, false, &tiles).tiles[0].1;
         // Inside the tile, clear of its glyph and label.
         let (x, y) = (tile.x + 5.0, tile.y + tile.h / 2.0);
@@ -10210,7 +10239,7 @@ mod tests {
         // Mid-morph, the shape 80 % of the way between the notch and the
         // panel: opening at fill 0.45, closing at fill 0.5. The text keeps
         // the colours it rests with.
-        let rest = shape_for(Style::Notch, panel_kind(Page::Calendar, false, false));
+        let rest = shape_for(Style::Notch, panel_kind(Page::Calendar, false, false, false));
         let idle = shape_for(Style::Notch, ShapeKind::Idle);
         let lerp = |a: f32, b: f32| a + (b - a) * 0.8;
         let shape = ShapeRect { x: lerp(idle.x, rest.x), w: lerp(idle.w, rest.w), h: lerp(idle.h, rest.h), ..rest };
@@ -10394,7 +10423,7 @@ mod tests {
     #[test]
     fn glass_tint_and_plates_follow_the_panel_through_the_morph() {
         let page = Page::Clipboard;
-        let s = shape_for(Style::Notch, panel_kind(page, false, false));
+        let s = shape_for(Style::Notch, panel_kind(page, false, false, false));
         let idle = shape_for(Style::Notch, ShapeKind::Idle);
         let g = GlassFrame { tint: 0.55, panel_tint: 0.15, ..on_glass(1.0, 0.15) };
         // The island `h` tall with the panel open (`View::Panel`) or closing
