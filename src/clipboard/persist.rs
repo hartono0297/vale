@@ -232,11 +232,8 @@ pub enum Write {
 pub fn write_in_background(path: PathBuf, write: Write) {
     let generation = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
     let run = move || {
-        let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        if LATEST.load(Ordering::SeqCst) != generation {
-            return;
-        }
-        run_write(&path, write);
+        let current = || LATEST.load(Ordering::SeqCst) == generation;
+        run_write_if(&path, write, current);
     };
     // No thread: nothing is written this time; the next change tries again.
     let _ = std::thread::Builder::new()
@@ -246,24 +243,55 @@ pub fn write_in_background(path: PathBuf, write: Write) {
 
 /// Writes now on this thread (shutdown), after any write still running.
 pub fn write_now(path: &Path, write: Write) {
-    LATEST.fetch_add(1, Ordering::SeqCst);
-    let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    run_write(path, write);
+    let generation = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
+    let current = || LATEST.load(Ordering::SeqCst) == generation;
+    run_write_if(path, write, current);
 }
 
 fn run_write(path: &Path, write: Write) {
+    run_write_if(path, write, || true);
+}
+
+fn run_write_if(path: &Path, write: Write, still_current: impl Fn() -> bool) {
     match write {
         // A history that cannot be written only loses the history.
-        Write::Save(items) => {
-            let _ = save_to(path, &items);
-            originals::sync(&originals::dir_for(path), &items);
-        }
+        Write::Save(items) => save_if(path, &items, originals::DISK_BUDGET, still_current),
         Write::Remove => {
+            let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+            if !still_current() {
+                return;
+            }
             let _ = std::fs::remove_file(path);
             let _ = std::fs::remove_file(path.with_extension("bin.tmp"));
             originals::remove_all(&originals::dir_for(path));
         }
     }
+}
+
+/// Saves history and sweeps deleted originals under `WRITING`, packs and seals
+/// new originals without holding the lock, then re-acquires `WRITING` to apply
+/// removals and writes only if this save is still current.
+fn save_if(path: &Path, items: &[Clip], budget: u64, still_current: impl Fn() -> bool) {
+    let dir = originals::dir_for(path);
+    {
+        let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        if !still_current() {
+            return;
+        }
+        let _ = save_to(path, items);
+        originals::sweep(&dir, items);
+    }
+    let Some(plan) = originals::plan(&dir, items, budget, &still_current) else {
+        return;
+    };
+    if plan.is_empty() {
+        return;
+    }
+    let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    if !still_current() {
+        return;
+    }
+    originals::apply(&dir, plan);
 }
 
 #[cfg(test)]
@@ -462,6 +490,81 @@ mod tests {
         assert!(!stray_bin.exists());
         assert!(!stray_tmp.exists());
         assert!(img_file.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_originals_superseded_save_touches_nothing() {
+        use std::cell::Cell;
+
+        let dir = temp_dir("originals-superseded");
+        let path = dir.join("clipboard-history.bin");
+        let images = originals::dir_for(&path);
+
+        let mut h = History::new(50);
+        ingest(
+            &mut h,
+            ClipSnapshot {
+                dib: Some(dib24(48, 32)),
+                only_bitmaps: true,
+                ..ClipSnapshot::default()
+            },
+            1,
+        );
+        let id_a = h.items()[0].id;
+        let file_a = originals::file(&images, h.get(id_a).unwrap().image().unwrap());
+        run_write(&path, Write::Save(h.items().to_vec()));
+        let sa = std::fs::metadata(&file_a).unwrap().len();
+        assert!(file_a.exists());
+
+        // Add B; with budget = sa + 128, B would displace A.
+        ingest(
+            &mut h,
+            ClipSnapshot {
+                dib: Some(dib24(52, 32)),
+                only_bitmaps: true,
+                ..ClipSnapshot::default()
+            },
+            2,
+        );
+        let id_b = h.items()[0].id;
+        let file_b = originals::file(&images, h.get(id_b).unwrap().image().unwrap());
+        let budget = sa + 128;
+
+        // Superseded before step 1: neither history nor originals change.
+        save_if(&path, h.items(), budget, || false);
+        assert_eq!(load_from(&path).len(), 1);
+        assert!(file_a.exists());
+        assert!(!file_b.exists());
+
+        // Superseded after step 1 (during step 2): history updates, but no original written or removed.
+        let calls = Cell::new(0usize);
+        save_if(&path, h.items(), budget, || {
+            let n = calls.get() + 1;
+            calls.set(n);
+            n == 1
+        });
+        assert_eq!(calls.get(), 2);
+        assert_eq!(load_from(&path).len(), 2);
+        assert!(file_a.exists());
+        assert!(!file_b.exists());
+
+        // Superseded right before step 3 (after step 2 planned both remove and write): still untouched.
+        let calls = Cell::new(0usize);
+        save_if(&path, h.items(), budget, || {
+            let n = calls.get() + 1;
+            calls.set(n);
+            n <= 3
+        });
+        assert_eq!(calls.get(), 4);
+        assert!(file_a.exists());
+        assert!(!file_b.exists());
+
+        // Current throughout: A is removed and B is written.
+        save_if(&path, h.items(), budget, || true);
+        assert!(!file_a.exists());
+        assert!(file_b.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

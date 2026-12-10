@@ -4,10 +4,11 @@
 //! newest), removed with their card or when persistence is off, and read back
 //! on demand. Any I/O or format failure falls back to the card's thumbnail.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::core::w;
@@ -21,6 +22,11 @@ pub const DISK_BUDGET: u64 = 20 * 1024 * 1024;
 
 const MAGIC: &[u8; 4] = b"VCIO";
 const VERSION: u16 = 1;
+
+/// Remembered costs of originals that did not fit the budget (or `u64::MAX`
+/// when not packable), keyed by their full file path so later saves skip them
+/// without packing until room is made or the card is swept.
+static COSTS: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// `clipboard-images` beside the history file `history`.
 pub fn dir_for(history: &Path) -> PathBuf {
@@ -109,14 +115,20 @@ fn decode(plain: &[u8]) -> Option<Packed> {
         return None;
     }
     let layout = match r.u8()? {
-        0 => PngLayout::Bgra {
-            w: r.u32()?,
-            h: r.u32()?,
-        },
-        1 => PngLayout::Gray {
-            stride: r.u32()?,
-            h: r.u32()?,
-        },
+        0 => {
+            let (w, h) = (r.u32()?, r.u32()?);
+            if w == 0 || h == 0 {
+                return None;
+            }
+            PngLayout::Bgra { w, h }
+        }
+        1 => {
+            let (stride, h) = (r.u32()?, r.u32()?);
+            if stride == 0 || h == 0 {
+                return None;
+            }
+            PngLayout::Gray { stride, h }
+        }
         _ => return None,
     };
     let raw_len = r.u32()? as usize;
@@ -135,11 +147,18 @@ fn decode(plain: &[u8]) -> Option<Packed> {
     })
 }
 
-fn seal(packed: &Packed) -> Option<Vec<u8>> {
-    let mut plain = encode(packed)?;
+fn seal_plain(mut plain: Vec<u8>) -> Option<Vec<u8>> {
     let sealed = dpapi::protect(&plain, w!("Vale clipboard image")).ok();
     dpapi::wipe(&mut plain);
     sealed
+}
+
+fn known_cost(path: &Path) -> Option<u64> {
+    COSTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(path)
+        .copied()
 }
 
 fn write_sealed(dir: &Path, path: &Path, sealed: &[u8]) -> io::Result<()> {
@@ -173,11 +192,29 @@ impl Drop for Com {
 
 /// The original sealed in `path`; `None` when missing, not ours or damaged.
 pub fn read(path: &Path) -> Option<Packed> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > DISK_BUDGET {
+        return None;
+    }
     let sealed = std::fs::read(path).ok()?;
     let mut plain = dpapi::unprotect(&sealed).ok()?;
     let packed = decode(&plain);
     dpapi::wipe(&mut plain);
     packed
+}
+
+/// What a save will change in `clipboard-images`: files removed first, then
+/// sealed originals written, plus costs remembered for originals that did not fit.
+pub(super) struct Plan {
+    remove: Vec<PathBuf>,
+    write: Vec<(PathBuf, Vec<u8>)>,
+    remember: Vec<(PathBuf, u64)>,
+}
+
+impl Plan {
+    pub(super) fn is_empty(&self) -> bool {
+        self.remove.is_empty() && self.write.is_empty() && self.remember.is_empty()
+    }
 }
 
 /// `dir` follows `items`: files without a card go, originals not yet there are written.
@@ -187,6 +224,29 @@ pub fn sync(dir: &Path, items: &[Clip]) {
 
 fn sync_within(dir: &Path, items: &[Clip], budget: u64) {
     sweep(dir, items);
+    if let Some(p) = plan(dir, items, budget, || true) {
+        apply(dir, p);
+    }
+}
+
+/// Works out which files stay, go and come without mutating disk; stops and
+/// returns `None` when `still_current` turns false between cards.
+pub(super) fn plan(
+    dir: &Path,
+    items: &[Clip],
+    budget: u64,
+    still_current: impl Fn() -> bool,
+) -> Option<Plan> {
+    plan_with(dir, items, budget, still_current, |_| {})
+}
+
+fn plan_with(
+    dir: &Path,
+    items: &[Clip],
+    budget: u64,
+    still_current: impl Fn() -> bool,
+    mut on_work: impl FnMut(&Path),
+) -> Option<Plan> {
     let mut images: Vec<&Clip> = items.iter().filter(|c| c.image().is_some()).collect();
     // Pinned cards first, otherwise newest first (`items` is newest first).
     images.sort_by_key(|c| !c.pinned);
@@ -194,8 +254,16 @@ fn sync_within(dir: &Path, items: &[Clip], budget: u64) {
     let mut used = 0u64;
     let mut seen = HashSet::new();
     let mut com: Option<Com> = None;
+    let mut out = Plan {
+        remove: Vec::new(),
+        write: Vec::new(),
+        remember: Vec::new(),
+    };
 
     for clip in images {
+        if !still_current() {
+            return None;
+        }
         let Some(img) = clip.image() else {
             continue;
         };
@@ -210,30 +278,101 @@ fn sync_within(dir: &Path, items: &[Clip], budget: u64) {
         {
             let cost = meta.len();
             if used.saturating_add(cost) > budget {
-                let _ = std::fs::remove_file(&path);
+                out.remove.push(path.clone());
+                if img.has_original() {
+                    out.remember.push((path, cost));
+                }
             } else {
                 used += cost;
             }
             continue;
         }
 
-        let sealed = match &img.full {
-            None => continue,
-            Some(Original::Packed(p)) => seal(p),
-            Some(Original::Raw(raw)) => {
-                com.get_or_insert_with(Com::join);
-                pack::pack(raw).as_ref().and_then(seal)
-            }
-        };
-        let Some(sealed) = sealed else {
+        let Some(full) = &img.full else {
             continue;
         };
-        let cost = sealed.len() as u64;
-        if used.saturating_add(cost) > budget {
+        if let Some(known) = known_cost(&path)
+            && (known == u64::MAX || used.saturating_add(known) > budget)
+        {
             continue;
         }
-        if write_sealed(dir, &path, &sealed).is_ok() {
-            used += cost;
+
+        let sealed = match full {
+            Original::Packed(p) => {
+                if used.saturating_add(p.bytes() as u64) > budget {
+                    continue;
+                }
+                on_work(&path);
+                let Some(plain) = encode(p) else {
+                    out.remember.push((path, u64::MAX));
+                    continue;
+                };
+                let Some(sealed) = seal_plain(plain) else {
+                    continue;
+                };
+                sealed
+            }
+            Original::Raw(raw) => {
+                on_work(&path);
+                com.get_or_insert_with(Com::join);
+                let Some(packed) = pack::pack(raw) else {
+                    out.remember.push((path, u64::MAX));
+                    continue;
+                };
+                let lower = packed.bytes() as u64;
+                if used.saturating_add(lower) > budget {
+                    out.remember.push((path, lower));
+                    continue;
+                }
+                let Some(plain) = encode(&packed) else {
+                    out.remember.push((path, u64::MAX));
+                    continue;
+                };
+                let Some(sealed) = seal_plain(plain) else {
+                    continue;
+                };
+                sealed
+            }
+        };
+
+        let cost = sealed.len() as u64;
+        if used.saturating_add(cost) > budget {
+            out.remember.push((path, cost));
+            continue;
+        }
+        used += cost;
+        out.write.push((path, sealed));
+    }
+
+    Some(out)
+}
+
+/// Removes displaced files first, then writes new sealed files and updates remembered costs.
+pub(super) fn apply(dir: &Path, plan: Plan) {
+    apply_with(dir, plan, write_sealed);
+}
+
+fn apply_with(
+    dir: &Path,
+    plan: Plan,
+    mut write: impl FnMut(&Path, &Path, &[u8]) -> io::Result<()>,
+) {
+    for path in plan.remove {
+        let _ = std::fs::remove_file(&path);
+    }
+    let mut written = Vec::new();
+    for (path, sealed) in plan.write {
+        if write(dir, &path, &sealed).is_ok() {
+            written.push(path);
+        }
+    }
+    if !written.is_empty() || !plan.remember.is_empty() {
+        let mut costs = COSTS.lock().unwrap_or_else(|e| e.into_inner());
+        for path in written {
+            costs.remove(&path);
+        }
+        for (path, cost) in plan.remember {
+            costs.insert(path, cost);
         }
     }
 }
@@ -245,6 +384,12 @@ pub fn sweep(dir: &Path, items: &[Clip]) {
         .filter_map(Clip::image)
         .map(file_name)
         .collect();
+    {
+        let mut costs = COSTS.lock().unwrap_or_else(|e| e.into_inner());
+        costs.retain(|path, _| {
+            path.parent() != Some(dir) || path.file_name().is_some_and(|n| keep.contains(n))
+        });
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -256,6 +401,10 @@ pub fn sweep(dir: &Path, items: &[Clip]) {
 }
 
 pub fn remove_all(dir: &Path) {
+    {
+        let mut costs = COSTS.lock().unwrap_or_else(|e| e.into_inner());
+        costs.retain(|path, _| path.parent() != Some(dir));
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -527,11 +676,28 @@ mod tests {
         assert!(read(&path).is_none());
 
         // Sealed, with trailing bytes.
-        let mut extra = valid;
+        let mut extra = valid.clone();
         extra.push(0);
         let sealed_extra = dpapi::protect(&extra, w!("t")).unwrap();
         std::fs::write(&path, sealed_extra).unwrap();
         assert!(read(&path).is_none());
+
+        // Sealed, with a zero layout dimension (width/stride or height).
+        for range in [7..11, 11..15] {
+            let mut zero = valid.clone();
+            zero[range].copy_from_slice(&0u32.to_le_bytes());
+            let sealed_zero = dpapi::protect(&zero, w!("t")).unwrap();
+            std::fs::write(&path, sealed_zero).unwrap();
+            assert!(read(&path).is_none());
+        }
+
+        // File larger than DISK_BUDGET is refused before reading.
+        let big = dir.join("too-big.bin");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(DISK_BUDGET + 1)
+            .unwrap();
+        assert!(read(&big).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -576,6 +742,171 @@ mod tests {
         assert!(!bring_back(&mut h, id_has_orig, &dir));
         assert!(!bring_back(&mut h, id_missing, &dir));
         assert!(!h.get(id_missing).unwrap().image().unwrap().has_original());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_originals_skips_unfitting_until_room() {
+        let dir_measure = temp_dir("skip-measure");
+        let dir = temp_dir("skip-main");
+        let mut h = History::new(50);
+
+        // A (pinned, small), B (raw noisy, fits alone), C (packed, bytes > remaining).
+        ingest(&mut h, dib_snap(dib24(32, 20)), 1);
+        let id_a = h.items()[0].id;
+        h.set_pinned(id_a, true);
+
+        ingest(&mut h, dib_snap(noisy_dib24(64, 64)), 2);
+        let id_c = h.items()[0].id;
+
+        ingest(&mut h, dib_snap(noisy_dib24(60, 60)), 3);
+        let id_b = h.items()[0].id;
+
+        // Pack C so it is Original::Packed while B stays Original::Raw.
+        {
+            let _com = Com::join();
+            let jobs = h.pack_jobs();
+            for job in jobs {
+                if job.id == id_c {
+                    let packed = pack::pack(&job.raw).expect("pack C");
+                    assert!(h.set_packed(job.id, job.fingerprint, Some(Arc::new(packed))));
+                }
+            }
+        }
+        assert!(h.get(id_c).unwrap().image().unwrap().packed().is_some());
+        assert!(h.get(id_b).unwrap().image().unwrap().raw().is_some());
+
+        // Add an unpackable raw image card D (corrupt raw bytes).
+        let mut bad_clip = h.get(id_b).unwrap().clone();
+        bad_clip.id = 999;
+        if let crate::clipboard::store::ClipData::Image(img) = &mut bad_clip.data {
+            img.fingerprint ^= 0xDEAD_BEEF;
+            img.full = Some(Original::Raw(Arc::new(b"not a dib".to_vec())));
+        }
+
+        // Measure A and B sealed sizes.
+        sync_within(&dir_measure, h.items(), DISK_BUDGET);
+        let sa = std::fs::metadata(file(&dir_measure, h.get(id_a).unwrap().image().unwrap()))
+            .unwrap()
+            .len();
+        let sb = std::fs::metadata(file(&dir_measure, h.get(id_b).unwrap().image().unwrap()))
+            .unwrap()
+            .len();
+        let path_a = file(&dir, h.get(id_a).unwrap().image().unwrap());
+        let path_b = file(&dir, h.get(id_b).unwrap().image().unwrap());
+        let path_c = file(&dir, h.get(id_c).unwrap().image().unwrap());
+        let path_d = file(&dir, bad_clip.image().unwrap());
+
+        // Budget fits B alone (+ margin), not A + B, and C's packed bytes > budget - sa.
+        let budget = sb + 64;
+        assert!(sa + sb > budget);
+        let c_packed_bytes = h.get(id_c).unwrap().image().unwrap().packed().unwrap().bytes() as u64;
+        assert!(sa + c_packed_bytes > budget);
+
+        let mut items = h.items().to_vec();
+        items.push(bad_clip.clone());
+
+        // First sync: A written, B packed once and remembered, C skipped before sealing, D fails pack once.
+        let mut worked = Vec::new();
+        sweep(&dir, &items);
+        let p1 = plan_with(&dir, &items, budget, || true, |p| worked.push(p.to_path_buf()))
+            .expect("plan 1");
+        apply(&dir, p1);
+        assert!(path_a.exists());
+        assert!(!path_b.exists());
+        assert!(!path_c.exists());
+        assert!(!path_d.exists());
+        assert!(worked.contains(&path_a));
+        assert!(worked.contains(&path_b));
+        assert!(!worked.contains(&path_c), "Packed card skipped before sealing");
+        assert!(worked.contains(&path_d));
+
+        // Second sync: nothing is packed or sealed again.
+        worked.clear();
+        sweep(&dir, &items);
+        let p2 = plan_with(&dir, &items, budget, || true, |p| worked.push(p.to_path_buf()))
+            .expect("plan 2");
+        apply(&dir, p2);
+        assert!(worked.is_empty(), "repeated work: {worked:?}");
+        assert!(path_a.exists());
+        assert!(!path_b.exists());
+
+        // Delete A (pinned): room opens up, B is now written, D stays skipped.
+        items.retain(|c| c.id != id_a);
+        worked.clear();
+        sweep(&dir, &items);
+        let p3 = plan_with(&dir, &items, budget, || true, |p| worked.push(p.to_path_buf()))
+            .expect("plan 3");
+        apply(&dir, p3);
+        assert!(!path_a.exists());
+        assert!(path_b.exists());
+        assert!(worked.contains(&path_b));
+        assert!(!worked.contains(&path_d), "unpackable card stays skipped");
+
+        // Deleting all cards forgets remembered entries for this dir.
+        sweep(&dir, &[]);
+        {
+            let costs = COSTS.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(
+                !costs.keys().any(|k| k.parent() == Some(dir.as_path())),
+                "stale cost entries left after sweep"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir_measure);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_originals_removes_displaced_before_writing() {
+        let dir = temp_dir("remove-before-write");
+        let mut h = History::new(50);
+
+        let dib_a = noisy_dib24(60, 60);
+        ingest(&mut h, dib_snap(dib_a.clone()), 1);
+        let id_a = h.items()[0].id;
+        sync_within(&dir, h.items(), DISK_BUDGET);
+        let path_a = file(&dir, h.get(id_a).unwrap().image().unwrap());
+        let sa = std::fs::metadata(&path_a).unwrap().len();
+        assert!(path_a.exists());
+
+        // Newer card B (different fingerprint, same order of size) displaces A.
+        let mut dib_b = dib_a;
+        dib_b[40] ^= 0x55;
+        ingest(&mut h, dib_snap(dib_b), 2);
+        let id_b = h.items()[0].id;
+        let path_b = file(&dir, h.get(id_b).unwrap().image().unwrap());
+
+        let budget = sa + 128;
+        let p = plan(&dir, h.items(), budget, || true).expect("plan");
+        assert_eq!(p.remove, vec![path_a.clone()]);
+        assert_eq!(p.write.len(), 1);
+        assert_eq!(p.write[0].0, path_b);
+        // Planning alone has not touched disk.
+        assert!(path_a.exists());
+        assert!(!path_b.exists());
+
+        let mut checked = false;
+        apply_with(&dir, p, |d, path, sealed| {
+            checked = true;
+            assert!(!path_a.exists(), "displaced file still present during write");
+            let on_disk: u64 = std::fs::read_dir(d)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| e.metadata().ok().map(|m| m.len()))
+                .sum();
+            assert!(
+                on_disk + sealed.len() as u64 <= budget,
+                "disk total {on_disk} + {} exceeds budget {budget}",
+                sealed.len()
+            );
+            write_sealed(d, path, sealed)
+        });
+        assert!(checked);
+        assert!(!path_a.exists());
+        assert!(path_b.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
