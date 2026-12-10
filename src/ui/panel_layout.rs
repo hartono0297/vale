@@ -3591,6 +3591,7 @@ pub struct ClipTextLayout {
 pub struct ClipPreviewLayout {
     pub frame: ShelfPreviewLayout,
     pub text: Option<ClipTextLayout>,
+    pub clickable: bool,
 }
 
 /// `text`: the wrapped line count and the wanted scroll (clamped here); `None`
@@ -3612,7 +3613,11 @@ pub fn clip_preview_layout(
             scrollbar,
         }
     });
-    ClipPreviewLayout { frame, text }
+    ClipPreviewLayout {
+        frame,
+        text,
+        clickable: false,
+    }
 }
 
 /// The Mixer page for `n` rows (at least one): rows of up to
@@ -5023,6 +5028,9 @@ pub fn regions(s: ShapeRect, layout: &PageLayout, strip: impl Into<StripKind>) -
         }
         PageLayout::ClipPreview(l) => {
             add(l.frame.back, Hit::ClipPreviewBack);
+            if l.clickable {
+                add(l.frame.image, Hit::ClipPreviewImage);
+            }
         }
         PageLayout::Arrange(l) => {
             for (i, r) in l.chips.iter().enumerate() {
@@ -7832,6 +7840,24 @@ mod tests {
                         .collect();
                     assert_eq!(hits, [Hit::ClipPreviewBack]);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn clip_zoom_picture_takes_a_click_only_when_clickable() {
+        for style in [Style::Pill, Style::Notch] {
+            let s = shape_for(style, ShapeKind::PanelTall);
+            for strip in [false, true] {
+                let mut l = clip_preview_layout(s, strip, None);
+                l.clickable = true;
+                let layout = PageLayout::ClipPreview(l);
+                let hits: Vec<Hit> = regions(s, &layout, strip)
+                    .into_iter()
+                    .map(|r| r.hit)
+                    .filter(|h| !matches!(h, Hit::Strip | Hit::OpenSettings))
+                    .collect();
+                assert_eq!(hits, [Hit::ClipPreviewBack, Hit::ClipPreviewImage]);
             }
         }
     }

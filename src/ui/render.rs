@@ -922,10 +922,22 @@ pub struct ClipPreviewView<'a> {
     pub body: ClipPreviewBody<'a>,
 }
 
+/// What a Clipboard picture preview draws in its body.
+#[derive(Clone, Copy)]
+pub struct ClipPicture<'a> {
+    pub state: &'a PreviewState,
+    /// The picture at its real size, when that is more than `state` holds.
+    pub full: Option<&'a Arc<Thumb>>,
+    /// The part the enlarged view looks at; `None`: the whole picture, fitted.
+    pub zoom: Option<(f32, f32)>,
+    /// A click enlarges it, or shows it whole again.
+    pub clickable: bool,
+}
+
 /// What the Clipboard preview draws in its body.
 #[derive(Clone, Copy)]
 pub enum ClipPreviewBody<'a> {
-    Image(&'a PreviewState),
+    Image(ClipPicture<'a>),
     Text {
         text: &'a str,
         mono: bool,
@@ -12394,7 +12406,12 @@ mod tests {
                 f.clip.preview = Some(ClipPreviewView {
                     id: 2,
                     title: "Screenshot · 1920 × 1080",
-                    body: ClipPreviewBody::Image(img_state),
+                    body: ClipPreviewBody::Image(ClipPicture {
+                        state: img_state,
+                        full: None,
+                        zoom: None,
+                        clickable: false,
+                    }),
                 });
             },
             |frame| {
@@ -12426,5 +12443,98 @@ mod tests {
         r.drop_clip_preview();
         assert!(r.shelf_preview_bm.borrow().is_none());
         assert!(r.clip_preview_lines.borrow().is_none());
+    }
+
+    #[test]
+    fn clip_zoom_paints_the_part_looked_at() {
+        let mut r = renderer();
+        let view: &'static View = leak(View::Panel(Page::Clipboard));
+        let s_tall = shape_for(Style::Pill, ShapeKind::PanelTall);
+        let dip = (s_tall.x + s_tall.w + 24.0, s_tall.y + s_tall.h + 24.0);
+        let body = crate::ui::panel_layout::clip_preview_layout(s_tall, false, None).frame.image;
+        let centre = (
+            ((body.x + body.w / 2.0) * r.scale) as usize,
+            ((body.y + body.h / 2.0) * r.scale) as usize,
+        );
+        let left_outside = (
+            ((body.x - 4.0) * r.scale) as usize,
+            ((body.y + body.h / 2.0) * r.scale) as usize,
+        );
+
+        let mut full_bgra = Vec::with_capacity(1600 * 100 * 4);
+        for _ in 0..100 {
+            for x in 0..1600 {
+                if x < 800 {
+                    full_bgra.extend_from_slice(&[255, 0, 0, 255]);
+                } else {
+                    full_bgra.extend_from_slice(&[0, 0, 255, 255]);
+                }
+            }
+        }
+        let full: &'static Arc<Thumb> = Box::leak(Box::new(Arc::new(Thumb {
+            w: 1600,
+            h: 100,
+            bgra: full_bgra,
+        })));
+        let mut green_bgra = Vec::with_capacity(4 * 4 * 4);
+        for _ in 0..16 {
+            green_bgra.extend_from_slice(&[0, 255, 0, 255]);
+        }
+        let state: &'static PreviewState = Box::leak(Box::new(PreviewState::Ready(Arc::new(
+            Thumb {
+                w: 4,
+                h: 4,
+                bgra: green_bgra,
+            },
+        ))));
+
+        let mut draw = |zoom: Option<(f32, f32)>| {
+            with_frame_tweaked(
+                None,
+                None,
+                None,
+                1.0,
+                |f| {
+                    f.view = view;
+                    f.page = Page::Clipboard;
+                    f.clip.preview = Some(ClipPreviewView {
+                        id: 42,
+                        title: "Screenshot · 1600 × 100",
+                        body: ClipPreviewBody::Image(ClipPicture {
+                            state,
+                            full: Some(full),
+                            zoom,
+                            clickable: true,
+                        }),
+                    });
+                },
+                |frame| {
+                    r.palette = frame.palette;
+                    painted(&mut r, dip, |r| r.paint_island(Style::Pill, s_tall, frame).unwrap())
+                },
+            )
+        };
+
+        let left = draw(Some((0.0, 0.0)));
+        let right = draw(Some((1.0, 0.0)));
+        let whole = draw(None);
+
+        let blue = |p: [u8; 4]| p[0] > 249 && p[1] < 6 && p[2] < 6 && p[3] > 249;
+        let red = |p: [u8; 4]| p[0] < 6 && p[1] < 6 && p[2] > 249 && p[3] > 249;
+        assert!(blue(pixel(&left, centre)), "left zoom centre: {:?}", pixel(&left, centre));
+        assert!(red(pixel(&right, centre)), "right zoom centre: {:?}", pixel(&right, centre));
+        assert!(green(pixel(&whole, centre)), "whole centre: {:?}", pixel(&whole, centre));
+        assert!(
+            same(pixel(&left, left_outside), pixel(&whole, left_outside)),
+            "left zoom leaked outside body: {:?} vs {:?}",
+            pixel(&left, left_outside),
+            pixel(&whole, left_outside),
+        );
+        assert!(
+            same(pixel(&right, left_outside), pixel(&whole, left_outside)),
+            "right zoom leaked outside body: {:?} vs {:?}",
+            pixel(&right, left_outside),
+            pixel(&whole, left_outside),
+        );
     }
 }

@@ -974,6 +974,8 @@ pub enum Hit {
     ClipClear,
     /// The Clipboard preview's back button: returns to the cards.
     ClipPreviewBack,
+    /// The Clipboard preview's picture: enlarges it, or shows it whole again.
+    ClipPreviewImage,
     /// The screenshot preview's buttons and its thumbnail (screenshot id):
     /// "Salin lagi", "Simpan", "Hapus", and opening the file.
     ShotCopy(u64),
@@ -1254,6 +1256,8 @@ pub enum ClipAction {
     Delete(u64),
     /// Every entry not pinned.
     ClearUnpinned,
+    /// Enlarge the previewed picture, or show it whole again.
+    PreviewZoom,
 }
 
 /// A Pomodoro setting the settings window's steppers can change.

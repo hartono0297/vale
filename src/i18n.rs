@@ -1071,6 +1071,9 @@ keys! {
     ClipPreviewFiles => "Berkas disalin", "Files copied";
     ClipPreviewChip => "Riwayat", "History";
     ClipPreviewTextMenu => "Pratinjau teks", "Preview text";
+    ClipZoomIn => "klik: perbesar", "click: enlarge";
+    ClipZoomOut => "klik: utuh", "click: whole";
+    ClipSmallTitle => "pratinjau kecil", "small preview";
     ClipImageSmall => "pratinjau kecil, aslinya tidak tersimpan",
         "small preview, the original is no longer kept";
     SecClipboard => "Clipboard", "Clipboard";
@@ -3107,6 +3110,17 @@ pub fn clip_image_small(lang: Lang, screenshot: bool) -> String {
         text(lang, Key::ClipKindImage)
     };
     format!("{what} · {}", text(lang, Key::ClipImageSmall))
+}
+
+/// "Screenshot · pratinjau kecil": the preview's title for a card with only
+/// its thumbnail.
+pub fn clip_small_title(lang: Lang, screenshot: bool) -> String {
+    let what = if screenshot {
+        "Screenshot"
+    } else {
+        text(lang, Key::ClipKindImage)
+    };
+    format!("{what} · {}", text(lang, Key::ClipSmallTitle))
 }
 
 /// Copied files in the "Disalin" notice: "laporan.pdf", "3 file".
@@ -5874,5 +5888,20 @@ mod copy_preview_tests {
     fn clip_preview_menu_text() {
         assert_eq!(text(Lang::Id, Key::ClipPreviewTextMenu), "Pratinjau teks");
         assert_eq!(text(Lang::En, Key::ClipPreviewTextMenu), "Preview text");
+    }
+
+    #[test]
+    fn clip_zoom_texts() {
+        assert_eq!(text(Lang::Id, Key::ClipZoomIn), "klik: perbesar");
+        assert_eq!(text(Lang::En, Key::ClipZoomIn), "click: enlarge");
+        assert_eq!(text(Lang::Id, Key::ClipZoomOut), "klik: utuh");
+        assert_eq!(text(Lang::En, Key::ClipZoomOut), "click: whole");
+        assert_eq!(text(Lang::Id, Key::ClipSmallTitle), "pratinjau kecil");
+        assert_eq!(text(Lang::En, Key::ClipSmallTitle), "small preview");
+        assert_eq!(
+            clip_small_title(Lang::Id, true),
+            "Screenshot · pratinjau kecil"
+        );
+        assert_eq!(clip_small_title(Lang::En, false), "Image · small preview");
     }
 }

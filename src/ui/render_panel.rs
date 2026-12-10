@@ -62,6 +62,7 @@ use crate::state::MolePhase;
 use crate::system::{self, SystemSample};
 use crate::theme::{self, Palette, radius};
 use crate::tiles::Tile;
+use crate::ui::clip_zoom;
 use crate::ui::dock::{self, DOCK_ICON};
 use crate::ui::geometry::{
     CLAUDE, ExpandedLayout, Rect, ShapeRect, panel_kind, shape_for, toast_strip_parts,
@@ -919,15 +920,17 @@ impl Renderer {
             }
             Page::Clipboard if page == frame.page && frame.clip.preview.is_some() => {
                 let view = frame.clip.preview.expect("checked above");
-                let text = match view.body {
-                    ClipPreviewBody::Image(_) => None,
+                let (text, clickable) = match view.body {
+                    ClipPreviewBody::Image(pic) => (None, pic.clickable),
                     ClipPreviewBody::Text { text, mono, scroll } => {
                         let w = shelf_preview_layout(s, strip).image.w;
                         let lines = self.clip_preview_lines(view.id, text, mono, w);
-                        Some((lines.len(), scroll))
+                        (Some((lines.len(), scroll)), false)
                     }
                 };
-                PageLayout::ClipPreview(clip_preview_layout(s, strip, text))
+                let mut l = clip_preview_layout(s, strip, text);
+                l.clickable = clickable;
+                PageLayout::ClipPreview(l)
             }
             Page::Clipboard => {
                 let clip = &frame.clip;
@@ -4184,21 +4187,74 @@ impl Renderer {
         lines
     }
 
-    /// The Clipboard card preview: a picture delegates to `paint_shelf_preview`,
-    /// a text draws the header, only the visible wrapped lines and the
-    /// scrollbar. Per-draw alpha only, so it is safe inside a reveal.
+    /// The Clipboard card preview: an enlarged picture draws at real size
+    /// clipped to the body, any other picture delegates to
+    /// `paint_shelf_preview`, and a text draws the header, only the visible
+    /// wrapped lines and the scrollbar. Per-draw alpha only, so it is safe
+    /// inside a reveal.
     fn paint_clip_preview(&self, l: &ClipPreviewLayout, view: ClipPreviewView) {
         match view.body {
-            ClipPreviewBody::Image(state) => {
+            ClipPreviewBody::Image(pic) => {
+                let lang = i18n::lang();
+                let heading = if pic.clickable {
+                    let hint = text(
+                        lang,
+                        if pic.zoom.is_some() {
+                            Key::ClipZoomOut
+                        } else {
+                            Key::ClipZoomIn
+                        },
+                    );
+                    std::borrow::Cow::Owned(format!("{} · {hint}", view.title))
+                } else {
+                    std::borrow::Cow::Borrowed(view.title)
+                };
                 let key = format!("clip:{}", view.id);
-                self.paint_shelf_preview(
-                    &l.frame,
-                    ShelfPreviewView {
-                        name: view.title,
-                        state,
-                        key: &key,
-                    },
-                );
+                if let (Some(look), PreviewState::Ready(thumb)) = (pic.zoom, pic.state) {
+                    self.paint_phone_back(l.frame.back);
+                    self.heading(&heading, l.frame.title);
+                    let shown = pic.full.unwrap_or(thumb);
+                    if let Some(bitmap) = self.shelf_preview_bitmap(&key, shown).ok().flatten() {
+                        let at = clip_zoom::place(
+                            (shown.w, shown.h),
+                            self.scale,
+                            l.frame.image,
+                            look,
+                        );
+                        let target = self.target.as_ref().expect("target ensured by paint");
+                        unsafe {
+                            target.rt.PushAxisAlignedClip(
+                                &d2d_rect(l.frame.image),
+                                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            );
+                            target.rt.DrawBitmap(
+                                &bitmap,
+                                Some(&d2d_rect(at)),
+                                1.0,
+                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                None,
+                            );
+                            target.rt.PopAxisAlignedClip();
+                        }
+                    } else {
+                        self.text_colored(
+                            text(lang, Key::ShelfPreviewFailed),
+                            &self.fonts.small_center,
+                            l.frame.image,
+                            self.palette.secondary,
+                            1.0,
+                        );
+                    }
+                } else {
+                    self.paint_shelf_preview(
+                        &l.frame,
+                        ShelfPreviewView {
+                            name: &heading,
+                            state: pic.state,
+                            key: &key,
+                        },
+                    );
+                }
             }
             ClipPreviewBody::Text { text, mono, .. } => {
                 self.paint_phone_back(l.frame.back);
