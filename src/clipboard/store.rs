@@ -21,9 +21,10 @@ pub const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// All thumbnails together (memory and file); the oldest unpinned image
 /// entries go first when a new one would pass it.
 pub const THUMB_BUDGET: usize = 4 * 1024 * 1024;
-/// Full-size image data, memory only, counted in the bytes it takes (the
+/// Full-size image data in memory, counted in the bytes it takes (the
 /// compressed size once an original is packed, see `Original`); the oldest
-/// images lose theirs first and then copy back at thumbnail size. The newest
+/// images lose theirs in memory first (their sealed copy in `originals` may
+/// still be on disk, otherwise they copy back at thumbnail size). The newest
 /// image is outside it.
 pub const FULL_BUDGET: usize = 16 * 1024 * 1024;
 
@@ -62,7 +63,8 @@ impl Packed {
 }
 
 /// The original of an image: the packed DIB as the clipboard gave it, or the
-/// same PNG-compressed (memory only, never saved).
+/// same PNG-compressed (kept in memory; sealed separately on disk by
+/// `originals` while persistence is on).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Original {
     Raw(Arc<Vec<u8>>),
@@ -89,8 +91,9 @@ pub struct PackJob {
     pub raw: Arc<Vec<u8>>,
 }
 
-/// A bitmap entry: the thumbnail (kept and saved) and, while the budget
-/// allows, the original DIB (memory only).
+/// A bitmap entry: the thumbnail (kept and saved in the history file) and,
+/// while the memory budget allows (or after `originals::bring_back`), the
+/// original DIB.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipImage {
     pub width: u32,
@@ -479,6 +482,23 @@ impl History {
             img.full = None;
             img.pack = PackState::Idle;
         }
+    }
+
+    /// Entry `id`'s original read back from disk, set only when it is an image with
+    /// none. The budget is not applied here (it is about to be pasted or dragged).
+    pub fn set_saved(&mut self, id: u64, packed: Packed) -> bool {
+        let Some(clip) = self.items.iter_mut().find(|c| c.id == id) else {
+            return false;
+        };
+        let ClipData::Image(img) = &mut clip.data else {
+            return false;
+        };
+        if img.full.is_some() {
+            return false;
+        }
+        img.full = Some(Original::Packed(Arc::new(packed)));
+        img.pack = PackState::Idle;
+        true
     }
 
     /// The last unpinned entry matching `f`, never the newest one.

@@ -1,7 +1,8 @@
 //! `clipboard-history.bin`: the history sealed with DPAPI (current user),
 //! in a small versioned binary format, written atomically (temp file and
-//! rename). Thumbnails are stored, full-size images never are. A file that
-//! cannot be read, opened or parsed loads as an empty history.
+//! rename). Thumbnails are stored here; full-size image originals live in
+//! separate sealed files beside it (`originals`). A file that cannot be read,
+//! opened or parsed loads as an empty history.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use windows::core::w;
 
 use super::image::Thumb;
 use super::kinds::ClipKind;
+use super::originals;
 use super::store::{Clip, ClipData, ClipImage, PackState};
 use crate::dpapi;
 
@@ -204,7 +206,9 @@ pub fn load_from(path: &Path) -> Vec<Clip> {
 /// promises.
 pub fn start_items(path: &Path, persist: bool) -> Vec<Clip> {
     if persist {
-        load_from(path)
+        let items = load_from(path);
+        originals::sweep(&originals::dir_for(path), &items);
+        items
     } else {
         run_write(path, Write::Remove);
         Vec::new()
@@ -252,10 +256,12 @@ fn run_write(path: &Path, write: Write) {
         // A history that cannot be written only loses the history.
         Write::Save(items) => {
             let _ = save_to(path, &items);
+            originals::sync(&originals::dir_for(path), &items);
         }
         Write::Remove => {
             let _ = std::fs::remove_file(path);
             let _ = std::fs::remove_file(path.with_extension("bin.tmp"));
+            originals::remove_all(&originals::dir_for(path));
         }
     }
 }
@@ -400,5 +406,63 @@ mod tests {
         kind[10] = ClipKind::Text.tag();
         assert!(decode(&kind).is_none());
         assert!(decode(b"").is_none());
+    }
+
+    #[test]
+    fn clip_originals_follow_the_history_file() {
+        let dir = temp_dir("originals-follow");
+        let path = dir.join("clipboard-history.bin");
+        let images = originals::dir_for(&path);
+        let h = sample();
+        let img = h.items().iter().find_map(Clip::image).unwrap();
+        let img_file = originals::file(&images, img);
+
+        run_write(&path, Write::Save(h.items().to_vec()));
+        assert!(path.exists());
+        assert!(img_file.exists());
+
+        let loaded = start_items(&path, true);
+        assert_eq!(loaded.len(), 4);
+        assert!(img_file.exists());
+
+        run_write(&path, Write::Remove);
+        assert!(!path.exists());
+        assert!(!images.exists());
+
+        run_write(&path, Write::Save(h.items().to_vec()));
+        assert!(path.exists());
+        assert!(img_file.exists());
+
+        assert!(start_items(&path, false).is_empty());
+        assert!(!path.exists());
+        assert!(!images.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_originals_startup_sweeps_strays() {
+        let dir = temp_dir("originals-strays");
+        let path = dir.join("clipboard-history.bin");
+        let images = originals::dir_for(&path);
+        let h = sample();
+        let img = h.items().iter().find_map(Clip::image).unwrap();
+        let img_file = originals::file(&images, img);
+
+        run_write(&path, Write::Save(h.items().to_vec()));
+        assert!(img_file.exists());
+
+        let stray_bin = images.join("1x1-0000000000000000.bin");
+        let stray_tmp = images.join("x.bin.tmp");
+        std::fs::write(&stray_bin, b"stray").unwrap();
+        std::fs::write(&stray_tmp, b"half").unwrap();
+
+        let loaded = start_items(&path, true);
+        assert_eq!(loaded.len(), 4);
+        assert!(!stray_bin.exists());
+        assert!(!stray_tmp.exists());
+        assert!(img_file.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
