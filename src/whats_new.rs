@@ -29,6 +29,29 @@ pub struct Entry {
 /// Newest first. Add the entry for a version before bumping it.
 pub static ENTRIES: &[Entry] = &[
     Entry {
+        version: "5.9.1",
+        id: &[
+            "Klik kanan kartu Clipboard untuk melihat gambar atau teksnya secara utuh di panel.",
+            "Klik gambar di pratinjau untuk ukuran aslinya, lalu gerakkan mouse untuk menggeser.",
+            "Gambar yang kamu salin mulai versi ini tetap tajam setelah Vale dibuka ulang.",
+            "Gambar aslinya disimpan terenkripsi di PC ini (maks. 20 MB), terhapus bersama kartunya.",
+        ],
+        en: &[
+            "Right-click a Clipboard card to see its whole picture or text in the panel.",
+            "Click the picture in the preview for its real size, then move the mouse to pan.",
+            "Pictures you copy from this version on stay sharp after Vale restarts.",
+            "Their originals are kept encrypted on this PC (up to 20 MB) and go with the card.",
+        ],
+        go: &[(
+            3,
+            Go {
+                section: Section::Clipboard,
+                sticky: false,
+                row: Key::ClipPersist,
+            },
+        )],
+    },
+    Entry {
         version: "5.9.0",
         id: &[
             "Pengaturan kini punya kotak cari (Ctrl+F): ketik, lalu klik untuk langsung ke sana.",
