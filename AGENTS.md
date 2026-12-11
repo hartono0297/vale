@@ -3,7 +3,7 @@
 ## Every code change goes through Superpowers
 
 Superpowers (`superpowers@superpowers-marketplace`) is on for this project
-(`.claude/settings.json`); Antigravity has its own copy (`agy plugin list`). Whenever I ask for a code change (new feature, bug
+(`.claude/settings.json`). Whenever I ask for a code change (new feature, bug
 fix, refactor), follow its flow:
 
 1. `superpowers:brainstorming`: settle the goal, the exact behaviour, edge cases,
@@ -56,7 +56,7 @@ follow it for every worker command.
 ### The Orca flow
 
 Inside Orca, follow the global Orca rules in `~/.claude/ORCA.md` (planner
-worker, plan-approved gate, Antigravity coding workers, Claude review workers,
+worker, plan-approved gate, Claude coding workers, Claude review workers,
 models, cleanup). For this project:
 
 - The planner follows steps 1 and 2 of "Every code change goes through
