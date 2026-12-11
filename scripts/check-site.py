@@ -323,6 +323,9 @@ def main():
     texts = {}
     for path in sorted(SITE.glob("*.html")):
         text = path.read_text(encoding="utf-8")
+        # Search Console's ownership file: one line, kept exactly as Google gives it.
+        if text.startswith("google-site-verification:"):
+            continue
         texts[path.name] = text
         page = Page(path.name)
         try:
