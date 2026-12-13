@@ -52,7 +52,7 @@ use super::settings_layout::{
     Align, Button, ButtonKind, CARD_RADIUS, CAT_TILE, CONTROL_RADIUS, CatFace, Chip, Control,
     EXTERNAL_GLYPH, FULL_RADIUS, Field, Font, Group, HOTKEY_CAP_H, HOTKEY_CAP_PAD,
     HOTKEY_FIELD_PAD, HOTKEY_PLUS_W, Hit, LINK_GLYPH_W, Layout, MapItem, Measure, MonitorPick,
-    Bar, Rect, SEGMENT_RADIUS, SLIDER_THUMB, SWATCH_RING_GAP, SWATCH_RING_W, Section, Segment, Text, Tone, WidgetTile, accent_key,
+    Bar, Rect, SEGMENT_RADIUS, SLIDER_THUMB, SWATCH_RING_GAP, SWATCH_RING_W, Section, Segment, Text, Tone, WidgetKind, WidgetTile, accent_key,
     coat_hit, hotkey_caps_w, slider_x,
 };
 use crate::config::{NotchStyle, Style, UiFont};
@@ -1323,9 +1323,11 @@ impl Painter<'_> {
     }
 
     /// A gallery card: its plate, and on it the still picture of a note (a
-    /// cream sticky note with a title and two checklist lines; never animated).
+    /// cream sticky note with a title and two checklist lines) or of a
+    /// countdown card; never animated.
     fn widget_tile(&self, t: &WidgetTile, s: &Scene) {
-        let hover = s.hover == Some(Hit::WidgetCard);
+        // Only the notes' card has a click of its own.
+        let hover = t.kind == WidgetKind::Sticky && s.hover == Some(Hit::WidgetCard);
         self.fill_round(t.rect, CONTROL_RADIUS + 2.0, self.p.bg, 1.0);
         if hover {
             self.set(self.p.accent, 1.0);
@@ -1333,8 +1335,12 @@ impl Painter<'_> {
         } else {
             self.stroke_round(t.rect, CONTROL_RADIUS + 2.0, self.p.border);
         }
-        // The desk the note sits on.
+        // The desk the widget sits on.
         self.fill_round(t.preview, CONTROL_RADIUS, self.p.button, 1.0);
+        if t.kind == WidgetKind::Countdown {
+            self.countdown_picture(t.preview);
+            return;
+        }
         let ink = 0x2B211A;
         let (nw, nh) = (136.0f32.min(t.preview.w - 16.0), 84.0f32.min(t.preview.h - 12.0));
         let note = Rect {
@@ -1413,6 +1419,31 @@ impl Painter<'_> {
                 );
             }
         }
+    }
+
+    /// The countdown gallery card's picture: a Sage card reading "Rilis",
+    /// "12", "hari lagi", in the card's 200 x 168 proportions.
+    fn countdown_picture(&self, desk: Rect) {
+        let ink = 0x2B211A;
+        let ch = 84.0f32.min(desk.h - 12.0);
+        let cw = (ch * 200.0 / 168.0).min(desk.w - 16.0);
+        let card = Rect {
+            x: desk.x + (desk.w - cw) / 2.0,
+            y: desk.y + (desk.h - ch) / 2.0,
+            w: cw,
+            h: ch,
+        };
+        self.fill_round(Rect { y: card.y + 2.0, ..card }, 8.0, 0x000000, 0.12);
+        self.fill_round(card, 8.0, 0xD3DFCF, 1.0);
+        let line = |y: f32, h: f32| Rect {
+            x: card.x + 10.0,
+            y: card.y + y,
+            w: card.w - 20.0,
+            h,
+        };
+        self.draw_str("Rilis", self.style(Font::Label, Align::Left), line(6.0, 18.0), ink, 1.0);
+        self.draw_str("12", self.style(Font::Title, Align::Left), line(26.0, 28.0), ink, 1.0);
+        self.draw_str("hari lagi", self.style(Font::Desc, Align::Left), line(56.0, 16.0), ink, 0.72);
     }
 
     /// An accent dot; the chosen one gets a text-coloured ring with a
