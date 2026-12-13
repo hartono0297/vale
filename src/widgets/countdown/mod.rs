@@ -2,9 +2,11 @@
 //! `model` (the data, its lenient read and the store) and `label` (what a
 //! card says and when its notice is due), tested without a window.
 
+pub mod entry;
 pub mod label;
 pub mod model;
 pub mod notice;
+pub mod pop;
 
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
