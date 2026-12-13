@@ -1,0 +1,1244 @@
+//! The countdown cards on the desktop: one layered `ValeCountdown` popup per
+//! card (`WS_EX_TOOLWINDOW`: no taskbar button, not in Alt+Tab), modelled on
+//! the sticky note host (`widgets/host.rs`) without its editing: the same
+//! desktop layer or topmost, the same fullscreen rule, a drag anywhere with
+//! `snap`, per-monitor place (`place`), the "···" menu with a two-click
+//! delete. State is thread-local, one host per message loop.
+//!
+//! Power: the island's 1 s tick hands in the labels and a card is drawn again
+//! only when its label changed. The one timer, `TIMER_FADE` on the card's own
+//! window, runs only while the "···" fades in or out.
+
+use std::cell::RefCell;
+use std::time::Instant;
+
+use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_MENU,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, GWLP_HWNDPARENT, GWLP_USERDATA, GetCursorPos, GetShellWindow, GetWindowLongPtrW,
+    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL, KillTimer, LoadCursorW,
+    MA_NOACTIVATE, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassExW, SW_HIDE,
+    SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPOS, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NULL, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows::core::{HSTRING, Interface, PCWSTR, w};
+
+use crate::arrange_overlay::Canvas;
+use crate::capture::Rect;
+use crate::config::UiFont;
+use crate::i18n::{Key, Lang, text};
+use crate::notch_monitor::Display;
+use crate::theme;
+use crate::widgets::countdown::label::Label;
+use crate::widgets::countdown::model::Countdown;
+use crate::widgets::countdown::paint::{self, MARGIN};
+use crate::widgets::countdown::{CARD_H, CARD_W, MAX_COUNTDOWNS, WM_APP_COUNTDOWN};
+use crate::widgets::paint::Res;
+use crate::widgets::place;
+use crate::widgets::prefs::{FullscreenRule, WidgetLayer, WidgetPrefs};
+use crate::widgets::snap::{clamp_rect, snap_move_for};
+use crate::widgets::sticky::{self, DipRect, Tones};
+
+const CLASS: PCWSTR = w!("ValeCountdown");
+/// The "···" fade, on the card's own window while it runs.
+const TIMER_FADE: usize = 1;
+const FADE_MS: f32 = 120.0;
+const FRAME_MS: u32 = 16;
+/// A press becomes a drag after this many px (`|dx| + |dy|`).
+const DRAG_PX: i32 = 4;
+/// A window is shown only outside the tests.
+const ON_SCREEN: bool = !cfg!(test);
+const SC_KEYMENU: usize = 0xF100;
+
+const CMD_EDIT: usize = 1;
+const CMD_PIN: usize = 2;
+const CMD_DELETE: usize = 3;
+
+// ------------------------------------------------------------------ API types
+
+/// What the user did to a card, for the owner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CountdownEvent {
+    /// A drag ended: the card's new place (dip in the area of `monitor`).
+    Placed { id: String, monitor: String, x: f32, y: f32 },
+    Pinned { id: String, on: bool },
+    /// "Ubah..." or a double click: the owner opens the editor.
+    Edit { id: String },
+    /// The second click on "Hapus".
+    Delete { id: String },
+}
+
+/// What `sync` is given.
+pub struct Ctx<'a> {
+    /// The cards in order, each with what it says now.
+    pub cards: &'a [(Countdown, Label)],
+    /// The sticky notes (monitor path, saved rect): a card snaps to them.
+    pub notes: &'a [(String, DipRect)],
+    pub prefs: WidgetPrefs,
+    pub displays: &'a [Display],
+    pub lang: Lang,
+    pub font: UiFont,
+    /// The "···" fades (Motion Full); otherwise it is instant.
+    pub animate: bool,
+}
+
+/// Where card `c` shows on `displays`: the display, the card's rect (px,
+/// desktop coordinates, without the shadow margin) and whether its own
+/// monitor is gone (then the primary, clamped, and the saved place is left
+/// alone). `None` without a display.
+pub fn card_place(c: &Countdown, displays: &[Display]) -> Option<(usize, Rect, bool)> {
+    let (i, fallback) = place::resolve(&c.monitor, displays)?;
+    let d = &displays[i];
+    let rel = clamp_rect(c.rect(), &place::area_dip(d));
+    Some((i, place::to_px(&rel, &place::area_px(d), place::scale_of(d.monitor.dpi)), fallback))
+}
+
+// ------------------------------------------------------------------ state
+
+fn elapsed_ms(t: Instant, now: Instant) -> f32 {
+    now.saturating_duration_since(t).as_secs_f32() * 1000.0
+}
+
+struct Drag {
+    /// The pointer and the card's rect (px) at the press.
+    from: (i32, i32),
+    start: Rect,
+    moved: bool,
+    /// The press was on the shown "···": a click there opens the menu.
+    on_dots: bool,
+}
+
+struct Card {
+    hwnd: HWND,
+    c: Countdown,
+    label: Label,
+    /// What it was drawn in: a theme change shows as different tones.
+    tones: Option<Tones>,
+    display: usize,
+    scale: f32,
+    /// The card on the desktop (px), without the margin.
+    rect: Rect,
+    canvas: Option<Canvas>,
+    shown: bool,
+    /// Hidden over a fullscreen app.
+    away: bool,
+    /// Above windows while its editor is open.
+    lifted: bool,
+    /// "Hapus" was clicked once.
+    armed: bool,
+    hover: bool,
+    tracking: bool,
+    /// The "···" fade: from, to, start.
+    dots: (f32, f32, Instant),
+    drag: Option<Drag>,
+    dirty: bool,
+}
+
+impl Card {
+    fn dots_now(&self, now: Instant) -> f32 {
+        let (from, to, start) = self.dots;
+        if !self.fading(now) {
+            return to;
+        }
+        from + (to - from) * (elapsed_ms(start, now) / FADE_MS)
+    }
+
+    fn fading(&self, now: Instant) -> bool {
+        self.dots.0 != self.dots.1 && elapsed_ms(self.dots.2, now) < FADE_MS
+    }
+
+    /// The window's top-left (px): the card less its margin.
+    fn origin(&self) -> (i32, i32) {
+        let m = (MARGIN * self.scale).round() as i32;
+        (self.rect.x - m, self.rect.y - m)
+    }
+}
+
+struct State {
+    owner: HWND,
+    res: Option<Res>,
+    font: UiFont,
+    lang: Lang,
+    animate: bool,
+    prefs: WidgetPrefs,
+    displays: Vec<Display>,
+    notes: Vec<(String, DipRect)>,
+    cards: Vec<Card>,
+    events: Vec<CountdownEvent>,
+    posted: bool,
+    /// How many times a card was drawn (the tests count redraws).
+    draws: usize,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        guard.as_mut().map(f)
+    })
+}
+
+fn idx_of(s: &State, hwnd: HWND) -> Option<usize> {
+    s.cards.iter().position(|c| c.hwnd == hwnd)
+}
+
+/// Queues `ev` and tells the owner once per batch.
+fn push(s: &mut State, ev: CountdownEvent) {
+    s.events.push(ev);
+    if !s.posted && !s.owner.is_invalid() {
+        s.posted = true;
+        unsafe {
+            let _ = PostMessageW(Some(s.owner), WM_APP_COUNTDOWN, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Above ordinary windows: pinned, the Top layer, or lifted.
+fn above_windows(prefs: &WidgetPrefs, pinned: bool, lifted: bool) -> bool {
+    pinned || lifted || prefs.layer == WidgetLayer::Top
+}
+
+fn tones_now(c: &Countdown) -> Tones {
+    let t = theme::current();
+    sticky::tones(c.paper, &theme::island(t.accent, t.surface), t.accent)
+}
+
+// ------------------------------------------------------------------ the facade
+
+/// The countdown cards of one message loop.
+pub struct CountdownHost {
+    _private: (),
+}
+
+impl CountdownHost {
+    /// A host whose events are announced to `owner` with `WM_APP_COUNTDOWN`.
+    pub fn new(owner: HWND) -> CountdownHost {
+        STATE.with(|cell| {
+            *cell.borrow_mut() = Some(State {
+                owner,
+                res: None,
+                font: UiFont::Sans,
+                lang: Lang::Id,
+                animate: true,
+                prefs: WidgetPrefs::default(),
+                displays: Vec::new(),
+                notes: Vec::new(),
+                cards: Vec::new(),
+                events: Vec::new(),
+                posted: false,
+                draws: 0,
+            });
+        });
+        CountdownHost { _private: () }
+    }
+
+    /// Brings the windows to `ctx`: one per card, made, moved, drawn again
+    /// when something it shows changed, put in its layer, shown or hidden.
+    pub fn sync(&mut self, ctx: &Ctx) {
+        sync(ctx);
+    }
+
+    /// The 1 s tick's labels: only a card whose label changed is drawn.
+    pub fn set_labels(&mut self, labels: &[(String, Label)]) {
+        let _ = with(|s| {
+            for (id, l) in labels {
+                if let Some(card) = s.cards.iter_mut().find(|c| c.c.id == *id)
+                    && card.label != *l
+                {
+                    card.label = l.clone();
+                    card.dirty = true;
+                }
+            }
+            flush_dirty(s);
+        });
+    }
+
+    /// What the user did since the last call.
+    pub fn drain(&mut self) -> Vec<CountdownEvent> {
+        with(|s| {
+            s.posted = false;
+            std::mem::take(&mut s.events)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Card `id` sits above windows while its editor is open (`on`).
+    pub fn lift(&mut self, id: &str, on: bool) {
+        let i = with(|s| {
+            let i = s.cards.iter().position(|c| c.c.id == id)?;
+            s.cards[i].lifted = on;
+            Some(i)
+        })
+        .flatten();
+        if let Some(i) = i {
+            apply_z(i);
+        }
+    }
+
+    /// Card `id` on the desktop (px, without its shadow margin).
+    pub fn card_rect_px(&self, id: &str) -> Option<Rect> {
+        with(|s| s.cards.iter().find(|c| c.c.id == id).map(|c| c.rect)).flatten()
+    }
+
+    /// The 1 s tick: with "Saat layar penuh: Sembunyikan", the cards above
+    /// windows hide while a fullscreen app covers their monitor.
+    /// `is_fullscreen` is asked once per such monitor, with one of its cards;
+    /// with none eligible nothing is asked.
+    pub fn fullscreen_tick(&mut self, mut is_fullscreen: impl FnMut(HWND) -> bool) {
+        let probes: Vec<(usize, HWND)> = with(|s| {
+            if !s.prefs.show || s.prefs.fullscreen != FullscreenRule::Hide {
+                return Vec::new();
+            }
+            let mut seen: Vec<(usize, HWND)> = Vec::new();
+            for c in &s.cards {
+                if above_windows(&s.prefs, c.c.pinned, c.lifted) && !seen.iter().any(|(d, _)| *d == c.display) {
+                    seen.push((c.display, c.hwnd));
+                }
+            }
+            seen
+        })
+        .unwrap_or_default();
+        let answers: Vec<(usize, bool)> = probes.into_iter().map(|(d, h)| (d, is_fullscreen(h))).collect();
+        let _ = with(|s| {
+            for c in &mut s.cards {
+                let eligible = s.prefs.show
+                    && s.prefs.fullscreen == FullscreenRule::Hide
+                    && above_windows(&s.prefs, c.c.pinned, c.lifted);
+                c.away = eligible && answers.iter().any(|(d, fs)| *d == c.display && *fs);
+            }
+        });
+        let n = with(|s| s.cards.len()).unwrap_or(0);
+        for i in 0..n {
+            apply_visibility(i);
+        }
+    }
+
+    /// The shell restarted: the desktop layer's owner is a new window.
+    pub fn on_taskbar_created(&mut self) {
+        let n = with(|s| s.cards.len()).unwrap_or(0);
+        for i in 0..n {
+            apply_z(i);
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        with(|s| s.cards.len()).unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn draws(&self) -> usize {
+        with(|s| s.draws).unwrap_or(0)
+    }
+
+    /// Destroys every window and lets go of the Direct2D objects, before the
+    /// loop ends.
+    pub fn shutdown(&mut self) {
+        let hwnds: Vec<HWND> = with(|s| s.cards.drain(..).map(|c| c.hwnd).collect()).unwrap_or_default();
+        for h in hwnds {
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+        }
+        STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                *guard = None;
+            }
+        });
+    }
+}
+
+// ------------------------------------------------------------------ sync
+
+fn sync(ctx: &Ctx) {
+    let wanted: Vec<&(Countdown, Label)> = ctx.cards.iter().take(MAX_COUNTDOWNS).collect();
+    let gone: Vec<HWND> = with(|s| {
+        let (keep, gone): (Vec<Card>, Vec<Card>) = std::mem::take(&mut s.cards)
+            .into_iter()
+            .partition(|c| wanted.iter().any(|(w, _)| w.id == c.c.id));
+        s.cards = keep;
+        gone.into_iter().map(|c| c.hwnd).collect()
+    })
+    .unwrap_or_default();
+    for hwnd in gone {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+    let have: Vec<String> = with(|s| s.cards.iter().map(|c| c.c.id.clone()).collect()).unwrap_or_default();
+    let mut fresh: Vec<(String, HWND)> = Vec::new();
+    for (c, _) in &wanted {
+        if !have.contains(&c.id)
+            && let Some(hwnd) = create_window()
+        {
+            fresh.push((c.id.clone(), hwnd));
+        }
+    }
+    let _ = with(|s| {
+        let restyle = s.font != ctx.font || s.lang != ctx.lang;
+        if s.font != ctx.font
+            && let Some(res) = &mut s.res
+        {
+            res.set_font(ctx.font);
+        }
+        s.font = ctx.font;
+        s.lang = ctx.lang;
+        s.animate = ctx.animate;
+        s.prefs = ctx.prefs;
+        s.displays = ctx.displays.to_vec();
+        s.notes = ctx.notes.to_vec();
+        let mut cards: Vec<Card> = Vec::with_capacity(wanted.len());
+        for (c, l) in &wanted {
+            let card = match s.cards.iter().position(|k| k.c.id == c.id) {
+                Some(i) => Some(s.cards.swap_remove(i)),
+                None => fresh.iter().find(|(id, _)| *id == c.id).map(|(_, hwnd)| blank(*hwnd, c, l)),
+            };
+            let Some(mut card) = card else { continue };
+            if card.c != *c || card.label != *l || restyle {
+                card.dirty = true;
+            }
+            card.c = c.clone();
+            card.label = l.clone();
+            cards.push(card);
+        }
+        s.cards = cards;
+        for i in 0..s.cards.len() {
+            relayout(s, i);
+        }
+    });
+    let n = with(|s| s.cards.len()).unwrap_or(0);
+    for i in 0..n {
+        apply_z(i);
+        apply_visibility(i);
+    }
+    let _ = with(flush_dirty);
+}
+
+fn blank(hwnd: HWND, c: &Countdown, l: &Label) -> Card {
+    Card {
+        hwnd,
+        c: c.clone(),
+        label: l.clone(),
+        tones: None,
+        display: 0,
+        scale: 1.0,
+        rect: Rect::new(0, 0, 0, 0),
+        canvas: None,
+        shown: false,
+        away: false,
+        lifted: false,
+        armed: false,
+        hover: false,
+        tracking: false,
+        dots: (0.0, 0.0, Instant::now()),
+        drag: None,
+        dirty: true,
+    }
+}
+
+/// Card `i` placed from its saved monitor and place on the displays now, and
+/// its tones from the theme now; anything different is drawn again.
+fn relayout(s: &mut State, i: usize) {
+    let card = &mut s.cards[i];
+    if card.drag.as_ref().is_some_and(|d| d.moved) {
+        return;
+    }
+    let tones = Some(tones_now(&card.c));
+    if card.tones != tones {
+        card.tones = tones;
+        card.dirty = true;
+    }
+    let Some((display, rect, _)) = card_place(&card.c, &s.displays) else {
+        return;
+    };
+    let scale = place::scale_of(s.displays[display].monitor.dpi);
+    if card.rect != rect || card.scale != scale || card.display != display {
+        card.rect = rect;
+        card.scale = scale;
+        card.display = display;
+        card.dirty = true;
+    }
+}
+
+fn apply_visibility(i: usize) {
+    let todo = with(|s| {
+        let show = s.prefs.show && !s.cards[i].away;
+        let card = &mut s.cards[i];
+        if card.shown == show {
+            return None;
+        }
+        card.shown = show;
+        Some((card.hwnd, show))
+    })
+    .flatten();
+    if let Some((hwnd, show)) = todo
+        && (ON_SCREEN || !show)
+    {
+        unsafe {
+            let _ = ShowWindow(hwnd, if show { SW_SHOWNA } else { SW_HIDE });
+        }
+    }
+}
+
+/// The layer: the desktop one (owned by the shell's window, at the bottom)
+/// or topmost. The mode goes in the window's user data for
+/// `WM_WINDOWPOSCHANGING`, which cannot borrow the state.
+fn apply_z(i: usize) {
+    let todo = with(|s| {
+        let c = &s.cards[i];
+        (c.hwnd, above_windows(&s.prefs, c.c.pinned, c.lifted))
+    });
+    let Some((hwnd, top)) = todo else { return };
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, if top { 2 } else { 1 });
+        let owner = if top { 0 } else { GetShellWindow().0 as isize };
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner);
+        let after = if top { HWND_TOPMOST } else { HWND_BOTTOM };
+        let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+fn register_class() -> bool {
+    let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
+        return false;
+    };
+    let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        style: CS_DBLCLKS,
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: module.into(),
+        hCursor: cursor,
+        lpszClassName: CLASS,
+        ..Default::default()
+    };
+    unsafe {
+        if RegisterClassExW(&wc) == 0 {
+            return windows::core::Error::from_thread().code() == ERROR_CLASS_ALREADY_EXISTS.to_hresult();
+        }
+    }
+    true
+}
+
+fn create_window() -> Option<HWND> {
+    if !register_class() {
+        return None;
+    }
+    let module = unsafe { GetModuleHandleW(None) }.ok()?;
+    unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+            CLASS,
+            w!("Vale countdown"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(module.into()),
+            None,
+        )
+    }
+    .ok()
+}
+
+// ------------------------------------------------------------------ drawing
+
+fn flush_dirty(s: &mut State) {
+    for i in 0..s.cards.len() {
+        if s.cards[i].dirty {
+            draw(s, i);
+        }
+    }
+}
+
+fn draw(s: &mut State, i: usize) {
+    s.cards[i].dirty = false;
+    s.draws += 1;
+    if s.cards[i].rect.w <= 0 {
+        return;
+    }
+    if s.res.is_none() {
+        s.res = Res::new(s.font).ok();
+    }
+    let State { res, cards, lang, .. } = s;
+    let Some(res) = res.as_ref() else { return };
+    let card = &mut cards[i];
+    let k = card.scale;
+    let size = (
+        ((CARD_W + 2.0 * MARGIN) * k).round() as i32,
+        ((CARD_H + 2.0 * MARGIN) * k).round() as i32,
+    );
+    if card.canvas.as_ref().is_none_or(|c| c.size() != size) {
+        card.canvas = Canvas::with_gfx(res.gfx.clone(), size).ok();
+    }
+    let tones = card.tones.unwrap_or_else(|| tones_now(&card.c));
+    let dots = card.dots_now(Instant::now());
+    let origin = card.origin();
+    let Some(canvas) = &card.canvas else { return };
+    let _ = canvas.paint_with(card.hwnd, origin, 0.0, 255, |cv| {
+        let (rt, brush, _) = cv.parts();
+        if let Ok(rt) = rt.cast::<ID2D1RenderTarget>() {
+            paint::draw(&rt, brush, res, &card.c, &card.label, *lang, &tones, dots, k);
+        }
+    });
+}
+
+// ------------------------------------------------------------------ messages
+
+fn lo(l: LPARAM) -> i32 {
+    (l.0 & 0xFFFF) as i16 as i32
+}
+
+fn hi(l: LPARAM) -> i32 {
+    ((l.0 >> 16) & 0xFFFF) as i16 as i32
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        // Whatever asks for another place in the z-order, a card on the
+        // desktop layer stays at the bottom.
+        WM_WINDOWPOSCHANGING => {
+            let mode = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+            let wp = lparam.0 as *mut WINDOWPOS;
+            if mode == 1 && !wp.is_null() {
+                let wp = unsafe { &mut *wp };
+                if wp.flags.0 & SWP_NOZORDER.0 == 0 {
+                    wp.hwndInsertAfter = HWND_BOTTOM;
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        // A card never takes the keyboard: the user's app stays active.
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_KEYMENU => return LRESULT(0),
+        WM_SETCURSOR => {
+            set_cursor(hwnd);
+            return LRESULT(1);
+        }
+        WM_MOUSEMOVE => {
+            mouse_move(hwnd, lo(lparam), hi(lparam));
+            return LRESULT(0);
+        }
+        WM_MOUSELEAVE => {
+            mouse_leave(hwnd);
+            return LRESULT(0);
+        }
+        WM_LBUTTONDOWN => {
+            left_down(hwnd, lo(lparam), hi(lparam));
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            left_up(hwnd, lo(lparam), hi(lparam));
+            return LRESULT(0);
+        }
+        WM_LBUTTONDBLCLK => {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            let _ = with(|s| {
+                let i = idx_of(s, hwnd)?;
+                s.cards[i].drag = None;
+                s.cards[i].armed = false;
+                let id = s.cards[i].c.id.clone();
+                push(s, CountdownEvent::Edit { id });
+                Some(())
+            });
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED => {
+            let _ = with(|s| {
+                let i = idx_of(s, hwnd)?;
+                s.cards[i].drag.take().filter(|d| d.moved).map(|_| placed(s, i))
+            });
+            return LRESULT(0);
+        }
+        WM_RBUTTONUP => {
+            let mut pt = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+            }
+            menu(hwnd, pt);
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == TIMER_FADE => {
+            let done = with(|s| {
+                let i = idx_of(s, hwnd)?;
+                draw(s, i);
+                Some(!s.cards[i].fading(Instant::now()))
+            })
+            .flatten()
+            .unwrap_or(true);
+            if done {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_FADE);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_DPICHANGED => {
+            // Placed again from the monitors' DPI, not Windows' suggestion.
+            let displays = crate::arrange_win::displays();
+            let _ = with(|s| {
+                s.displays = displays;
+                for i in 0..s.cards.len() {
+                    relayout(s, i);
+                }
+                flush_dirty(s);
+            });
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_FADE);
+            }
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// A client point (px) as dip on the card.
+fn card_dip(c: &Card, x: i32, y: i32) -> (f32, f32) {
+    (x as f32 / c.scale - MARGIN, y as f32 / c.scale - MARGIN)
+}
+
+/// The shown "···" is under client point (x, y).
+fn on_dots(c: &Card, x: i32, y: i32) -> bool {
+    let (dx, dy) = card_dip(c, x, y);
+    let d = paint::layout().dots;
+    c.hover && dx >= d.x && dx < d.right() && dy >= d.y && dy < d.bottom()
+}
+
+fn set_cursor(hwnd: HWND) {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    let cursor = with(|s| {
+        let c = &s.cards[idx_of(s, hwnd)?];
+        let (ox, oy) = c.origin();
+        Some(if on_dots(c, pt.x - ox, pt.y - oy) {
+            IDC_HAND
+        } else if s.prefs.lock {
+            IDC_ARROW
+        } else {
+            IDC_SIZEALL
+        })
+    })
+    .flatten()
+    .unwrap_or(IDC_ARROW);
+    unsafe {
+        if let Ok(c) = LoadCursorW(None, cursor) {
+            SetCursor(Some(c));
+        }
+    }
+}
+
+/// The "···" fades toward `to` (instantly without animation); the card's
+/// own timer runs only while it moves.
+fn fade_dots(s: &mut State, i: usize, to: f32) {
+    let now = Instant::now();
+    let animate = s.animate;
+    let c = &mut s.cards[i];
+    if c.dots.1 == to {
+        return;
+    }
+    let from = if animate { c.dots_now(now) } else { to };
+    c.dots = (from, to, now);
+    c.dirty = true;
+    if animate {
+        unsafe {
+            SetTimer(Some(c.hwnd), TIMER_FADE, FRAME_MS, None);
+        }
+    }
+}
+
+fn mouse_move(hwnd: HWND, x: i32, y: i32) {
+    let alt = unsafe { GetKeyState(i32::from(VK_MENU.0)) } < 0;
+    let track = with(|s| {
+        let i = idx_of(s, hwnd)?;
+        let track = !s.cards[i].tracking;
+        s.cards[i].tracking = true;
+        if !s.cards[i].hover {
+            s.cards[i].hover = true;
+            fade_dots(s, i, 1.0);
+        }
+        let (ox, oy) = s.cards[i].origin();
+        drag_to(s, i, (ox + x, oy + y), alt);
+        flush_dirty(s);
+        Some(track)
+    })
+    .flatten()
+    .unwrap_or(false);
+    if track {
+        let mut tme = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        };
+        unsafe {
+            let _ = TrackMouseEvent(&mut tme);
+        }
+    }
+}
+
+fn mouse_leave(hwnd: HWND) {
+    let _ = with(|s| {
+        let i = idx_of(s, hwnd)?;
+        s.cards[i].tracking = false;
+        s.cards[i].hover = false;
+        if s.cards[i].drag.is_none() {
+            fade_dots(s, i, 0.0);
+        }
+        flush_dirty(s);
+        Some(())
+    });
+}
+
+fn left_down(hwnd: HWND, x: i32, y: i32) {
+    let pressed = with(|s| {
+        let i = idx_of(s, hwnd)?;
+        let c = &mut s.cards[i];
+        let (ox, oy) = c.origin();
+        c.drag = Some(Drag {
+            from: (ox + x, oy + y),
+            start: c.rect,
+            moved: false,
+            on_dots: on_dots(c, x, y),
+        });
+        Some(())
+    })
+    .is_some_and(|p| p.is_some());
+    if pressed {
+        unsafe {
+            SetCapture(hwnd);
+        }
+    }
+}
+
+/// The pointer is at `cursor` (desktop px) while card `i` is pressed: from
+/// 4 px on (and not locked) the card follows, snapped on the display under
+/// its centre against the other cards and the sticky notes there.
+fn drag_to(s: &mut State, i: usize, cursor: (i32, i32), alt: bool) {
+    let Some(d) = &s.cards[i].drag else { return };
+    let (dx, dy) = (cursor.0 - d.from.0, cursor.1 - d.from.1);
+    if s.prefs.lock || (!d.moved && dx.abs() + dy.abs() < DRAG_PX) {
+        return;
+    }
+    let start = d.start;
+    let desired = Rect::new(start.x + dx, start.y + dy, start.w, start.h);
+    let Some(di) = place::display_at(&s.displays, (desired.x + desired.w / 2, desired.y + desired.h / 2))
+    else {
+        return;
+    };
+    let disp = &s.displays[di];
+    let scale = place::scale_of(disp.monitor.dpi);
+    let area_px = place::area_px(disp);
+    let area = place::snap_area(disp);
+    let rel = place::to_dip(&desired, &area_px, scale);
+    let mut others: Vec<DipRect> = s
+        .cards
+        .iter()
+        .enumerate()
+        .filter(|(j, c)| *j != i && c.display == di)
+        .map(|(_, c)| place::to_dip(&c.rect, &area_px, scale))
+        .collect();
+    others.extend(
+        s.notes
+            .iter()
+            .filter(|(path, _)| place::resolve(path, &s.displays).is_some_and(|(d, _)| d == di))
+            .map(|(_, r)| *r),
+    );
+    let want = DipRect::new(rel.x, rel.y, CARD_W, CARD_H);
+    let r = snap_move_for(want, &area, &others, alt, false).rect;
+    let path = place::path_to_save(disp);
+    let rect = place::to_px(&r, &area_px, scale);
+    let c = &mut s.cards[i];
+    if let Some(d) = &mut c.drag {
+        d.moved = true;
+    }
+    c.armed = false;
+    c.c.monitor = path;
+    c.c.x = r.x;
+    c.c.y = r.y;
+    let rescaled = c.scale != scale || c.display != di;
+    c.rect = rect;
+    c.scale = scale;
+    c.display = di;
+    if rescaled {
+        c.dirty = true;
+    } else if !c.dirty
+        && let Some(canvas) = &c.canvas
+    {
+        // Only the place changed: the same picture, elsewhere.
+        let _ = canvas.present(c.hwnd, c.origin(), 255);
+    }
+}
+
+/// A drag of card `i` ended: one `Placed` with where it is now.
+fn placed(s: &mut State, i: usize) {
+    let c = &s.cards[i].c;
+    let ev = CountdownEvent::Placed { id: c.id.clone(), monitor: c.monitor.clone(), x: c.x, y: c.y };
+    push(s, ev);
+}
+
+fn left_up(hwnd: HWND, x: i32, y: i32) {
+    let alt = unsafe { GetKeyState(i32::from(VK_MENU.0)) } < 0;
+    let click_dots = with(|s| {
+        let i = idx_of(s, hwnd)?;
+        let (ox, oy) = s.cards[i].origin();
+        drag_to(s, i, (ox + x, oy + y), alt);
+        let d = s.cards[i].drag.take()?;
+        if d.moved {
+            placed(s, i);
+        }
+        flush_dirty(s);
+        Some(!d.moved && d.on_dots && on_dots(&s.cards[i], x, y))
+    })
+    .flatten()
+    .unwrap_or(false);
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+    if click_dots {
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        menu(hwnd, pt);
+    }
+}
+
+/// The "···" menu (also the right click) at `at`: Ubah..., Sematkan di
+/// atas jendela (checked when pinned), Hapus (armed: "Klik lagi untuk hapus").
+fn menu(hwnd: HWND, at: POINT) {
+    let Some((lang, pinned, armed)) = with(|s| {
+        let c = &s.cards[idx_of(s, hwnd)?];
+        Some((s.lang, c.c.pinned, c.armed))
+    })
+    .flatten() else {
+        return;
+    };
+    let h = |k: Key| HSTRING::from(text(lang, k));
+    let cmd = unsafe {
+        let Ok(m) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(m, MF_STRING, CMD_EDIT, &h(Key::CountdownEdit));
+        let pin_flags = if pinned { MF_STRING | MF_CHECKED } else { MF_STRING };
+        let _ = AppendMenuW(m, pin_flags, CMD_PIN, &h(Key::CountdownPin));
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        let delete = if armed { Key::CountdownDeleteArmed } else { Key::CountdownDelete };
+        let _ = AppendMenuW(m, MF_STRING, CMD_DELETE, &h(delete));
+        // Without the foreground the menu would not close on a click elsewhere.
+        let _ = SetForegroundWindow(hwnd);
+        let chosen = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, None, hwnd, None);
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(m);
+        chosen.0 as usize
+    };
+    menu_command(hwnd, cmd);
+}
+
+/// What a menu choice does. A dismissed menu (0) changes nothing; any other
+/// choice than "Hapus" disarms it.
+fn menu_command(hwnd: HWND, cmd: usize) {
+    let pin = with(|s| {
+        let i = idx_of(s, hwnd)?;
+        let id = s.cards[i].c.id.clone();
+        if cmd != 0 && cmd != CMD_DELETE {
+            s.cards[i].armed = false;
+        }
+        match cmd {
+            CMD_EDIT => push(s, CountdownEvent::Edit { id }),
+            CMD_PIN => {
+                let on = !s.cards[i].c.pinned;
+                s.cards[i].c.pinned = on;
+                push(s, CountdownEvent::Pinned { id, on });
+                return Some(i);
+            }
+            CMD_DELETE if s.cards[i].armed => push(s, CountdownEvent::Delete { id }),
+            CMD_DELETE => s.cards[i].armed = true,
+            _ => {}
+        }
+        None
+    })
+    .flatten();
+    if let Some(i) = pin {
+        apply_z(i);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arrange::Monitor;
+    use crate::widgets::countdown::label::Phase;
+    use chrono::NaiveDate;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    fn display(path: &str, x: i32, primary: bool, dpi: u32) -> Display {
+        Display {
+            monitor: Monitor {
+                device: format!(r"\.\{path}"),
+                rect: Rect::new(x, 0, 1920, 1080),
+                work: Rect::new(x, 0, 1920, 1040),
+                dpi,
+            },
+            hmonitor: 1,
+            primary,
+            path: path.to_owned(),
+            name: String::new(),
+            number: 1,
+        }
+    }
+
+    fn card(id: &str, path: &str, x: f32, y: f32) -> Countdown {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        Countdown {
+            monitor: path.to_owned(),
+            x,
+            y,
+            title: "Rilis".into(),
+            ..Countdown::fresh(id.to_owned(), today)
+        }
+    }
+
+    fn label(n: &str) -> Label {
+        Label {
+            number: n.to_owned(),
+            unit: "hari lagi".into(),
+            footer: "Rab, 23 Des 2026".into(),
+            phase: Phase::Ahead,
+        }
+    }
+
+    fn ctx<'a>(cards: &'a [(Countdown, Label)], displays: &'a [Display]) -> Ctx<'a> {
+        Ctx {
+            cards,
+            notes: &[],
+            // Hidden windows: nothing appears on the tester's desktop.
+            prefs: WidgetPrefs {
+                show: false,
+                ..WidgetPrefs::default()
+            },
+            displays,
+            lang: Lang::Id,
+            font: UiFont::Sans,
+            animate: false,
+        }
+    }
+
+    fn inside(r: &Rect, area: &Rect) -> bool {
+        r.x >= area.x && r.y >= area.y && r.x + r.w <= area.x + area.w && r.y + r.h <= area.y + area.h
+    }
+
+    #[test]
+    fn card_place_falls_back_without_rewrite() {
+        let displays = vec![display("A", 0, false, 96), display("B", 1920, true, 144)];
+        let c = card("c1", "Gone", 300.0, 200.0);
+        let before = c.clone();
+        let (d, rect, fallback) = card_place(&c, &displays).expect("a place");
+        assert_eq!(d, 1, "the primary");
+        assert!(fallback);
+        assert!(inside(&rect, &place::area_px(&displays[1])), "{rect:?}");
+        // At the primary's 150 %: the card is 300 x 252 px.
+        assert_eq!((rect.w, rect.h), (300, 252));
+        assert_eq!(c, before, "the saved place is not rewritten");
+        // Its own monitor: no fallback.
+        let mine = card("c2", "A", 300.0, 200.0);
+        let (d, rect, fallback) = card_place(&mine, &displays).unwrap();
+        assert_eq!((d, fallback), (0, false));
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (300, 200, 200, 168));
+        assert!(card_place(&mine, &[]).is_none());
+    }
+
+    #[test]
+    fn card_place_clamps_inside_area() {
+        let displays = vec![display("A", 0, true, 96)];
+        let area = place::area_px(&displays[0]);
+        for (x, y) in [(5000.0, 4000.0), (-900.0, -700.0), (1900.0, 10.0)] {
+            let c = card("c1", "A", x, y);
+            let (_, rect, _) = card_place(&c, &displays).unwrap();
+            assert!(inside(&rect, &area), "({x}, {y}) -> {rect:?}");
+            assert_eq!((rect.w, rect.h), (200, 168));
+        }
+    }
+
+    fn visible(id: &str) -> bool {
+        let hwnd = with(|s| s.cards.iter().find(|c| c.c.id == id).map(|c| c.hwnd))
+            .flatten()
+            .expect("a window");
+        unsafe { IsWindowVisible(hwnd).as_bool() }
+    }
+
+    #[test]
+    fn sync_makes_hidden_windows_per_card() {
+        let displays = vec![display("A", 0, true, 96)];
+        let two = vec![
+            (card("c1", "A", 24.0, 48.0), label("12")),
+            (card("c2", "A", 300.0, 48.0), label("3")),
+        ];
+        let mut host = CountdownHost::new(HWND::default());
+        host.sync(&ctx(&two, &displays));
+        assert_eq!(host.count(), 2);
+        assert!(!visible("c1") && !visible("c2"), "no window on screen");
+        assert_eq!(host.card_rect_px("c2").map(|r| (r.x, r.y)), Some((300, 48)));
+        let one = vec![two[1].clone()];
+        host.sync(&ctx(&one, &displays));
+        assert_eq!(host.count(), 1);
+        assert!(host.card_rect_px("c1").is_none());
+        assert!(!visible("c2"));
+        host.shutdown();
+        assert_eq!(host.count(), 0);
+    }
+
+    #[test]
+    fn set_labels_redraws_only_changed() {
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![
+            (card("c1", "A", 24.0, 48.0), label("12")),
+            (card("c2", "A", 300.0, 48.0), label("3")),
+        ];
+        let mut host = CountdownHost::new(HWND::default());
+        host.sync(&ctx(&cards, &displays));
+        let after_sync = host.draws();
+        let same: Vec<(String, Label)> =
+            cards.iter().map(|(c, l)| (c.id.clone(), l.clone())).collect();
+        host.set_labels(&same);
+        host.set_labels(&same);
+        assert_eq!(host.draws(), after_sync, "the same labels draw nothing");
+        let changed = vec![("c1".to_owned(), label("11")), ("c2".to_owned(), label("3"))];
+        host.set_labels(&changed);
+        assert_eq!(host.draws(), after_sync + 1, "only the changed card");
+        // A sync with nothing new draws nothing either.
+        let synced = vec![(cards[0].0.clone(), label("11")), cards[1].clone()];
+        host.sync(&ctx(&synced, &displays));
+        assert_eq!(host.draws(), after_sync + 1);
+        host.shutdown();
+    }
+
+    #[test]
+    fn the_menu_deletes_on_the_second_click_and_another_action_disarms() {
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![(card("c1", "A", 24.0, 48.0), label("12"))];
+        let mut host = CountdownHost::new(HWND::default());
+        host.sync(&ctx(&cards, &displays));
+        let hwnd = with(|s| s.cards[0].hwnd).unwrap();
+        menu_command(hwnd, CMD_DELETE);
+        assert!(host.drain().is_empty(), "the first click only arms");
+        assert!(with(|s| s.cards[0].armed).unwrap());
+        menu_command(hwnd, CMD_PIN);
+        assert_eq!(host.drain(), vec![CountdownEvent::Pinned { id: "c1".into(), on: true }]);
+        assert!(!with(|s| s.cards[0].armed).unwrap(), "another action disarms");
+        menu_command(hwnd, CMD_DELETE);
+        menu_command(hwnd, CMD_DELETE);
+        assert_eq!(host.drain(), vec![CountdownEvent::Delete { id: "c1".into() }]);
+        menu_command(hwnd, CMD_EDIT);
+        assert_eq!(host.drain(), vec![CountdownEvent::Edit { id: "c1".into() }]);
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_drag_snaps_and_ends_with_one_placed_on_its_monitor() {
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![(card("c1", "A", 400.0, 200.0), label("12"))];
+        let mut host = CountdownHost::new(HWND::default());
+        host.sync(&ctx(&cards, &displays));
+        let hwnd = with(|s| s.cards[0].hwnd).unwrap();
+        // A desktop point as the window's client point now: the window
+        // follows the drag, so its messages carry points relative to where
+        // it is.
+        let client = |(sx, sy): (i32, i32)| {
+            let (ox, oy) = with(|s| s.cards[0].origin()).unwrap();
+            (sx - ox, sy - oy)
+        };
+        let press = (452, 280);
+        let (x, y) = client(press);
+        left_down(hwnd, x, y);
+        let (x, y) = client((press.0 + 2, press.1));
+        mouse_move(hwnd, x, y);
+        assert!(with(|s| s.cards[0].drag.as_ref().is_some_and(|d| !d.moved)).unwrap(), "under 4 px");
+        let to = (press.0 + 43, press.1 + 1);
+        let (x, y) = client(to);
+        mouse_move(hwnd, x, y);
+        let (x, y) = client(to);
+        left_up(hwnd, x, y);
+        let events = host.drain();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let CountdownEvent::Placed { id, monitor, x: px, y: py } = &events[0] else {
+            panic!("{events:?}");
+        };
+        assert_eq!((id.as_str(), monitor.as_str()), ("c1", "A"));
+        // 443 snaps to the 8 dip grid: 440; 201 to 200.
+        assert_eq!((*px, *py), (440.0, 200.0));
+        assert_eq!(host.card_rect_px("c1").map(|r| (r.x, r.y)), Some((440, 200)));
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_locked_card_does_not_move() {
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![(card("c1", "A", 400.0, 200.0), label("12"))];
+        let mut host = CountdownHost::new(HWND::default());
+        let mut c = ctx(&cards, &displays);
+        c.prefs.lock = true;
+        host.sync(&c);
+        let hwnd = with(|s| s.cards[0].hwnd).unwrap();
+        left_down(hwnd, 60, 80);
+        mouse_move(hwnd, 160, 80);
+        left_up(hwnd, 160, 80);
+        assert!(host.drain().is_empty());
+        assert_eq!(host.card_rect_px("c1").map(|r| (r.x, r.y)), Some((400, 200)));
+        host.shutdown();
+    }
+
+    #[test]
+    fn layer_pin_and_lift_pick_topmost() {
+        let desktop = WidgetPrefs::default();
+        assert!(!above_windows(&desktop, false, false));
+        assert!(above_windows(&desktop, true, false), "pinned");
+        assert!(above_windows(&desktop, false, true), "lifted");
+        let top = WidgetPrefs { layer: WidgetLayer::Top, ..desktop };
+        assert!(above_windows(&top, false, false));
+    }
+
+    #[test]
+    fn fullscreen_hides_only_cards_above_windows() {
+        let displays = vec![display("A", 0, true, 96)];
+        let mut pinned = card("c2", "A", 300.0, 48.0);
+        pinned.pinned = true;
+        let cards = vec![(card("c1", "A", 24.0, 48.0), label("12")), (pinned, label("3"))];
+        let mut host = CountdownHost::new(HWND::default());
+        let mut c = ctx(&cards, &displays);
+        // `show` on: in tests `ON_SCREEN` keeps the windows hidden anyway.
+        c.prefs.show = true;
+        host.sync(&c);
+        assert!(!visible("c1") && !visible("c2"));
+        let mut asked = 0;
+        host.fullscreen_tick(|_| {
+            asked += 1;
+            true
+        });
+        assert_eq!(asked, 1, "one probe for the one monitor with a pinned card");
+        let away: Vec<bool> = with(|s| s.cards.iter().map(|c| c.away).collect()).unwrap();
+        assert_eq!(away, vec![false, true]);
+        host.shutdown();
+    }
+}
