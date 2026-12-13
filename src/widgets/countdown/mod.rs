@@ -2,6 +2,8 @@
 //! `model` (the data, its lenient read and the store) and `label` (what a
 //! card says and when its notice is due), tested without a window.
 
+#[cfg(debug_assertions)]
+pub mod demo;
 pub mod entry;
 pub mod host;
 pub mod label;

@@ -110,6 +110,7 @@ fn opens_windows(arg: Option<&str>) -> bool {
             | "--demo-arrange"
             | "--demo-notice-close"
             | "--demo-widgets"
+            | "--demo-countdown"
             | "--demo-note-list"
             | "--demo-snap"
             | "--demo-shot-editor"
@@ -234,6 +235,15 @@ fn main() {
             demo_lang_from_env();
             let reset = std::env::args().nth(2).as_deref() == Some("reset");
             widgets::demo::run(reset);
+        }
+        // The countdown cards alone, on a made-up file in the temp folder;
+        // `reset` seeds the mockup's five cards again.
+        #[cfg(debug_assertions)]
+        Some("--demo-countdown") => {
+            attach_parent_console();
+            demo_lang_from_env();
+            let reset = std::env::args().nth(2).as_deref() == Some("reset");
+            widgets::countdown::demo::run(reset);
         }
         // The sticky note list on the same scene, notes file and seeded notes
         // as `--demo-widgets`, opened at the default anchor; `reset` seeds
