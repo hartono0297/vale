@@ -71,9 +71,10 @@ impl Countdown {
 
 /// One line, trimmed and cut to `TITLE_MAX` characters, never inside one.
 pub fn clip_title(s: &str) -> String {
-    let line = s.trim().chars().take(TITLE_MAX);
-    let line: String = line.map(|c| if c.is_control() { ' ' } else { c }).collect();
-    line.trim_end().to_owned()
+    let breaks = |c: char| c.is_control() || c == '\u{2028}' || c == '\u{2029}';
+    let line: String = s.chars().map(|c| if breaks(c) { ' ' } else { c }).collect();
+    let cut: String = line.trim().chars().take(TITLE_MAX).collect();
+    cut.trim_end().to_owned()
 }
 
 const DATE_FMT: &str = "%Y-%m-%d";
@@ -311,6 +312,9 @@ mod tests {
         // from a hand-edited file is a space: the card draws one line.
         assert_eq!(clip_title(&format!("{} bc", "a".repeat(39))), "a".repeat(39));
         assert_eq!(clip_title("Rilis\r\nVale\t6"), "Rilis  Vale 6");
+        assert_eq!(clip_title("\u{1}Rilis\u{7f}"), "Rilis");
+        assert_eq!(clip_title("Rilis\u{2028}Vale\u{2029}6"), "Rilis Vale 6");
+        assert_eq!(clip_title("\u{2028}Rilis"), "Rilis");
     }
 
     #[test]

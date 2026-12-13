@@ -78,7 +78,8 @@ pub fn label(lang: Lang, c: &Countdown, now: NaiveDateTime) -> Label {
         counted(lang, left.num_hours(), one, many, near, Phase::Ahead)
     } else {
         // Rounded up, so the last seconds still read 1.
-        let minutes = (left.num_milliseconds() + 59_999) / 60_000;
+        let whole = left.num_minutes();
+        let minutes = if left > TimeDelta::minutes(whole) { whole + 1 } else { whole };
         let (one, many) = (Key::CountdownMinuteAhead, Key::CountdownMinutesAhead);
         counted(lang, minutes, one, many, near, Phase::Ahead)
     }
@@ -229,6 +230,9 @@ mod tests {
         let l = label(Lang::Id, &c, at(2026, 12, 11, 16, 20, 0));
         assert_eq!((l.number.as_str(), l.unit.as_str()), ("40", "menit lagi"));
         assert_eq!(label(Lang::En, &c, at(2026, 12, 11, 16, 20, 0)).unit, "minutes to go");
+        // Under a millisecond left still reads 1, never 0.
+        let nearly = day(2026, 12, 11).and_hms_nano_opt(16, 59, 59, 999_999_500).unwrap();
+        assert_eq!(label(Lang::Id, &c, nearly).number, "1");
     }
 
     #[test]
