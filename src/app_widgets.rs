@@ -140,6 +140,8 @@ impl App {
         self.phone_note_check();
         // The sticky note list (when open) follows the notes.
         self.note_list_refresh();
+        // The countdown cards follow the same settings and snap to the notes.
+        self.countdown_sync();
     }
 
     /// The config was adopted (a save, a hand edit): the widgets follow it and
@@ -172,6 +174,8 @@ impl App {
         if let Some(host) = widgets.host.as_mut() {
             host.displays_changed(displays);
         }
+        // The countdown cards too.
+        self.countdown_sync();
     }
 
     /// The 1 s system tick.
@@ -329,6 +333,8 @@ impl App {
             self.sync_settings();
             // The sticky note list shows the same notes.
             self.note_list_refresh();
+            // The countdown cards snap to where the notes are now.
+            self.countdown_notes();
         }
         if clock {
             self.ensure_clock();

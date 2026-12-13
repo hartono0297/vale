@@ -6,6 +6,7 @@
 pub mod apply;
 pub mod art;
 pub mod checklist;
+pub mod countdown;
 pub mod cliptext;
 pub mod images;
 pub mod list;

@@ -437,6 +437,7 @@ pub fn hit_tip(hit: &Hit) -> Option<Tip> {
         )),
         Hit::WidgetAdd => Some(Tip::named(Key::StickyNew).key(KeyHint::Hotkey(HotkeyId::StickyNote))),
         Hit::WidgetCard => Some(Tip::named(Key::StickySettingsTip)),
+        Hit::CountdownAdd => Some(Tip::named(Key::CountdownNew)),
         Hit::WidgetBack => Some(Tip::named(Key::SecWidgets)),
         Hit::SearchField => Some(Tip::named(Key::SearchTip)),
         Hit::SearchClear => Some(Tip::named(Key::SearchClear)),
@@ -525,6 +526,8 @@ pub enum Hit {
     WidgetAdd,
     /// The gallery's card: opens the Catatan tempel page.
     WidgetCard,
+    /// The (+) of the countdown's gallery card: one new countdown.
+    CountdownAdd,
     /// The back button of the Catatan tempel page.
     WidgetBack,
     /// The magnifier in the sidebar search field (focuses the field).
@@ -1392,11 +1395,19 @@ pub struct TranscriptView {
 }
 
 /// One card of the widget gallery: its plate and the still picture in it (a
-/// click opens its settings page).
+/// click on the notes' card opens their settings page).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WidgetTile {
+    pub kind: WidgetKind,
     pub rect: Rect,
     pub preview: Rect,
+}
+
+/// Which widget a gallery card shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetKind {
+    Sticky,
+    Countdown,
 }
 
 /// A list the owner reorders: by dragging a handle or with the buttons.
@@ -1693,6 +1704,8 @@ pub struct State<'a> {
     /// are on the desktop.
     pub widgets: WidgetPrefs,
     pub sticky_count: usize,
+    /// How many countdowns are on the desktop.
+    pub countdown_count: usize,
     /// Settings -> Widget shows the Catatan tempel page instead of the gallery.
     pub sticky_page: bool,
     /// The row being recorded, and why the last combo typed was refused
@@ -4721,8 +4734,8 @@ fn widgets_page(b: &mut Builder, s: &State) {
     }
 }
 
-/// The gallery: the "Tampilkan widget" switch, then "Galeri" with the card
-/// of the one widget there is, the sticky notes.
+/// The gallery: the "Tampilkan widget" switch, then "Galeri" with a card
+/// for each widget, the sticky notes and the countdowns.
 fn widgets_gallery_page(b: &mut Builder, s: &State) {
     let card = b.card(ROW_H);
     let x = b.toggle(Hit::WidgetsShow, b.g.right, card.y + ROW_H / 2.0, s.widgets.show);
@@ -4731,7 +4744,7 @@ fn widgets_gallery_page(b: &mut Builder, s: &State) {
 
     // The gallery: its eyebrow with how many are on the desktop at the right.
     let eyebrow_y = b.eyebrow(Key::GroupWidgetsGallery, b.g.content_w - 4.0);
-    let count = crate::widgets::sticky::on_desktop_label(b.lang, s.sticky_count);
+    let count = crate::widgets::sticky::on_desktop_label(b.lang, s.sticky_count + s.countdown_count);
     let count_w = b.w(&count, Font::Desc);
     let count_rect = Rect {
         x: b.g.content_x + b.g.content_w - 2.0 - count_w,
@@ -4740,8 +4753,20 @@ fn widgets_gallery_page(b: &mut Builder, s: &State) {
         h: EYEBROW_H,
     };
     b.text(count_rect, count, Font::Desc, Tone::Secondary, Align::Left);
+    // Two cards side by side.
     let grid = b.card(TILE_H + 2.0 * TILE_PAD);
-    widget_tile(b, grid, s);
+    let first = Rect {
+        x: grid.x + TILE_PAD,
+        y: grid.y + TILE_PAD,
+        w: (grid.w - 3.0 * TILE_PAD) / 2.0,
+        h: TILE_H,
+    };
+    let second = Rect {
+        x: first.right() + TILE_PAD,
+        ..first
+    };
+    widget_tile(b, first, s);
+    countdown_tile(b, second, s);
 }
 
 /// Catatan tempel: a header with the back button and the (+), then "Posisi",
@@ -4828,22 +4853,24 @@ fn sticky_settings_page(b: &mut Builder, s: &State) {
     b.row_text(card, card.y, b.t(Key::WidgetsClipFill), desc, false, x);
 }
 
-/// The sticky notes' card: the first cell of the two-column grid.
-fn widget_tile(b: &mut Builder, grid: Rect, s: &State) {
-    let w = (grid.w - 3.0 * TILE_PAD) / 2.0;
-    let rect = Rect {
-        x: grid.x + TILE_PAD,
-        y: grid.y + TILE_PAD,
-        w,
-        h: TILE_H,
-    };
-    let preview = Rect {
+/// A gallery card's picture, inside its plate.
+fn tile_preview(rect: Rect) -> Rect {
+    Rect {
         x: rect.x + 8.0,
         y: rect.y + 8.0,
         w: rect.w - 16.0,
         h: TILE_PREVIEW_H,
-    };
-    b.l.tiles.push(WidgetTile { rect, preview });
+    }
+}
+
+/// The sticky notes' card: the first cell of the grid.
+fn widget_tile(b: &mut Builder, rect: Rect, s: &State) {
+    let preview = tile_preview(rect);
+    b.l.tiles.push(WidgetTile {
+        kind: WidgetKind::Sticky,
+        rect,
+        preview,
+    });
     let room_right = rect.right() - 12.0 - STEP_BUTTON - 8.0;
     let title_y = preview.bottom() + 8.0;
     let title = Rect {
@@ -4891,6 +4918,44 @@ fn widget_tile(b: &mut Builder, grid: Rect, s: &State) {
         hit: Hit::WidgetCard,
         rect,
     });
+}
+
+/// The countdowns' card: its picture, "Hitung mundur", how many are on the
+/// desktop (or the cap in warn) and its own (+). The card itself has no click.
+fn countdown_tile(b: &mut Builder, rect: Rect, s: &State) {
+    use crate::widgets::countdown::{can_add, label::on_desktop};
+    let preview = tile_preview(rect);
+    b.l.tiles.push(WidgetTile {
+        kind: WidgetKind::Countdown,
+        rect,
+        preview,
+    });
+    let room_right = rect.right() - 12.0 - STEP_BUTTON - 8.0;
+    let title_y = preview.bottom() + 8.0;
+    let title = Rect {
+        x: rect.x + 12.0,
+        y: title_y,
+        w: (room_right - rect.x - 12.0).max(0.0),
+        h: 20.0,
+    };
+    b.text(title, b.t(Key::CountdownName), Font::Label, Tone::Primary, Align::Left);
+    let can = can_add(s.countdown_count);
+    let (desc, tone) = if can {
+        (on_desktop(b.lang, s.countdown_count), Tone::Secondary)
+    } else {
+        (b.t(Key::CountdownMax), Tone::Warn)
+    };
+    for (i, line) in b.wrap(&desc, Font::Desc, title.w).into_iter().take(2).enumerate() {
+        let r = Rect {
+            x: title.x,
+            y: title_y + 22.0 + i as f32 * DESC_LINE_H,
+            w: title.w,
+            h: 16.0,
+        };
+        b.text(r, line, Font::Desc, tone, Align::Left);
+    }
+    let plus_cy = rect.bottom() - 12.0 - STEP_BUTTON / 2.0;
+    b.icon_button(rect.right() - 12.0, plus_cy, Hit::CountdownAdd, Icon::Plus, can);
 }
 
 /// Fitur: "Pomodoro" (its four steppers and the running note), "Musik",
@@ -7300,6 +7365,7 @@ pub(crate) mod tests {
                             WidgetPrefs::default()
                         },
                         sticky_count: if locked { 20 } else { 0 },
+                        countdown_count: if locked { 10 } else { 0 },
                         sticky_page: false,
                         hotkey_recording: locked.then_some(HotkeyId::Devices),
                         hotkey_error: locked.then_some((
@@ -13062,7 +13128,7 @@ pub(crate) mod tests {
             let hits: Vec<Hit> = l.hits().into_iter().map(|(h, _)| h).collect();
             assert!(hits.contains(&Hit::WidgetsShow) && hits.contains(&Hit::WidgetAdd));
             // The card opens the page at any count, 0 included.
-            assert_eq!(l.tiles.len(), 1);
+            assert_eq!(l.tiles.len(), 2);
             let tile = l.tiles[0].rect;
             assert_eq!(l.hit(tile.x + 20.0, tile.y + 20.0), Some(Hit::WidgetCard));
             assert!(l.chips.is_empty());
@@ -13109,6 +13175,102 @@ pub(crate) mod tests {
             assert!(enabled, "enabled below the cap");
             assert_eq!(l.hit(plus.x + 4.0, plus.y + 4.0), Some(Hit::WidgetAdd));
             assert!(l.chips.iter().any(|c| c.label.text == "3"), "{lang:?}");
+        }
+    }
+
+    fn countdown_plus_of(l: &Layout) -> (Rect, bool) {
+        l.controls
+            .iter()
+            .find_map(|c| match c {
+                Control::IconButton { hit: Hit::CountdownAdd, rect, enabled, .. } => Some((*rect, *enabled)),
+                _ => None,
+            })
+            .expect("the countdown +")
+    }
+
+    #[test]
+    fn widget_gallery_has_two_cards() {
+        for lang in [Lang::Id, Lang::En] {
+            let l = layout_in(Section::Widgets, &widgets_state(lang, 0), &Estimate, TALL);
+            assert_eq!(l.tiles.len(), 2, "{lang:?}");
+            let hits: Vec<Hit> = l.hits().into_iter().map(|(h, _)| h).collect();
+            assert_eq!(hits.iter().filter(|h| **h == Hit::WidgetAdd).count(), 1, "{lang:?}");
+            assert_eq!(hits.iter().filter(|h| **h == Hit::CountdownAdd).count(), 1, "{lang:?}");
+            let has = |t: &str| l.texts.iter().any(|x| x.text == t);
+            assert!(has(text(lang, Key::CountdownName)), "{lang:?}");
+            // Side by side, and the countdown card has no click of its own.
+            let (a, b) = (l.tiles[0].rect, l.tiles[1].rect);
+            let desc = crate::widgets::countdown::label::on_desktop(lang, 0);
+            assert!(l.texts.iter().any(|t| t.text == desc && inside(t.rect, b)), "{lang:?} {desc:?}");
+            assert!((a.y - b.y).abs() < 0.01 && a.right() <= b.x, "{a:?} {b:?}");
+            assert_ne!(l.hit(b.x + 20.0, b.y + 20.0), Some(Hit::WidgetCard));
+            let (plus, enabled) = countdown_plus_of(&l);
+            assert!(enabled && inside(plus, b), "{plus:?} in {b:?}");
+            assert_eq!(l.hit(plus.x + 4.0, plus.y + 4.0), Some(Hit::CountdownAdd));
+        }
+    }
+
+    #[test]
+    fn countdown_plus_disabled_at_ten() {
+        for lang in [Lang::Id, Lang::En] {
+            let s = State {
+                countdown_count: crate::widgets::countdown::MAX_COUNTDOWNS,
+                ..widgets_state(lang, 0)
+            };
+            let l = layout_in(Section::Widgets, &s, &Estimate, TALL);
+            let (rect, enabled) = countdown_plus_of(&l);
+            assert!(!enabled, "{lang:?}");
+            assert_ne!(l.hit(rect.x + 4.0, rect.y + 4.0), Some(Hit::CountdownAdd), "no click");
+            let max = text(lang, Key::CountdownMax);
+            assert!(l.texts.iter().any(|t| t.text == max && t.tone == Tone::Warn), "{lang:?}");
+            // The notes' (+) is still on.
+            assert!(plus_of(&l).1, "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn gallery_count_is_the_total() {
+        for lang in [Lang::Id, Lang::En] {
+            let s = State {
+                countdown_count: 1,
+                ..widgets_state(lang, 3)
+            };
+            let l = layout_in(Section::Widgets, &s, &Estimate, TALL);
+            let total = crate::widgets::sticky::on_desktop_label(lang, 4);
+            let eyebrow = l
+                .texts
+                .iter()
+                .find(|x| x.text == text(lang, Key::GroupWidgetsGallery).to_uppercase())
+                .unwrap();
+            let c = l.texts.iter().find(|x| x.text == total).unwrap_or_else(|| panic!("{lang:?} {total:?}"));
+            assert!((c.rect.y - eyebrow.rect.y).abs() < 0.5, "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn gallery_fits_at_min_size() {
+        for lang in [Lang::Id, Lang::En] {
+            for (notes, countdowns) in [(0, 0), (3, 1), (20, 10)] {
+                let s = State {
+                    countdown_count: countdowns,
+                    ..widgets_state(lang, notes)
+                };
+                let l = layout(Section::Widgets, &s, &Estimate);
+                assert_eq!(l.tiles.len(), 2, "{lang:?}");
+                let grid = l.cards[1];
+                let (a, b) = (l.tiles[0].rect, l.tiles[1].rect);
+                assert!(!overlaps(a, b), "{lang:?} {a:?} {b:?}");
+                for t in [a, b] {
+                    assert!(inside(t, grid), "{lang:?} {t:?} in {grid:?}");
+                    assert!(t.x > grid.x && t.right() < grid.right() && t.y > grid.y && t.bottom() < grid.bottom(), "{lang:?} {t:?} touches {grid:?}");
+                }
+                // Each tile's words stay on its plate.
+                for t in &l.texts {
+                    if t.rect.y > grid.y && t.rect.bottom() < grid.bottom() {
+                        assert!(inside(t.rect, a) || inside(t.rect, b), "{lang:?} {:?} {:?}", t.text, t.rect);
+                    }
+                }
+            }
         }
     }
 
@@ -15074,7 +15236,7 @@ pub(crate) mod tests {
                 if section == Section::Widgets {
                     let gallery = text(s.lang, Key::GroupWidgetsGallery).to_uppercase();
                     let e = eyebrows.iter().find(|t| t.text == gallery).expect("gallery");
-                    let count = crate::widgets::sticky::on_desktop_label(s.lang, s.sticky_count);
+                    let count = crate::widgets::sticky::on_desktop_label(s.lang, s.sticky_count + s.countdown_count);
                     let c = l.texts.iter().find(|t| t.text == count).expect("count");
                     assert_eq!(c.rect.y, e.rect.y, "{ctx}");
                 }
@@ -15208,6 +15370,7 @@ pub(crate) mod tests {
                 Hit::HotkeyReset(HotkeyId::Search),
                 Hit::WidgetAdd,
                 Hit::WidgetCard,
+                Hit::CountdownAdd,
                 Hit::WidgetBack,
                 Hit::Repo,
                 Hit::Surface(Surface::Plum),
