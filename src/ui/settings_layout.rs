@@ -4724,8 +4724,6 @@ fn panel_page(b: &mut Builder, s: &State) {
 const TILE_PREVIEW_H: f32 = 92.0;
 const TILE_H: f32 = 190.0;
 const TILE_PAD: f32 = 12.0;
-/// Narrower than this, the gallery's cards stack instead of sitting side by side.
-const TILE_MIN_W: f32 = 200.0;
 
 /// Widget: the gallery, or the Catatan tempel page once its card is opened.
 fn widgets_page(b: &mut Builder, s: &State) {
@@ -4755,26 +4753,17 @@ fn widgets_gallery_page(b: &mut Builder, s: &State) {
         h: EYEBROW_H,
     };
     b.text(count_rect, count, Font::Desc, Tone::Secondary, Align::Left);
-    // Two cards side by side, or one under the other when too narrow.
-    let side_w = (b.g.content_w - 3.0 * TILE_PAD) / 2.0;
-    let rows = if side_w >= TILE_MIN_W { 1.0 } else { 2.0 };
-    let grid = b.card(rows * TILE_H + (rows + 1.0) * TILE_PAD);
-    let (first, second) = if rows == 1.0 {
-        let first = Rect {
-            x: grid.x + TILE_PAD,
-            y: grid.y + TILE_PAD,
-            w: side_w,
-            h: TILE_H,
-        };
-        (first, Rect { x: first.right() + TILE_PAD, ..first })
-    } else {
-        let first = Rect {
-            x: grid.x + TILE_PAD,
-            y: grid.y + TILE_PAD,
-            w: grid.w - 2.0 * TILE_PAD,
-            h: TILE_H,
-        };
-        (first, Rect { y: first.bottom() + TILE_PAD, ..first })
+    // Two cards side by side.
+    let grid = b.card(TILE_H + 2.0 * TILE_PAD);
+    let first = Rect {
+        x: grid.x + TILE_PAD,
+        y: grid.y + TILE_PAD,
+        w: (grid.w - 3.0 * TILE_PAD) / 2.0,
+        h: TILE_H,
+    };
+    let second = Rect {
+        x: first.right() + TILE_PAD,
+        ..first
     };
     widget_tile(b, first, s);
     countdown_tile(b, second, s);
