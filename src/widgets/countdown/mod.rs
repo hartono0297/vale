@@ -4,6 +4,7 @@
 
 pub mod label;
 pub mod model;
+pub mod notice;
 
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 

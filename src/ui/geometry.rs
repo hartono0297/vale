@@ -1565,6 +1565,8 @@ pub fn badge_style(notice: &Notice, p: &Palette, pomo_next: Phase) -> BadgeStyle
         NoticeKind::SystemLow => tint(p.ochre, Icon::Activity),
         // Drawn by the robot (happy); the badge shows when it is off.
         NoticeKind::CleanDone | NoticeKind::MoleDone => tint(p.sage, Icon::Sparkle),
+        // Drawn by the robot (happy); the badge shows when it is off.
+        NoticeKind::Countdown { .. } => tint(p.accent, Icon::Timer),
         // Drawn by the robot (low); the badge shows when it is off.
         NoticeKind::MoleFailed => tint(p.ochre, Icon::Activity),
         // With the robot off: the flash drive, in the accent.
@@ -3962,6 +3964,16 @@ mod tests {
             regions.under(p.x + p.w / 2.0, p.y + p.h / 2.0),
             Under::Island(Hit::Body)
         );
+    }
+
+    #[test]
+    fn countdown_badge_is_timer() {
+        use crate::theme::{Accent, Surface, island};
+        let p = island(Accent::Plum, Surface::Espresso);
+        let n = notice("Hitung mundur", NoticeKind::Countdown { id: "c1".into() });
+        let b = badge_style(&n, &p, Phase::Focus);
+        assert_eq!((b.fill, b.ink, b.icon), (p.accent, p.accent, Some(Icon::Timer)));
+        assert!(b.alpha < 0.5, "a tint");
     }
 
     #[test]

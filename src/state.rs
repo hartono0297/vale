@@ -718,6 +718,7 @@ impl IslandState {
                 | NoticeKind::BatteryLow
                 | NoticeKind::SystemLow
                 | NoticeKind::CleanDone
+                | NoticeKind::Countdown { .. }
                 | NoticeKind::MoleDone
                 | NoticeKind::ShotSaved { .. }
                 | NoticeKind::RecSaved { .. }
@@ -13052,6 +13053,47 @@ mod tests {
         s.apply(Event::StickyReminderCleared("a".into()), t0 + secs(33));
         assert_eq!(s.view(), View::Idle);
         s.apply(Event::StickyReminderCleared("gone".into()), t0 + secs(34));
+    }
+
+    #[test]
+    fn countdown_notice_is_closable_and_times_out() {
+        let t0 = Instant::now();
+        let mut s = st();
+        let n = Notice {
+            key: "vale-countdown-c1".into(),
+            source: "Hitung mundur".into(),
+            title: "Rilis".into(),
+            body: "Hari ini!".into(),
+            kind: NoticeKind::Countdown { id: "c1".into() },
+        };
+        assert!(notice_kind_closable(&n.kind));
+        assert!(!notice_has_action(&n), "a click only dismisses it");
+        s.apply(Event::Notice(n.clone()), t0);
+        assert_eq!(s.view(), View::Notice(n.clone()));
+        s.apply(Event::Tick, t0 + NOTICE_DURATION - secs(1));
+        assert_eq!(s.view(), View::Notice(n));
+        s.apply(Event::Tick, t0 + NOTICE_DURATION);
+        assert_eq!(s.view(), View::Idle, "an ordinary timed notice, not sticky");
+    }
+
+    #[test]
+    fn countdown_notices_on_one_tick_show_one_after_the_other() {
+        let t0 = Instant::now();
+        let mut s = st();
+        let n = |id: &str| Notice {
+            key: format!("vale-countdown-{id}"),
+            source: "Hitung mundur".into(),
+            title: format!("Rilis {id}"),
+            body: "Hari ini!".into(),
+            kind: NoticeKind::Countdown { id: id.into() },
+        };
+        s.apply(Event::Notice(n("a")), t0);
+        s.apply(Event::Notice(n("b")), t0);
+        assert_eq!(s.view(), View::Notice(n("a")));
+        s.apply(Event::Tick, t0 + NOTICE_DURATION);
+        assert_eq!(s.view(), View::Notice(n("b")), "the second waited, not merged or dropped");
+        s.apply(Event::Tick, t0 + NOTICE_DURATION * 2);
+        assert_eq!(s.view(), View::Idle);
     }
 
     #[test]

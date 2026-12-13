@@ -2130,6 +2130,8 @@ impl NoticeSort {
             NoticeKind::BatteryLow => NoticeSort::BatteryLow,
             NoticeKind::SystemLow => NoticeSort::SystemLow,
             NoticeKind::CleanDone => NoticeSort::CleanDone,
+            // A countdown arriving is good news, happy like a finished clean.
+            NoticeKind::Countdown { .. } => NoticeSort::CleanDone,
             NoticeKind::MoleDone => NoticeSort::MoleDone,
             NoticeKind::MoleFailed => NoticeSort::MoleFailed,
             NoticeKind::Greeting { period } => NoticeSort::Greeting(*period),
@@ -3822,6 +3824,13 @@ mod tests {
         };
         assert_eq!(e(sleepy), Some(Expr::Sleep));
         assert_eq!(e(base), Some(Expr::Idle));
+    }
+
+    #[test]
+    fn countdown_notice_is_happy() {
+        let sort = NoticeSort::of(&NoticeKind::Countdown { id: "c1".into() });
+        assert_eq!(sort, NoticeSort::CleanDone);
+        assert_eq!(choose_expr(&inputs(Spot::Notice(sort))), Some(Expr::Happy));
     }
 
     #[test]
