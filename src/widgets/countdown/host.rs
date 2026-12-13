@@ -342,6 +342,7 @@ impl CountdownHost {
         }
     }
 
+    #[cfg(any(test, debug_assertions))]
     pub fn count(&self) -> usize {
         with(|s| s.cards.len()).unwrap_or(0)
     }

@@ -45,13 +45,17 @@ impl CountdownState {
 }
 
 /// The sticky notes a card snaps to and a new card avoids: (monitor, rect).
-/// A tucked note is only a tab, so it is left out.
+/// A tucked note is only a tab, so it is left out; a rolled-up one counts at
+/// its shown height.
 fn notes_for_snap(notes: &[Note]) -> Vec<(String, DipRect)> {
     notes
         .iter()
         .filter_map(|n| n.sticky.as_ref())
         .filter(|s| s.tuck.is_none())
-        .map(|s| (s.monitor.clone(), s.rect))
+        .map(|s| {
+            let h = crate::widgets::paint::shown_h(s.rect.h, s.rolled);
+            (s.monitor.clone(), DipRect { h, ..s.rect })
+        })
         .collect()
 }
 
@@ -325,7 +329,7 @@ mod tests {
     use super::*;
     use chrono::{Days, NaiveDate, NaiveTime};
 
-    use crate::widgets::sticky::Sticky;
+    use crate::widgets::sticky::{ROLLED_H, Sticky};
     use crate::widgets::tuck::Edge;
 
     fn note(id: &str, sticky: Option<Sticky>) -> Note {
@@ -349,8 +353,24 @@ mod tests {
             tuck: Some(Edge::Right),
             ..Sticky::default()
         };
-        let notes = [note("plain", None), note("stuck", Some(stuck)), note("tucked", Some(tucked))];
-        assert_eq!(notes_for_snap(&notes), vec![(r"\\?\DISPLAY#2".to_owned(), rect)]);
+        let rolled = Sticky {
+            monitor: "B".into(),
+            rect,
+            rolled: true,
+            ..Sticky::default()
+        };
+        let notes = [
+            note("plain", None),
+            note("stuck", Some(stuck)),
+            note("tucked", Some(tucked)),
+            note("rolled", Some(rolled)),
+        ];
+        // A rolled-up note takes only its shown height, as the notes snap to it.
+        let shown = DipRect { h: ROLLED_H, ..rect };
+        assert_eq!(
+            notes_for_snap(&notes),
+            vec![(r"\\?\DISPLAY#2".to_owned(), rect), ("B".to_owned(), shown)]
+        );
     }
 
     #[test]
