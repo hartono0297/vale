@@ -184,6 +184,12 @@ pub enum NoticeKind {
     StickyReminder {
         id: String,
     },
+    /// A countdown card arrived: its title over "Hari ini!" or "Sekarang ·
+    /// 17.00" (Bata happy). Shown once per countdown `id`; an ordinary timed
+    /// notice with the close button, a click only dismisses it.
+    Countdown {
+        id: String,
+    },
     /// "Rekaman tersimpan · 42 mnt · klik untuk buka" (Bata happy), and
     /// "Video tersimpan" for a screen recording. A click on the body shows
     /// `path` in Explorer (`Effect::RevealFile`). `offer` adds one chip:

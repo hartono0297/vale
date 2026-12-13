@@ -738,6 +738,8 @@ enum DemoNotice {
     Reminder,
     /// A sticky note's reminder: "Belanja material" with Tunda 10 mnt and Buka.
     StickyReminder,
+    /// A countdown arrived: "Rilis Vale 6" over "Sekarang · 17.00".
+    Countdown,
     /// A finished focus phase: badge and "Mulai" in the break's sage.
     Pomodoro,
     Claude,
@@ -1694,7 +1696,7 @@ const fn arrange_page(name: &'static str, which: ArrangeDemo) -> Scene {
     }
 }
 
-const SCENES: [Scene; 261] = [
+const SCENES: [Scene; 262] = [
     Scene {
         name: "idle",
         kind: ShapeKind::Idle,
@@ -1904,6 +1906,8 @@ const SCENES: [Scene; 261] = [
     notice("reminder-notice", DemoNotice::Reminder),
     // A sticky note's reminder: Tunda 10 mnt and Buka.
     notice("sticky-reminder", DemoNotice::StickyReminder),
+    // A countdown arrived: the Timer badge (Bata happy), the close button.
+    notice("countdown", DemoNotice::Countdown),
     // Focus done: the short break waits, so badge and chip are sage.
     Scene {
         pomo: Pomo::Ready,
@@ -4570,6 +4574,15 @@ fn demo_notice(which: DemoNotice, renderer: &Renderer) -> Notice {
             ),
             NoticeKind::StickyReminder { id: "demo".into() },
         ),
+        DemoNotice::Countdown => {
+            let mut c = crate::widgets::countdown::model::Countdown::fresh(
+                "demo".into(),
+                Local::now().date_naive(),
+            );
+            c.title = "Rilis Vale 6".into();
+            c.time = NaiveTime::from_hms_opt(17, 0, 0);
+            crate::widgets::countdown::notice::notice(crate::i18n::lang(), &c)
+        }
         DemoNotice::Pomodoro => notice(
             tr(Key::Pomodoro),
             tr(Key::FocusDone),

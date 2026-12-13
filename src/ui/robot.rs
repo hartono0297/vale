@@ -2130,6 +2130,8 @@ impl NoticeSort {
             NoticeKind::BatteryLow => NoticeSort::BatteryLow,
             NoticeKind::SystemLow => NoticeSort::SystemLow,
             NoticeKind::CleanDone => NoticeSort::CleanDone,
+            // A countdown arriving is good news, happy like a finished clean.
+            NoticeKind::Countdown { .. } => NoticeSort::CleanDone,
             NoticeKind::MoleDone => NoticeSort::MoleDone,
             NoticeKind::MoleFailed => NoticeSort::MoleFailed,
             NoticeKind::Greeting { period } => NoticeSort::Greeting(*period),
