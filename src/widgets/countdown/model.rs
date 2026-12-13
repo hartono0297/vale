@@ -171,6 +171,7 @@ impl CountdownStore {
 
     /// True while an existing file that could not be read or parsed waits to
     /// be moved aside by the next `save`.
+    #[cfg(test)]
     pub fn load_failed(&self) -> bool {
         self.keep_old
     }

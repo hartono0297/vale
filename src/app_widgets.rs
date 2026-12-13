@@ -333,6 +333,8 @@ impl App {
             self.sync_settings();
             // The sticky note list shows the same notes.
             self.note_list_refresh();
+            // The countdown cards snap to where the notes are now.
+            self.countdown_notes();
         }
         if clock {
             self.ensure_clock();

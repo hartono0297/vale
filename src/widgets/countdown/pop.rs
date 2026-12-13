@@ -395,6 +395,7 @@ fn with<R>(f: impl FnOnce(&mut Pop) -> R) -> Option<R> {
     })
 }
 
+#[cfg(test)]
 pub fn is_open() -> bool {
     POP.with(|cell| cell.try_borrow().map(|p| p.is_some()).unwrap_or(true))
 }

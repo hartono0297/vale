@@ -145,30 +145,23 @@ impl App {
 
     /// `WM_APP_COUNTDOWN`: what the user did to a card or in its editor.
     pub(super) fn countdown_events(&mut self) {
-        let events = self.countdown.host.as_mut().map(|h| h.drain()).unwrap_or_default();
+        if self.countdown_apply(true) {
+            let _ = self.countdown.store.save();
+            self.countdown_sync();
+            self.sync_settings();
+        }
+    }
+
+    /// Applies what the editor and the cards queued to the store (the queues
+    /// are emptied). The editor's results come first: they happened before
+    /// the card events that the same message carries. True when the store
+    /// changed. `live` false while the island ends: the store only, no editor
+    /// opened and no window touched.
+    fn countdown_apply(&mut self, live: bool) -> bool {
         let results = pop::drain();
+        let events = self.countdown.host.as_mut().map(|h| h.drain()).unwrap_or_default();
         let now = Local::now().naive_local();
         let mut changed = false;
-        for e in events {
-            let store = &mut self.countdown.store;
-            match e {
-                CountdownEvent::Placed { id, monitor, x, y } => {
-                    changed |= store.update(&id, |c| {
-                        c.monitor = monitor;
-                        c.x = x;
-                        c.y = y;
-                    });
-                }
-                CountdownEvent::Pinned { id, on } => changed |= store.update(&id, |c| c.pinned = on),
-                CountdownEvent::Delete { id } => {
-                    changed |= store.remove(&id);
-                    if self.countdown.fresh.as_deref() == Some(id.as_str()) {
-                        self.countdown.fresh = None;
-                    }
-                }
-                CountdownEvent::Edit { id } => self.countdown_edit(&id),
-            }
-        }
         for r in results {
             let id = match r {
                 PopResult::Saved { id, draft } => {
@@ -189,15 +182,35 @@ impl App {
                     id
                 }
             };
-            if let Some(host) = self.countdown.host.as_mut() {
+            if live && let Some(host) = self.countdown.host.as_mut() {
                 host.lift(&id, false);
             }
         }
-        if changed {
-            let _ = self.countdown.store.save();
-            self.countdown_sync();
-            self.sync_settings();
+        for e in events {
+            let store = &mut self.countdown.store;
+            match e {
+                CountdownEvent::Placed { id, monitor, x, y } => {
+                    changed |= store.update(&id, |c| {
+                        c.monitor = monitor;
+                        c.x = x;
+                        c.y = y;
+                    });
+                }
+                CountdownEvent::Pinned { id, on } => changed |= store.update(&id, |c| c.pinned = on),
+                CountdownEvent::Delete { id } => {
+                    changed |= store.remove(&id);
+                    if self.countdown.fresh.as_deref() == Some(id.as_str()) {
+                        self.countdown.fresh = None;
+                    }
+                }
+                CountdownEvent::Edit { id } => {
+                    if live {
+                        self.countdown_edit(&id);
+                    }
+                }
+            }
         }
+        changed
     }
 
     /// Opens the editor of card `id` beside it, the card lifted above windows
@@ -219,6 +232,15 @@ impl App {
     /// The gallery's (+): a card a week ahead, on the first free slot near the
     /// notch on the notch's monitor, with its editor open. Nothing at the cap.
     pub(super) fn countdown_add(&mut self) {
+        // A Simpan still queued keeps its card; a card from an earlier (+)
+        // that never got one goes, as Batal would take it.
+        self.countdown_events();
+        if let Some(old) = self.countdown.fresh.take()
+            && self.countdown.store.remove(&old)
+        {
+            let _ = self.countdown.store.save();
+            self.countdown_sync();
+        }
         if !can_add(self.countdown.store.list().len()) {
             return;
         }
@@ -266,14 +288,32 @@ impl App {
         }
     }
 
-    /// `WM_DESTROY`: a card from the (+) that never got its Simpan goes, as
-    /// Batal would take it; then the windows go.
-    pub(super) fn countdown_shutdown(&mut self) {
-        if let Some(id) = self.countdown.fresh.take()
-            && self.countdown.store.remove(&id)
-        {
+    /// The sticky notes moved, were resized or tucked: the cards snap to
+    /// where they are now. Nothing is drawn.
+    pub(super) fn countdown_notes(&mut self) {
+        let notes = notes_for_snap(self.notes.list());
+        if let Some(host) = self.countdown.host.as_mut() {
+            host.set_notes(&notes);
+        }
+    }
+
+    /// `WM_ENDSESSION` and `WM_DESTROY`: the editor closes as Batal, what it
+    /// and the cards still have queued is kept, a card from the (+) that
+    /// never got its Simpan goes, and the store is written.
+    pub(super) fn countdown_flush(&mut self) {
+        pop::close();
+        let mut changed = self.countdown_apply(false);
+        if let Some(id) = self.countdown.fresh.take() {
+            changed |= self.countdown.store.remove(&id);
+        }
+        if changed {
             let _ = self.countdown.store.save();
         }
+    }
+
+    /// `WM_DESTROY`: the last save, then the windows go.
+    pub(super) fn countdown_shutdown(&mut self) {
+        self.countdown_flush();
         if let Some(mut host) = self.countdown.host.take() {
             host.shutdown();
         }

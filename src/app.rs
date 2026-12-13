@@ -12770,6 +12770,7 @@ unsafe extern "system" fn wnd_proc(
                 with_app(App::clip_shutdown);
                 with_app(App::notif_shutdown);
                 with_app(App::widgets_flush);
+                with_app(App::countdown_flush);
                 with_app(App::hotkeys_shutdown);
                 with_app(App::screen_shutdown);
                 with_app(App::rec_shutdown);
