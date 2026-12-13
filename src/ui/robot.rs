@@ -3827,6 +3827,13 @@ mod tests {
     }
 
     #[test]
+    fn countdown_notice_is_happy() {
+        let sort = NoticeSort::of(&NoticeKind::Countdown { id: "c1".into() });
+        assert_eq!(sort, NoticeSort::CleanDone);
+        assert_eq!(choose_expr(&inputs(Spot::Notice(sort))), Some(Expr::Happy));
+    }
+
+    #[test]
     fn notice_sorts_and_spots() {
         let n = |kind| Notice {
             key: "k".into(),

@@ -13077,6 +13077,26 @@ mod tests {
     }
 
     #[test]
+    fn countdown_notices_on_one_tick_show_one_after_the_other() {
+        let t0 = Instant::now();
+        let mut s = st();
+        let n = |id: &str| Notice {
+            key: format!("vale-countdown-{id}"),
+            source: "Hitung mundur".into(),
+            title: format!("Rilis {id}"),
+            body: "Hari ini!".into(),
+            kind: NoticeKind::Countdown { id: id.into() },
+        };
+        s.apply(Event::Notice(n("a")), t0);
+        s.apply(Event::Notice(n("b")), t0);
+        assert_eq!(s.view(), View::Notice(n("a")));
+        s.apply(Event::Tick, t0 + NOTICE_DURATION);
+        assert_eq!(s.view(), View::Notice(n("b")), "the second waited, not merged or dropped");
+        s.apply(Event::Tick, t0 + NOTICE_DURATION * 2);
+        assert_eq!(s.view(), View::Idle);
+    }
+
+    #[test]
     fn the_chips_snooze_and_open_and_the_body_is_open() {
         let t0 = Instant::now();
         for (hit, want) in [

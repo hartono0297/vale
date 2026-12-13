@@ -1907,7 +1907,10 @@ const SCENES: [Scene; 262] = [
     // A sticky note's reminder: Tunda 10 mnt and Buka.
     notice("sticky-reminder", DemoNotice::StickyReminder),
     // A countdown arrived: the Timer badge (Bata happy), the close button.
-    notice("countdown", DemoNotice::Countdown),
+    Scene {
+        robot: Some(Expr::Happy),
+        ..notice("countdown", DemoNotice::Countdown)
+    },
     // Focus done: the short break waits, so badge and chip are sage.
     Scene {
         pomo: Pomo::Ready,
