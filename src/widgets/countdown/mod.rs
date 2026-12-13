@@ -3,9 +3,11 @@
 //! card says and when its notice is due), tested without a window.
 
 pub mod entry;
+pub mod host;
 pub mod label;
 pub mod model;
 pub mod notice;
+pub mod paint;
 pub mod pop;
 
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
