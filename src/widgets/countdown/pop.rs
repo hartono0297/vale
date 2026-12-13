@@ -292,6 +292,19 @@ fn wheeled(d: &mut Draft, field: Field, notches: i32, this_year: i32) {
     }
 }
 
+/// Whole notches in `delta` plus what was kept in `rest` (120 a notch), so a
+/// touchpad's small deltas add up to a step; turning the other way drops what
+/// was kept.
+fn wheel_steps(rest: &mut i32, delta: i32) -> i32 {
+    if rest.signum() * delta.signum() < 0 {
+        *rest = 0;
+    }
+    *rest += delta;
+    let notches = *rest / 120;
+    *rest -= notches * 120;
+    notches
+}
+
 /// The popover's top-left (px) beside the card `beside`: right of it, else
 /// left, else below; always inside `work`.
 fn place(beside: Px, work: Px, size: (i32, i32), gap: i32) -> (i32, i32) {
@@ -370,6 +383,8 @@ struct Pop {
     /// Set by Simpan; anything else that closes it is Batal.
     result: Option<PopResult>,
     closing: bool,
+    /// What the wheel turned short of a whole notch (a touchpad), `wheel_steps`.
+    wheel_rest: i32,
 }
 
 fn with<R>(f: impl FnOnce(&mut Pop) -> R) -> Option<R> {
@@ -433,21 +448,57 @@ fn monitor_at(pt: (i32, i32)) -> (Px, u32) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes the next window creation fail, for the tests.
+    static FAIL_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(test)]
+fn open_fails() -> bool {
+    FAIL_OPEN.with(Cell::get)
+}
+
+#[cfg(not(test))]
+fn open_fails() -> bool {
+    false
+}
+
 /// Opens the editor for the countdown `id` beside its card (`beside_px`),
-/// holding `draft`. One at a time: an open editor is closed first (Batal).
+/// holding `draft`. One at a time: an editor open for another countdown is
+/// closed first (Batal); one already open for `id` stays as it is and comes
+/// to the front, with no result. Every other open ends in one result, even
+/// when the window cannot be made (Batal at once).
 pub fn open(owner: HWND, id: &str, beside_px: Px, draft: Draft, lang: Lang, font: UiFont) {
-    close();
     OWNER.with(|o| o.set(owner.0 as isize));
-    if !register() {
+    if let Some((h, e)) = with(|p| (p.id == id).then_some((p.hwnd, p.edit))).flatten() {
+        if ON_SCREEN {
+            take_foreground(h);
+        }
+        unsafe {
+            let _ = SetFocus(Some(e));
+        }
         return;
     }
-    let Ok(res) = Res::new(font) else { return };
+    close();
+    if !make(id, beside_px, draft, lang, font) {
+        push(PopResult::Cancelled { id: id.to_owned() });
+    }
+}
+
+/// Makes the window and its EDIT. False when no window was made (nothing
+/// pushed yet); a window that goes again pushes its own result.
+fn make(id: &str, beside_px: Px, draft: Draft, lang: Lang, font: UiFont) -> bool {
+    if open_fails() || !register() {
+        return false;
+    }
+    let Ok(res) = Res::new(font) else { return false };
     let (work, dpi) = monitor_at((beside_px.x + beside_px.w / 2, beside_px.y + beside_px.h / 2));
     let scale = list::scale_of(dpi);
     let size = list::size_px(W, layout(draft.time.is_some()).h, scale);
     let origin = place(beside_px, work, size, (8.0 * scale).round() as i32);
     let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
-        return;
+        return false;
     };
     let hwnd = unsafe {
         CreateWindowExW(
@@ -465,7 +516,7 @@ pub fn open(owner: HWND, id: &str, beside_px: Px, draft: Draft, lang: Lang, font
             None,
         )
     };
-    let Ok(hwnd) = hwnd else { return };
+    let Ok(hwnd) = hwnd else { return false };
     let canvas = Canvas::with_gfx(res.gfx.clone(), size).ok();
     let title = draft.title.clone();
     POP.with(|cell| {
@@ -489,6 +540,7 @@ pub fn open(owner: HWND, id: &str, beside_px: Px, draft: Draft, lang: Lang, font
             scroll_x: 0.0,
             result: None,
             closing: false,
+            wheel_rest: 0,
         });
     });
     redraw();
@@ -501,8 +553,9 @@ pub fn open(owner: HWND, id: &str, beside_px: Px, draft: Draft, lang: Lang, font
     // The EDIT comes last, once the window is up and drawn (made earlier, it
     // painted a white box over the bitmap: `sticky-note-list`'s gotcha).
     let Some(edit_hwnd) = create_edit(hwnd, scale) else {
+        // The window goes and pushes Batal itself.
         close();
-        return;
+        return true;
     };
     let _ = with(|p| p.edit = edit_hwnd);
     unsafe {
@@ -512,6 +565,7 @@ pub fn open(owner: HWND, id: &str, beside_px: Px, draft: Draft, lang: Lang, font
         let _ = SetFocus(Some(edit_hwnd));
     }
     title_changed();
+    true
 }
 
 /// The title EDIT's place (px, client): one pixel at the field's text
@@ -544,7 +598,7 @@ fn create_edit(parent: HWND, scale: f32) -> Option<HWND> {
     unsafe {
         let _ = SetWindowSubclass(hwnd, Some(edit_proc), SUBCLASS_ID, 0);
         // UTF-16 units: room for `TITLE_MAX` characters of any kind; the
-        // characters past it are cut in `title_changed`.
+        // characters past it are refused in `title_changed`.
         SendMessageW(hwnd, EM_LIMITTEXT, Some(WPARAM(TITLE_MAX * 2)), Some(LPARAM(0)));
     }
     Some(hwnd)
@@ -617,26 +671,49 @@ fn edit_selection(edit: HWND) -> (usize, usize) {
     (a as usize, b as usize)
 }
 
+/// The title after `now` replaced `prev` (selection `sel`, UTF-16 units),
+/// when `now` has more than `TITLE_MAX` characters: the insert at the
+/// selection keeps only its first characters that fit, and the caret goes
+/// after them (a typed character on a full title is refused, the caret
+/// stays). An edit that is no insert at the selection brings `prev` and its
+/// selection back. `None` when `now` fits.
+fn fit_insert(prev: &str, sel: (usize, usize), now: &str) -> Option<(String, (usize, usize))> {
+    if now.chars().count() <= TITLE_MAX {
+        return None;
+    }
+    let p: Vec<u16> = prev.encode_utf16().collect();
+    let n: Vec<u16> = now.encode_utf16().collect();
+    let (a, b) = (sel.0.min(sel.1).min(p.len()), sel.0.max(sel.1).min(p.len()));
+    let tail = p.len() - b;
+    if n.len() < a + tail || n[..a] != p[..a] || n[n.len() - tail..] != p[b..] {
+        return Some((prev.to_owned(), sel));
+    }
+    let (head, rest) = (String::from_utf16_lossy(&p[..a]), String::from_utf16_lossy(&p[b..]));
+    let room = TITLE_MAX.saturating_sub(head.chars().count() + rest.chars().count());
+    let added: String = String::from_utf16_lossy(&n[a..n.len() - tail]).chars().take(room).collect();
+    let caret = a + added.encode_utf16().count();
+    Some((format!("{head}{added}{rest}"), (caret, caret)))
+}
+
 /// Reads the EDIT into the draft. A text past `TITLE_MAX` characters (a
-/// paste) is cut on a character boundary and put back, caret at its end.
+/// paste, or a key on a full title) is put back as `fit_insert` says.
 fn title_changed() {
     let over = with(|p| {
         let t = edit_text(p.edit);
-        p.sel = edit_selection(p.edit);
-        if t.chars().count() > TITLE_MAX {
-            let cut: String = t.chars().take(TITLE_MAX).collect();
-            p.draft.title = cut.clone();
-            return Some((p.edit, cut));
+        if let Some((fixed, sel)) = fit_insert(&p.draft.title, p.sel, &t) {
+            p.draft.title = fixed.clone();
+            p.sel = sel;
+            return Some((p.edit, fixed, sel));
         }
+        p.sel = edit_selection(p.edit);
         p.draft.title = t;
         None
     })
     .flatten();
-    if let Some((e, cut)) = over {
-        let end = cut.encode_utf16().count();
+    if let Some((e, fixed, (a, b))) = over {
         unsafe {
-            let _ = SetWindowTextW(e, &HSTRING::from(cut.as_str()));
-            SendMessageW(e, EM_SETSEL, Some(WPARAM(end)), Some(LPARAM(end as isize)));
+            let _ = SetWindowTextW(e, &HSTRING::from(fixed.as_str()));
+            SendMessageW(e, EM_SETSEL, Some(WPARAM(a)), Some(LPARAM(b as isize)));
         }
         let _ = with(|p| p.sel = edit_selection(p.edit));
     }
@@ -1037,15 +1114,21 @@ unsafe extern "system" fn pop_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSEWHEEL => {
             // The wheel's point is in screen px.
-            let notches = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32 / 120;
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let (sx, sy) = xy(lparam);
-            let _ = with(|p| {
+            let changed = with(|p| {
+                let notches = wheel_steps(&mut p.wheel_rest, delta);
                 let (dx, dy) = to_dip(p, sx - p.origin.0, sy - p.origin.1);
-                if let Some(field) = field_at(&lay_of(p), dx, dy) {
+                let field = field_at(&lay_of(p), dx, dy).filter(|_| notches != 0);
+                if let Some(field) = field {
                     wheeled(&mut p.draft, field, notches, p.this_year);
                 }
-            });
-            redraw();
+                field.is_some()
+            })
+            .unwrap_or(false);
+            if changed {
+                redraw();
+            }
             return LRESULT(0);
         }
         WM_KEYDOWN => {
@@ -1363,6 +1446,11 @@ mod tests {
     fn a_long_paste_is_cut_at_forty_whole_characters() {
         open(HWND::default(), "c", CARD, draft(), Lang::Id, UiFont::Sans);
         let e = with(|p| p.edit).unwrap();
+        // The whole title selected, then a paste over it.
+        unsafe {
+            SendMessageW(e, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+        edit_key(EditKey::Changed);
         let long = "\u{1F600}".repeat(50);
         unsafe {
             let _ = SetWindowTextW(e, &HSTRING::from(long.as_str()));
@@ -1374,6 +1462,100 @@ mod tests {
         assert_eq!(edit_text(e), title, "the EDIT holds the cut text");
         close();
         drain();
+    }
+
+    #[test]
+    fn a_character_past_forty_is_refused_and_the_caret_stays() {
+        let full = "abcdefghij".repeat(4);
+        open(HWND::default(), "c", CARD, Draft { title: full.clone(), ..draft() }, Lang::Id, UiFont::Sans);
+        let e = with(|p| p.edit).unwrap();
+        unsafe {
+            SendMessageW(e, EM_SETSEL, Some(WPARAM(5)), Some(LPARAM(5)));
+        }
+        edit_key(EditKey::Changed);
+        // "x" typed after the fifth character (the EDIT tells the popover at
+        // once, through EN_CHANGE).
+        let typed = format!("{}x{}", &full[..5], &full[5..]);
+        unsafe {
+            let _ = SetWindowTextW(e, &HSTRING::from(typed.as_str()));
+        }
+        edit_key(EditKey::Changed);
+        assert_eq!(edit_text(e), full, "the last character is kept");
+        assert_eq!(edit_selection(e), (5, 5), "the caret stays where it was");
+        assert_eq!(with(|p| (p.draft.title.clone(), p.sel)).unwrap(), (full, (5, 5)));
+        close();
+        drain();
+    }
+
+    #[test]
+    fn an_insert_keeps_only_what_fits() {
+        let e = "\u{1F600}";
+        // Fits: nothing to do.
+        assert_eq!(fit_insert("Rilis", (5, 5), "Rilis 6"), None);
+        // Full: the insert is refused, the selection stays.
+        let full = "a".repeat(40);
+        let typed = format!("aaaaax{}", "a".repeat(35));
+        assert_eq!(fit_insert(&full, (5, 5), &typed), Some((full.clone(), (5, 5))));
+        // A paste in the middle keeps its first characters that fit.
+        let prev = format!("{}{}", "a".repeat(30), "b".repeat(5));
+        let pasted = format!("{}{}{}", "a".repeat(30), e.repeat(20), "b".repeat(5));
+        let want = format!("{}{}{}", "a".repeat(30), e.repeat(5), "b".repeat(5));
+        assert_eq!(fit_insert(&prev, (30, 30), &pasted), Some((want, (40, 40))));
+        // Over a selection: the selected text goes, the paste takes its room.
+        let pasted = "z".repeat(60);
+        assert_eq!(fit_insert("Rilis", (0, 5), &pasted), Some(("z".repeat(40), (40, 40))));
+        // An edit that is no insert at the selection: the old text comes back.
+        assert_eq!(
+            fit_insert("Rilis", (2, 2), &"q".repeat(41)),
+            Some(("Rilis".to_owned(), (2, 2)))
+        );
+    }
+
+    #[test]
+    fn a_failed_open_still_ends_with_cancelled() {
+        FAIL_OPEN.with(|f| f.set(true));
+        open(HWND::default(), "x", CARD, draft(), Lang::Id, UiFont::Sans);
+        FAIL_OPEN.with(|f| f.set(false));
+        assert!(!is_open());
+        assert_eq!(drain(), [PopResult::Cancelled { id: "x".into() }]);
+        // An open editor is cancelled, then the failed one.
+        open(HWND::default(), "a", CARD, draft(), Lang::Id, UiFont::Sans);
+        FAIL_OPEN.with(|f| f.set(true));
+        open(HWND::default(), "b", CARD, draft(), Lang::Id, UiFont::Sans);
+        FAIL_OPEN.with(|f| f.set(false));
+        assert_eq!(
+            drain(),
+            [PopResult::Cancelled { id: "a".into() }, PopResult::Cancelled { id: "b".into() }]
+        );
+    }
+
+    #[test]
+    fn opening_the_open_countdown_again_keeps_its_editor() {
+        open(HWND::default(), "a", CARD, draft(), Lang::Id, UiFont::Sans);
+        let _ = with(|p| stepped(&mut p.draft, Item::DayNext, p.this_year));
+        let first = with(|p| p.hwnd).unwrap();
+        open(HWND::default(), "a", CARD, draft(), Lang::Id, UiFont::Sans);
+        assert!(drain().is_empty(), "no result for a card whose editor stays");
+        assert_eq!(with(|p| p.hwnd), Some(first), "the same window");
+        assert_eq!(with(|p| p.draft.date.day()), Some(24), "what was changed stays");
+        close();
+        assert_eq!(drain(), [PopResult::Cancelled { id: "a".into() }]);
+    }
+
+    #[test]
+    fn small_wheel_deltas_add_up_to_a_step() {
+        let mut rest = 0;
+        assert_eq!(wheel_steps(&mut rest, 40), 0);
+        assert_eq!(wheel_steps(&mut rest, 40), 0);
+        assert_eq!(wheel_steps(&mut rest, 40), 1);
+        assert_eq!(rest, 0);
+        assert_eq!(wheel_steps(&mut rest, 240), 2);
+        assert_eq!(wheel_steps(&mut rest, 100), 0);
+        // Turning back drops what was kept the other way.
+        assert_eq!(wheel_steps(&mut rest, -60), 0);
+        assert_eq!(wheel_steps(&mut rest, -60), -1);
+        assert_eq!(wheel_steps(&mut rest, -130), -1);
+        assert_eq!(rest, -10);
     }
 
     #[test]
