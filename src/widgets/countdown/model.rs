@@ -5,6 +5,7 @@
 
 use chrono::{Days, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 
@@ -68,9 +69,11 @@ impl Countdown {
     }
 }
 
-/// Trimmed and cut to `TITLE_MAX` characters, never inside one.
+/// One line, trimmed and cut to `TITLE_MAX` characters, never inside one.
 pub fn clip_title(s: &str) -> String {
-    s.trim().chars().take(TITLE_MAX).collect()
+    let line = s.trim().chars().take(TITLE_MAX);
+    let line: String = line.map(|c| if c.is_control() { ' ' } else { c }).collect();
+    line.trim_end().to_owned()
 }
 
 const DATE_FMT: &str = "%Y-%m-%d";
@@ -104,12 +107,15 @@ fn lenient(v: &Value) -> Option<Countdown> {
     })
 }
 
-/// The countdowns of a file's text, the bad ones dropped and at most
-/// `MAX_COUNTDOWNS`. `None` when it is not JSON or has no `countdowns` list.
+/// The countdowns of a file's text, the bad ones and a repeated id dropped,
+/// at most `MAX_COUNTDOWNS`. `None` when it is not JSON or has no
+/// `countdowns` list.
 pub fn parse(json: &str) -> Option<Vec<Countdown>> {
     let v: Value = serde_json::from_str(json).ok()?;
     let list = v.get("countdowns")?.as_array()?;
-    Some(list.iter().filter_map(lenient).take(MAX_COUNTDOWNS).collect())
+    let mut seen = HashSet::new();
+    let kept = list.iter().filter_map(lenient).filter(|c| seen.insert(c.id.clone()));
+    Some(kept.take(MAX_COUNTDOWNS).collect())
 }
 
 fn to_value(c: &Countdown) -> Value {
@@ -301,6 +307,10 @@ mod tests {
         assert!(clipped.chars().all(|c| c == '😀'));
         assert_eq!(clip_title("  Rilis  "), "Rilis");
         assert_eq!(clip_title(&"a".repeat(200)).len(), 40);
+        // A cut never leaves a blank at the end, and a line break or tab
+        // from a hand-edited file is a space: the card draws one line.
+        assert_eq!(clip_title(&format!("{} bc", "a".repeat(39))), "a".repeat(39));
+        assert_eq!(clip_title("Rilis\r\nVale\t6"), "Rilis  Vale 6");
     }
 
     #[test]
@@ -368,6 +378,11 @@ mod tests {
             "id": "c1-1", "date": "2026-12-23", "title": "x".repeat(200)
         }] });
         assert_eq!(parse(&long.to_string()).unwrap()[0].title.len(), 40);
+
+        // A repeated id would make one card's edit or delete hit another.
+        let twice = json!({ "countdowns": [entry("c1-1"), entry("c1-2"), entry("c1-1")] });
+        let list = parse(&twice.to_string()).unwrap();
+        assert_eq!(list.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c1-1", "c1-2"]);
 
         let many: Vec<_> = (0..15).map(|i| entry(&format!("c1-{i}"))).collect();
         let list = parse(&json!({ "countdowns": many }).to_string()).unwrap();
