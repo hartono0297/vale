@@ -149,3 +149,10 @@ and back reset scroll and hover; `switch_section` away from Widget and a new
 window start on the gallery. Clicking Widget in the sidebar while on the page
 does nothing (same as Fitur's editor). The page scrolls about 100 px at
 720x520. `WidgetPrefs` and the config did not change. See [[widgets]].
+
+Since 2026-12-13 the gallery card holds two tiles side by side, Catatan
+tempel and **Hitung mundur** ([[countdown-widget]]); `WidgetTile.kind` tells the
+renderer which picture to draw (a Sage card reading "Rilis / 12 / hari lagi").
+The countdown tile has no click of its own, only its (+) (`Hit::CountdownAdd`,
+off at 10 with "Maksimal 10" in warn), and the eyebrow count is notes plus
+countdowns.

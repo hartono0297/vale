@@ -545,3 +545,14 @@ No new crate or `windows` feature.
 | 91ca0af (after the merge) | 6,569,984 (+28,672, +28.0 KiB, +0.44 %) |
 
 No new crate or `windows` feature.
+
+## Countdown widget (2026-12-13)
+
+`cargo build --release --locked`, same target dir, [[countdown-widget]]:
+
+| Build | Bytes |
+|---|---|
+| ba84ba8 (the code on `main` before; 91ca0af's code plus the 5.9.1 version bump) | 6,569,984 |
+| 82a8730 (after the merge) | 6,648,320 (+78,336, +76.5 KiB, +1.19 %) |
+
+No new crate or `windows` feature.

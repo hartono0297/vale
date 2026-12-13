@@ -1342,3 +1342,9 @@ image copy and of Excel cells (text must win); an Explorer drag of images, of a
 mix, of a non-image file; the Photos open on a click; IME composition with
 formatting; the first startup sweep against a real folder; the overflow menu with
 a mouse; the look of bold on Tangan.
+
+## The second widget: countdown cards (2026-12-13)
+
+"Hitung mundur" cards live in `src/widgets/countdown/` with their own host;
+this host was not changed. They share Tampilkan widget, Lapisan, Saat layar
+penuh and Kunci posisi, and snap to the notes. See [[countdown-widget]].
