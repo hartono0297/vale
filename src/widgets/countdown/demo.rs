@@ -72,15 +72,14 @@ fn store_path() -> PathBuf {
 /// The mockup's five cards at `now`, in a row on the primary monitor.
 pub fn seed(now: NaiveDateTime) -> Vec<Countdown> {
     let today = now.date();
-    // Five hours from now, up to the whole minute, so it reads "5 jam lagi".
-    let soon = now + TimeDelta::hours(5);
-    let soon = match soon.second() {
-        0 => soon,
-        s => soon + TimeDelta::seconds(60 - i64::from(s)),
-    };
+    // Five and a half hours from now, up to the whole minute, so it reads
+    // "5 jam lagi" for about half an hour.
+    let soon = now + TimeDelta::minutes(5 * 60 + 30);
+    let cut = soon.with_second(0).and_then(|t| t.with_nanosecond(0)).unwrap_or(soon);
+    let soon = if cut < soon { cut + TimeDelta::minutes(1) } else { cut };
     let cards = [
         ("Rilis Vale 6", today + Days::new(12), None, Paper::Krem),
-        ("Serah terima", soon.date(), soon.time().with_nanosecond(0), Paper::Sage),
+        ("Serah terima", soon.date(), Some(soon.time()), Paper::Sage),
         ("Ulang tahun Ibu", today, None, Paper::Terakota),
         ("Libur Natal", today - Days::new(3), None, Paper::Laut),
         ("Tahun baru", today + Days::new(20), None, Paper::Gelap),
@@ -320,5 +319,28 @@ mod tests {
         let want: Vec<(String, String, Phase)> =
             want.iter().map(|(n, u, p)| (n.to_string(), u.to_string(), *p)).collect();
         assert_eq!(got, want);
+    }
+
+    /// The "Serah terima" card seeded at `now`: its date and what it reads at
+    /// `later`.
+    fn handover(now: NaiveDateTime, later: NaiveDateTime) -> (NaiveDate, (String, String, Phase)) {
+        let c = seed(now).into_iter().find(|c| c.title == "Serah terima").unwrap();
+        let l = label(Lang::Id, &c, later);
+        (c.date, (l.number, l.unit, l.phase))
+    }
+
+    #[test]
+    fn seed_handover_reads_five_hours() {
+        let five = ("5".to_owned(), "jam lagi".to_owned(), Phase::Ahead);
+        let day = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        // After 19:00 it falls on the next day.
+        let night = day.and_hms_opt(21, 0, 0).unwrap();
+        assert_eq!(handover(night, night), (day.succ_opt().unwrap(), five.clone()));
+        // A start part-way through a second still reads 5, and so it stays
+        // for a good while after.
+        let odd = day.and_hms_milli_opt(10, 0, 0, 700).unwrap();
+        assert_eq!(handover(odd, odd).1, five);
+        let late = day.and_hms_milli_opt(10, 0, 59, 900).unwrap();
+        assert_eq!(handover(late, late + TimeDelta::minutes(29)).1, five);
     }
 }
