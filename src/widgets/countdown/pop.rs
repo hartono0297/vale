@@ -60,6 +60,7 @@ use crate::shot_edit::gfx::color;
 use crate::theme;
 use crate::ui::geometry::Rect;
 use crate::widgets::countdown::entry::Draft;
+use crate::widgets::countdown::model::clip_title;
 use crate::widgets::countdown::{TITLE_MAX, WM_APP_COUNTDOWN};
 use crate::widgets::edit;
 use crate::widgets::list;
@@ -488,10 +489,13 @@ pub fn open(owner: HWND, id: &str, beside_px: Px, draft: Draft, lang: Lang, font
 
 /// Makes the window and its EDIT. False when no window was made (nothing
 /// pushed yet); a window that goes again pushes its own result.
-fn make(id: &str, beside_px: Px, draft: Draft, lang: Lang, font: UiFont) -> bool {
+fn make(id: &str, beside_px: Px, mut draft: Draft, lang: Lang, font: UiFont) -> bool {
     if open_fails() || !register() {
         return false;
     }
+    // The title holds at most `TITLE_MAX` characters from the start: a longer
+    // one would make `title_changed` put it back on every EN_CHANGE, forever.
+    draft.title = clip_title(&draft.title);
     let Ok(res) = Res::new(font) else { return false };
     let (work, dpi) = monitor_at((beside_px.x + beside_px.w / 2, beside_px.y + beside_px.h / 2));
     let scale = list::scale_of(dpi);
@@ -1429,6 +1433,18 @@ mod tests {
         assert_eq!(drain(), [PopResult::Cancelled { id: "c2".into() }]);
         close();
         assert!(drain().is_empty(), "closing a closed editor is nothing");
+    }
+
+    #[test]
+    fn a_title_over_forty_is_cut_when_it_opens() {
+        let long = "abcdef".repeat(10);
+        open(HWND::default(), "c", CARD, Draft { title: long.clone(), ..draft() }, Lang::Id, UiFont::Sans);
+        let e = with(|p| p.edit).unwrap();
+        assert_eq!(edit_text(e), long[..40]);
+        assert!(edit_key(EditKey::Enter));
+        pump();
+        let want = Draft { title: long[..40].to_owned(), ..draft() };
+        assert_eq!(drain(), [PopResult::Saved { id: "c".into(), draft: want }]);
     }
 
     #[test]
