@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_PARAGRAPH_ALIGNMENT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_FAR,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     IDWriteTextLayout,
 };
 use windows_numerics::{Matrix3x2, Vector2};
@@ -27,10 +27,14 @@ use crate::widgets::sticky::{DipRect, Tones};
 pub const MARGIN: f32 = SHADOW;
 /// The header strip's height, and the text's inset from the card's sides.
 const HEADER_H: f32 = 36.0;
-const PAD: f32 = 14.0;
+/// 12, not the mockup's 14: a 24 character footer in the Mono font (600 of
+/// 1000 em a glyph) is 172.8 dip at 12 dip.
+const PAD: f32 = 12.0;
 const TITLE_PT: f32 = 13.0;
 const UNIT_PT: f32 = 15.0;
 const FOOTER_PT: f32 = 12.0;
+/// The number never shrinks below this to fit.
+const NUMBER_MIN: f32 = 24.0;
 
 /// Where the parts of a card go, in dip from the card's top-left.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,6 +75,30 @@ pub fn unit_tone(t: &Tones, phase: Phase) -> u32 {
 
 pub fn number_tone(t: &Tones, phase: Phase) -> u32 {
     if phase == Phase::Past { t.secondary } else { t.title }
+}
+
+/// How wide `s` is drawn at `size` (dip), with tabular figures for the number.
+pub fn text_width(res: &Res, s: &str, size: f32, weight: u16, tabular: bool) -> f32 {
+    let made = if tabular {
+        res.layout_tabular(s, size, weight, 10_000.0)
+    } else {
+        res.layout(s, size, weight, 10_000.0)
+    };
+    let mut m = DWRITE_TEXT_METRICS::default();
+    match made {
+        Ok(l) if unsafe { l.GetMetrics(&mut m) }.is_ok() => m.width,
+        _ => 0.0,
+    }
+}
+
+/// The number's size in a box `width` wide: its phase's size, stepped down
+/// until it fits (a wide font draws "Hari ini!" wider than the card).
+pub fn number_fit(res: &Res, s: &str, phase: Phase, width: f32) -> f32 {
+    let mut size = number_size(phase);
+    while size > NUMBER_MIN && text_width(res, s, size, 700, true) > width {
+        size -= 1.0;
+    }
+    size
 }
 
 fn unit_weight(phase: Phase) -> u16 {
@@ -174,8 +202,9 @@ pub fn draw(
         }
     }
 
-    // The number sits on the unit: a smaller "Hari ini!" keeps its baseline.
-    let size = number_size(l.phase);
+    // The number sits at the bottom of its box, on the unit, so a smaller
+    // "Hari ini!" stays next to it; it shrinks to fit a wide font.
+    let size = number_fit(res, &l.number, l.phase, at.number.w);
     if let Ok(n) = res.layout_tabular(&l.number, size, 700, at.number.w) {
         let ink = number_tone(tones, l.phase);
         line(rt, brush, res, n, at.number, ink, DWRITE_PARAGRAPH_ALIGNMENT_FAR);
@@ -195,6 +224,7 @@ mod tests {
     use super::*;
     use crate::theme::{Accent, Surface, island};
     use crate::widgets::countdown::{CARD_H, CARD_W};
+    use crate::config::UiFont;
     use crate::widgets::sticky::{Paper, contrast, tones};
 
     const SURFACES: [Surface; 6] = [
@@ -231,6 +261,63 @@ mod tests {
         assert!(l.dots.y >= l.header.y && l.dots.bottom() <= l.header.bottom());
         assert!(l.dots.x > l.header.x + l.header.w / 2.0, "right half: {:?}", l.dots);
         assert!(l.header.right() - l.dots.right() <= 12.0, "near the right end: {:?}", l.dots);
+    }
+
+    /// Every kind of label, on every weekday, in both languages.
+    fn all_labels() -> Vec<(Lang, Label)> {
+        use crate::widgets::countdown::label::label;
+        use chrono::{NaiveDate, NaiveTime};
+        let at = |d: NaiveDate, h: u32, m: u32| d.and_time(NaiveTime::from_hms_opt(h, m, 0).unwrap());
+        let mut out = Vec::new();
+        for lang in [Lang::Id, Lang::En] {
+            for offset in 0..7 {
+                let now_day = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap() + chrono::Days::new(offset);
+                let now = at(now_day, 10, 0);
+                let mut c = Countdown::fresh("c".into(), now_day);
+                for (date, time) in [
+                    (now_day, None),                                           // Hari ini!
+                    (now_day, Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap())), // arrived
+                    (now_day + chrono::Days::new(3), None),                     // days ahead
+                    (now_day + chrono::Days::new(3650), Some(NaiveTime::from_hms_opt(17, 0, 0).unwrap())),
+                    (now_day + chrono::Days::new(1), Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap())),
+                    (now_day, Some(NaiveTime::from_hms_opt(10, 59, 0).unwrap())), // minutes
+                    (now_day - chrono::Days::new(3650), None),                   // past
+                ] {
+                    c.date = date;
+                    c.time = time;
+                    out.push((lang, label(lang, &c, now)));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_label_fits_in_both_fonts() {
+        let at = layout();
+        for font in UiFont::ALL.iter().copied() {
+            let res = Res::new(font).expect("resources");
+            for (lang, l) in all_labels() {
+                let n = number_fit(&res, &l.number, l.phase, at.number.w);
+                let w = text_width(&res, &l.number, n, 700, true);
+                assert!(w <= at.number.w, "{font:?} {lang:?} number {:?} at {n}: {w}", l.number);
+                assert!(n >= 28.0, "{font:?} {:?} stays big: {n}", l.number);
+                let w = text_width(&res, &l.unit, UNIT_PT, unit_weight(l.phase), false);
+                assert!(w <= at.unit.w, "{font:?} {lang:?} unit {:?}: {w}", l.unit);
+                let w = text_width(&res, &l.footer, FOOTER_PT, 400, false);
+                assert!(w <= at.footer.w, "{font:?} {lang:?} footer {:?}: {w}", l.footer);
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_that_fits_keeps_its_size() {
+        let at = layout();
+        for font in UiFont::ALL.iter().copied() {
+            let res = Res::new(font).expect("resources");
+            assert_eq!(number_fit(&res, "12", Phase::Ahead, at.number.w), 48.0);
+            assert_eq!(number_fit(&res, "Today!", Phase::Today, at.number.w), 34.0);
+        }
     }
 
     #[test]

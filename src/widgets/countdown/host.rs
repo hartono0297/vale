@@ -21,15 +21,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, GWLP_HWNDPARENT, GWLP_USERDATA, GetCursorPos, GetShellWindow, GetWindowLongPtrW,
-    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL, KillTimer, LoadCursorW,
+    DestroyWindow, GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_USERDATA, GetCursorPos, GetShellWindow, GetWindowLongPtrW,
+    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, IDC_HAND, IDC_SIZEALL, KillTimer, LoadCursorW,
     MA_NOACTIVATE, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassExW, SW_HIDE,
     SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetForegroundWindow,
     SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPOS, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED,
     WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_NULL, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
@@ -113,6 +113,8 @@ struct Drag {
     /// The pointer and the card's rect (px) at the press.
     from: (i32, i32),
     start: Rect,
+    /// The saved place at the press: a drag that ends there is no move.
+    place: (String, f32, f32),
     moved: bool,
     /// The press was on the shown "···": a click there opens the menu.
     on_dots: bool,
@@ -492,20 +494,55 @@ fn apply_visibility(i: usize) {
     }
 }
 
+/// Where a card goes in the z-order.
+#[derive(Debug, PartialEq)]
+enum Z {
+    /// The desktop layer, under every window.
+    Bottom,
+    /// Above ordinary windows.
+    Topmost,
+    /// Above ordinary windows, directly under the island (itself topmost).
+    UnderIsland,
+}
+
+/// The place for a card (the sticky notes' rule): `top` above windows at
+/// all, `lift_only` because of a lift alone (not pinned, not the Top layer),
+/// `island_on_top` the island a visible topmost window. A card lifted for its
+/// editor must not cover the island and its panel; the island's own place is
+/// never changed.
+fn z_place(top: bool, lift_only: bool, island_on_top: bool) -> Z {
+    match (top, lift_only && island_on_top) {
+        (false, _) => Z::Bottom,
+        (true, true) => Z::UnderIsland,
+        (true, false) => Z::Topmost,
+    }
+}
+
 /// The layer: the desktop one (owned by the shell's window, at the bottom)
 /// or topmost. The mode goes in the window's user data for
 /// `WM_WINDOWPOSCHANGING`, which cannot borrow the state.
 fn apply_z(i: usize) {
     let todo = with(|s| {
         let c = &s.cards[i];
-        (c.hwnd, above_windows(&s.prefs, c.c.pinned, c.lifted))
+        let lift_only = c.lifted && !above_windows(&s.prefs, c.c.pinned, false);
+        (c.hwnd, above_windows(&s.prefs, c.c.pinned, c.lifted), lift_only, s.owner)
     });
-    let Some((hwnd, top)) = todo else { return };
+    let Some((hwnd, top, lift_only, island)) = todo else { return };
+    let island_on_top = lift_only
+        && !island.is_invalid()
+        && unsafe {
+            IsWindowVisible(island).as_bool()
+                && GetWindowLongPtrW(island, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0
+        };
+    let after = match z_place(top, lift_only, island_on_top) {
+        Z::Bottom => HWND_BOTTOM,
+        Z::Topmost => HWND_TOPMOST,
+        Z::UnderIsland => island,
+    };
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, if top { 2 } else { 1 });
         let owner = if top { 0 } else { GetShellWindow().0 as isize };
         SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner);
-        let after = if top { HWND_TOPMOST } else { HWND_BOTTOM };
         let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
@@ -662,9 +699,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             return LRESULT(0);
         }
         WM_CAPTURECHANGED => {
+            let mut pt = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+            }
             let _ = with(|s| {
                 let i = idx_of(s, hwnd)?;
-                s.cards[i].drag.take().filter(|d| d.moved).map(|_| placed(s, i))
+                let (ox, oy) = s.cards[i].origin();
+                end_drag(s, i, (pt.x - ox, pt.y - oy));
+                Some(())
             });
             return LRESULT(0);
         }
@@ -818,11 +861,17 @@ fn left_down(hwnd: HWND, x: i32, y: i32) {
         let i = idx_of(s, hwnd)?;
         let c = &mut s.cards[i];
         let (ox, oy) = c.origin();
+        let on_dots = on_dots(c, x, y);
+        // Any press but one on the "···" is another action: no delete armed.
+        if !on_dots {
+            c.armed = false;
+        }
         c.drag = Some(Drag {
             from: (ox + x, oy + y),
             start: c.rect,
+            place: (c.c.monitor.clone(), c.c.x, c.c.y),
             moved: false,
-            on_dots: on_dots(c, x, y),
+            on_dots,
         });
         Some(())
     })
@@ -893,11 +942,22 @@ fn drag_to(s: &mut State, i: usize, cursor: (i32, i32), alt: bool) {
     }
 }
 
-/// A drag of card `i` ended: one `Placed` with where it is now.
-fn placed(s: &mut State, i: usize) {
+/// The press on card `i` ends with the pointer at client point `at`: a drag
+/// that left the card somewhere else sends one `Placed`, and the "···"
+/// fades when the pointer is no longer over the card. Returns the press.
+fn end_drag(s: &mut State, i: usize, at: (i32, i32)) -> Option<Drag> {
+    let d = s.cards[i].drag.take()?;
     let c = &s.cards[i].c;
-    let ev = CountdownEvent::Placed { id: c.id.clone(), monitor: c.monitor.clone(), x: c.x, y: c.y };
-    push(s, ev);
+    if d.moved && d.place != (c.monitor.clone(), c.x, c.y) {
+        let ev = CountdownEvent::Placed { id: c.id.clone(), monitor: c.monitor.clone(), x: c.x, y: c.y };
+        push(s, ev);
+    }
+    let (x, y) = card_dip(&s.cards[i], at.0, at.1);
+    if !(0.0..CARD_W).contains(&x) || !(0.0..CARD_H).contains(&y) {
+        s.cards[i].hover = false;
+        fade_dots(s, i, 0.0);
+    }
+    Some(d)
 }
 
 fn left_up(hwnd: HWND, x: i32, y: i32) {
@@ -906,12 +966,11 @@ fn left_up(hwnd: HWND, x: i32, y: i32) {
         let i = idx_of(s, hwnd)?;
         let (ox, oy) = s.cards[i].origin();
         drag_to(s, i, (ox + x, oy + y), alt);
-        let d = s.cards[i].drag.take()?;
-        if d.moved {
-            placed(s, i);
-        }
+        // The window may have moved: the point against where it is now.
+        let (nx, ny) = s.cards[i].origin();
+        let d = end_drag(s, i, (ox + x - nx, oy + y - ny))?;
         flush_dirty(s);
-        Some(!d.moved && d.on_dots && on_dots(&s.cards[i], x, y))
+        Some(!d.moved && d.on_dots && on_dots(&s.cards[i], ox + x - nx, oy + y - ny))
     })
     .flatten()
     .unwrap_or(false);
@@ -1217,6 +1276,90 @@ mod tests {
         assert!(above_windows(&desktop, false, true), "lifted");
         let top = WidgetPrefs { layer: WidgetLayer::Top, ..desktop };
         assert!(above_windows(&top, false, false));
+    }
+
+    #[test]
+    fn a_lift_alone_goes_under_a_topmost_island() {
+        assert_eq!(z_place(false, false, true), Z::Bottom);
+        assert_eq!(z_place(true, false, true), Z::Topmost, "pinned or the Top layer");
+        assert_eq!(z_place(true, true, true), Z::UnderIsland);
+        assert_eq!(z_place(true, true, false), Z::Topmost, "the island stays behind windows");
+    }
+
+    fn client_of(s: (i32, i32)) -> (i32, i32) {
+        let (ox, oy) = with(|st| st.cards[0].origin()).unwrap();
+        (s.0 - ox, s.1 - oy)
+    }
+
+    #[test]
+    fn a_drag_back_to_where_it_began_sends_no_placed() {
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![(card("c1", "A", 400.0, 200.0), label("12"))];
+        let mut host = CountdownHost::new(HWND::default());
+        host.sync(&ctx(&cards, &displays));
+        let hwnd = with(|s| s.cards[0].hwnd).unwrap();
+        let press = (452, 280);
+        let (x, y) = client_of(press);
+        left_down(hwnd, x, y);
+        let (x, y) = client_of((press.0 + 43, press.1));
+        mouse_move(hwnd, x, y);
+        assert_eq!(host.card_rect_px("c1").map(|r| r.x), Some(440), "it moved");
+        let (x, y) = client_of(press);
+        mouse_move(hwnd, x, y);
+        let (x, y) = client_of(press);
+        left_up(hwnd, x, y);
+        assert!(host.drain().is_empty(), "back where it began");
+        assert_eq!(host.card_rect_px("c1").map(|r| (r.x, r.y)), Some((400, 200)));
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_press_off_the_dots_disarms_the_delete() {
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![(card("c1", "A", 400.0, 200.0), label("12"))];
+        let mut host = CountdownHost::new(HWND::default());
+        host.sync(&ctx(&cards, &displays));
+        let hwnd = with(|s| s.cards[0].hwnd).unwrap();
+        // The pointer over the card shows the dots.
+        mouse_move(hwnd, 60, 80);
+        menu_command(hwnd, CMD_DELETE);
+        // A press on the shown dots keeps it armed (it opens the menu).
+        let d = paint::layout().dots;
+        let on = (((MARGIN + d.x + d.w / 2.0) as i32), ((MARGIN + d.y + d.h / 2.0) as i32));
+        left_down(hwnd, on.0, on.1);
+        assert!(with(|s| s.cards[0].armed).unwrap(), "a press on the dots");
+        let _ = with(|s| s.cards[0].drag = None);
+        left_down(hwnd, 60, 80);
+        left_up(hwnd, 60, 80);
+        assert!(!with(|s| s.cards[0].armed).unwrap(), "a press elsewhere disarms");
+        assert!(host.drain().is_empty());
+        host.shutdown();
+    }
+
+    #[test]
+    fn the_dots_fade_out_when_a_drag_ends_off_the_card() {
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![(card("c1", "A", 400.0, 200.0), label("12"))];
+        let mut host = CountdownHost::new(HWND::default());
+        // Locked: the card stays while the pointer leaves it.
+        let mut c = ctx(&cards, &displays);
+        c.prefs.lock = true;
+        host.sync(&c);
+        let hwnd = with(|s| s.cards[0].hwnd).unwrap();
+        left_down(hwnd, 60, 80);
+        mouse_move(hwnd, 60, 80);
+        assert_eq!(with(|s| s.cards[0].dots.1).unwrap(), 1.0, "shown while over it");
+        mouse_move(hwnd, 600, 80);
+        left_up(hwnd, 600, 80);
+        let (hover, to) = with(|s| (s.cards[0].hover, s.cards[0].dots.1)).unwrap();
+        assert!(!hover);
+        assert_eq!(to, 0.0, "the dots go");
+        // Released over the card, they stay.
+        left_down(hwnd, 60, 80);
+        mouse_move(hwnd, 60, 80);
+        left_up(hwnd, 60, 80);
+        assert_eq!(with(|s| s.cards[0].dots.1).unwrap(), 1.0);
+        host.shutdown();
     }
 
     #[test]
