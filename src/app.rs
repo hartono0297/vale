@@ -8119,6 +8119,8 @@ impl App {
         let status = self.state.pomodoro().status();
         settings::Model {
             sticky_count: self.notes.sticky_count(),
+            // T6 fills this from the countdown store.
+            countdown_count: 0,
             pomodoro: self.state.pomodoro().settings(),
             pomodoro_locked: !matches!(status, PomoStatus::Idle | PomoStatus::Ready),
             calendar: self.calendar.status,
@@ -8305,6 +8307,8 @@ impl App {
                 self.new_sticky(None, template);
             }
             SettingsAction::WidgetHighlight => self.widgets_highlight(),
+            // T6 creates the countdown here.
+            SettingsAction::CountdownAdd => {}
             SettingsAction::StayBehind(on) => {
                 self.config.stay_behind = on;
                 self.save_config();

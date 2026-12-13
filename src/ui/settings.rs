@@ -190,6 +190,8 @@ pub enum Action {
     /// The gallery card's (+): a note, from the template chosen in its menu.
     WidgetAdd(Template),
     WidgetHighlight,
+    /// The countdown gallery card's (+): one new countdown.
+    CountdownAdd,
     CliStart(CliStart),
     Robot(bool),
     RobotMotion(Motion),
@@ -630,6 +632,8 @@ pub struct Model {
     /// The widgets' settings, and how many sticky notes are on the desktop.
     pub widgets: WidgetPrefs,
     pub sticky_count: usize,
+    /// How many countdowns are on the desktop.
+    pub countdown_count: usize,
     /// Susun's gap, templates and saved arrangements.
     pub arrange: ArrangeSettings,
     pub robot: bool,
@@ -746,6 +750,7 @@ impl Model {
             hotkey_failed: [false; HotkeyId::ALL.len()],
             widgets: cfg.widgets,
             sticky_count: 0,
+            countdown_count: 0,
             arrange: cfg.arrange.clone(),
             robot: cfg.robot,
             robot_motion: cfg.robot_animation,
@@ -1963,6 +1968,7 @@ impl Settings {
             hotkey_failed: m.hotkey_failed,
             widgets: m.widgets,
             sticky_count: m.sticky_count,
+            countdown_count: m.countdown_count,
             sticky_page: self.sticky_page,
             hotkey_recording: self.recording,
             hotkey_error: self.hotkey_error,
@@ -3079,6 +3085,8 @@ impl Settings {
                 self.hover = None;
                 widget_card_after(m.sticky_count)
             }
+            // Off at the cap, so it takes no click there.
+            Hit::CountdownAdd => post(Action::CountdownAdd),
             Hit::WidgetBack => {
                 self.sticky_page = false;
                 self.scroll = 0.0;
@@ -5551,6 +5559,9 @@ pub fn run_demo(args: &[String]) {
             Action::WidgetsClipFill(v) => m.widgets.clip_fill = v,
             Action::WidgetAdd(_) => m.sticky_count = (m.sticky_count + 1).min(crate::widgets::sticky::MAX_STICKY),
             Action::WidgetHighlight => {}
+            Action::CountdownAdd => {
+                m.countdown_count = (m.countdown_count + 1).min(crate::widgets::countdown::MAX_COUNTDOWNS)
+            }
             Action::Robot(v) => m.robot = v,
             Action::RobotMotion(v) => m.robot_motion = v,
             Action::RobotSleep(v) => m.robot_sleep = v,
