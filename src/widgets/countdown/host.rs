@@ -268,6 +268,12 @@ impl CountdownHost {
         });
     }
 
+    /// The sticky notes moved, were resized or tucked: a drag snaps to where
+    /// they are now. Nothing moves or is drawn.
+    pub fn set_notes(&mut self, notes: &[(String, DipRect)]) {
+        let _ = with(|s| s.notes = notes.to_vec());
+    }
+
     /// What the user did since the last call.
     pub fn drain(&mut self) -> Vec<CountdownEvent> {
         with(|s| {
@@ -1190,6 +1196,20 @@ mod tests {
         let synced = vec![(cards[0].0.clone(), label("11")), cards[1].clone()];
         host.sync(&ctx(&synced, &displays));
         assert_eq!(host.draws(), after_sync + 1);
+        host.shutdown();
+    }
+
+    #[test]
+    fn set_notes_takes_the_notes_without_drawing() {
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![(card("c1", "A", 24.0, 48.0), label("12"))];
+        let mut host = CountdownHost::new(HWND::default());
+        host.sync(&ctx(&cards, &displays));
+        let after_sync = host.draws();
+        let notes = vec![("A".to_owned(), DipRect::new(500.0, 40.0, 240.0, 208.0))];
+        host.set_notes(&notes);
+        assert_eq!(with(|s| s.notes.clone()).unwrap(), notes, "a drag snaps to these now");
+        assert_eq!(host.draws(), after_sync, "nothing is drawn");
         host.shutdown();
     }
 

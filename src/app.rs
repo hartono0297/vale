@@ -158,6 +158,7 @@ use crate::ui::robot::{
 use crate::ui::settings::{self, Action as SettingsAction, WM_APP_SETTINGS_ACTION};
 use crate::ui::tray::{self, MenuChoice, MenuCmd, WM_APP_TRAY};
 use crate::ui::window::IslandWindow;
+use crate::widgets::countdown::WM_APP_COUNTDOWN;
 use crate::widgets::host::WM_APP_WIDGET;
 
 #[path = "app_clip.rs"]
@@ -236,6 +237,10 @@ use phone_page::{PhoneState, TIMER_PHONE};
 #[path = "app_widgets.rs"]
 mod widgets_page;
 use widgets_page::{TIMER_STICKY_REMIND, TIMER_WIDGET_SAVE, WidgetsState};
+
+#[path = "app_countdown.rs"]
+mod app_countdown;
+use app_countdown::CountdownState;
 
 #[path = "app_note_list.rs"]
 mod note_list;
@@ -791,6 +796,7 @@ pub fn run(media_log_flag: bool, start: Start) {
             arrange: ArrangeState::default(),
             hotkeys: HotkeyState::default(),
             widgets: WidgetsState::default(),
+            countdown: CountdownState::open(),
             pomo_timer: false,
             rec_timer: false,
             rec_level_timer: false,
@@ -872,6 +878,7 @@ pub fn run(media_log_flag: bool, start: Start) {
         app.devices_start();
         app.sync_hotkeys();
         app.widgets_start();
+        app.countdown_start();
         app.draw(now);
         app.request_calendar(app.state.cal_range(), now);
         // An empty notes list would otherwise look like the notes were deleted.
@@ -1477,6 +1484,8 @@ struct App {
     hotkeys: HotkeyState,
     /// The desktop widgets (sticky notes): the host and the pending save.
     widgets: WidgetsState,
+    /// The countdown cards on the desktop (`app_countdown`).
+    countdown: CountdownState,
     pomo_timer: bool,
     /// `TIMER_REC` is set.
     rec_timer: bool,
@@ -6874,6 +6883,8 @@ impl App {
                 // Pinned notes hide over a fullscreen app; free when none are.
                 self.widgets_fullscreen_tick();
                 self.widgets_mood_tick();
+                // The countdown labels, their fullscreen check and notices.
+                self.countdown_tick();
                 self.check_editor();
                 // A focus lost without its message must not pin the panel.
                 if self.state.cli_focused() && !self.cli_has_keyboard() {
@@ -8119,8 +8130,7 @@ impl App {
         let status = self.state.pomodoro().status();
         settings::Model {
             sticky_count: self.notes.sticky_count(),
-            // T6 fills this from the countdown store.
-            countdown_count: 0,
+            countdown_count: self.countdown_count(),
             pomodoro: self.state.pomodoro().settings(),
             pomodoro_locked: !matches!(status, PomoStatus::Idle | PomoStatus::Ready),
             calendar: self.calendar.status,
@@ -8307,8 +8317,7 @@ impl App {
                 self.new_sticky(None, template);
             }
             SettingsAction::WidgetHighlight => self.widgets_highlight(),
-            // T6 creates the countdown here.
-            SettingsAction::CountdownAdd => {}
+            SettingsAction::CountdownAdd => self.countdown_add(),
             SettingsAction::StayBehind(on) => {
                 self.config.stay_behind = on;
                 self.save_config();
@@ -12376,6 +12385,16 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        // What the user did to a countdown card or in its editor.
+        WM_APP_COUNTDOWN => {
+            if with_app(App::countdown_events).is_none() {
+                // A handler holds the app: the events are still queued; ask again.
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_APP_COUNTDOWN, WPARAM(0), LPARAM(0));
+                }
+            }
+            LRESULT(0)
+        }
         // What the user did to a note on the desktop (`widgets::host`).
         WM_APP_WIDGET => {
             if with_app(App::widgets_events).is_none() {
@@ -12751,6 +12770,7 @@ unsafe extern "system" fn wnd_proc(
                 with_app(App::clip_shutdown);
                 with_app(App::notif_shutdown);
                 with_app(App::widgets_flush);
+                with_app(App::countdown_flush);
                 with_app(App::hotkeys_shutdown);
                 with_app(App::screen_shutdown);
                 with_app(App::rec_shutdown);
@@ -12785,6 +12805,7 @@ unsafe extern "system" fn wnd_proc(
             with_app(App::clip_shutdown);
             with_app(App::notif_shutdown);
             with_app(App::widgets_shutdown);
+            with_app(App::countdown_shutdown);
             with_app(App::devices_shutdown);
             with_app(App::arrange_shutdown);
             with_app(App::hotkeys_shutdown);
@@ -12809,6 +12830,7 @@ unsafe extern "system" fn wnd_proc(
             let _ = tray::add_tray(hwnd);
             // The notes on the desktop layer are owned by the shell's window.
             with_app(App::widgets_taskbar);
+            with_app(App::countdown_taskbar);
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
