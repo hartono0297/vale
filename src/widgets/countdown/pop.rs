@@ -1,7 +1,7 @@
 //! The countdown editor: one layered `ValeCountdownEdit` popup beside a card,
 //! in the style of the reminder entry (`widgets/remind_pop.rs`): the title
 //! field, Tanggal / Bulan / Tahun steppers, the "Pakai jam" switch that shows
-//! Jam / Menit steppers (the popover grows), six paper swatches, Batal and
+//! Jam / Menit steppers (the popover grows), seven paper swatches, Batal and
 //! Simpan. All the stepping is `entry::Draft`; this file draws and routes.
 //!
 //! The title is the project's hidden-EDIT pattern (`widgets/list_win.rs`): a
@@ -142,7 +142,7 @@ struct Layout {
     switch: Rect,
     time: Option<([Rect; 2], [Rect; 2])>,
     colour_cap: Rect,
-    swatches: [Rect; 6],
+    swatches: [Rect; 7],
     cancel: Rect,
     save: Rect,
 }
@@ -177,7 +177,7 @@ fn layout(with_time: bool) -> Layout {
     });
     let colour_cap = Rect { x: PAD, y, w: inner, h: CAP_H };
     y += CAP_H;
-    let step = (inner - SWATCH) / 5.0;
+    let step = (inner - SWATCH) / 6.0;
     let swatches =
         std::array::from_fn(|i| Rect { x: PAD + i as f32 * step, y: y + 3.0, w: SWATCH, h: SWATCH });
     y += 30.0 + 14.0;
@@ -947,15 +947,23 @@ fn paint(p: &mut Pop) {
             stepper(steppers[1], &format!("{:02}", time.minute()), Item::MinPrev, Item::MinNext);
         }
 
-        // Warna: the six papers, the chosen one ringed.
+        // Warna: the seven papers, the chosen one ringed.
         caption(text(lang, Key::CountdownColour), lay.colour_cap, false);
         for (i, (r, paper)) in lay.swatches.iter().zip(Paper::ALL).enumerate() {
             let centre = Vector2::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
             let ell = |rad: f32| D2D1_ELLIPSE { point: centre, radiusX: rad, radiusY: rad };
-            set(sticky::tones(paper, &island, t.accent).fill, 1.0);
-            unsafe { rt.FillEllipse(&ell(r.w / 2.0), brush) };
-            set(pal.text, if hover == Some(Item::Paper(i)) { 0.45 } else { 0.22 });
-            unsafe { rt.DrawEllipse(&ell(r.w / 2.0 - 0.5), brush, 1.0, None) };
+            if paper == Paper::Kaca {
+                crate::widgets::art::draw_kaca_swatch(&rt, brush, *r);
+                if hover == Some(Item::Paper(i)) {
+                    set(pal.text, 0.45);
+                    unsafe { rt.DrawEllipse(&ell(r.w / 2.0 - 0.5), brush, 1.0, None) };
+                }
+            } else {
+                set(sticky::tones(paper, &island, t.accent).fill, 1.0);
+                unsafe { rt.FillEllipse(&ell(r.w / 2.0), brush) };
+                set(pal.text, if hover == Some(Item::Paper(i)) { 0.45 } else { 0.22 });
+                unsafe { rt.DrawEllipse(&ell(r.w / 2.0 - 0.5), brush, 1.0, None) };
+            }
             if draft.paper == paper {
                 set(pal.accent, 1.0);
                 unsafe { rt.DrawEllipse(&ell(r.w / 2.0 + 3.0), brush, 2.0, None) };
@@ -1293,6 +1301,20 @@ mod tests {
         DispatchMessageW, GetWindowLongPtrW, GWL_EXSTYLE, IsWindowVisible, MSG, PM_REMOVE,
         PeekMessageW,
     };
+
+    #[test]
+    fn seven_swatches_fit() {
+        for with_time in [false, true] {
+            let rects = layout(with_time).swatches;
+            assert_eq!(rects.len(), 7);
+            for r in &rects {
+                assert!(r.x >= PAD && r.x + r.w <= W - PAD + 0.01, "{r:?}");
+            }
+            for pair in rects.windows(2) {
+                assert!(pair[1].x - (pair[0].x + pair[0].w) >= 6.0, "{pair:?}");
+            }
+        }
+    }
 
     fn draft() -> Draft {
         Draft {

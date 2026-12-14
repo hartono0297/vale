@@ -6998,6 +6998,11 @@ mod tests {
         assert_eq!(CMD_ROLL, 21);
     }
 
+    #[test]
+    fn paper_menu_ids_stay_below_pin() {
+        assert!(CMD_PAPER + Paper::ALL.len() - 1 < CMD_PIN);
+    }
+
     // ------------------------------------------------ Run B finish: interplay
 
     #[test]

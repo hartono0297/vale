@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::i18n::{self, Key, Lang, text};
 use crate::theme::{Accent, Palette};
+use crate::ui::glass;
 use crate::widgets::checklist;
 use crate::widgets::images;
 use crate::widgets::styles::{self, Run};
@@ -84,16 +85,19 @@ pub enum Paper {
     Laut,
     /// Vale's own surface, with an accent strip on top.
     Gelap,
+    /// Glass: a blur of what is behind the widget, tinted frost or smoke.
+    Kaca,
 }
 
 impl Paper {
-    pub const ALL: [Paper; 6] = [
+    pub const ALL: [Paper; 7] = [
         Paper::Krem,
         Paper::Terakota,
         Paper::Sage,
         Paper::Plum,
         Paper::Laut,
         Paper::Gelap,
+        Paper::Kaca,
     ];
 
     pub fn name(self) -> &'static str {
@@ -104,6 +108,7 @@ impl Paper {
             Paper::Plum => "Plum",
             Paper::Laut => "Laut",
             Paper::Gelap => "Gelap",
+            Paper::Kaca => "Kaca",
         }
     }
 
@@ -122,10 +127,12 @@ impl Paper {
             Paper::Plum => Key::PaperPlum,
             Paper::Laut => Key::PaperLaut,
             Paper::Gelap => Key::PaperGelap,
+            Paper::Kaca => Key::PaperKaca,
         }
     }
 
     /// The pastel's fill; `Gelap` has none of its own (the island's surface).
+    /// `Kaca` has the frost tone wherever there is no backdrop to measure.
     fn pastel(self) -> Option<u32> {
         match self {
             Paper::Krem => Some(0xF4E7C6),
@@ -134,6 +141,7 @@ impl Paper {
             Paper::Plum => Some(0xE6CFDC),
             Paper::Laut => Some(0xCCDCE4),
             Paper::Gelap => None,
+            Paper::Kaca => Some(glass::FROST_RGB),
         }
     }
 }
@@ -849,6 +857,32 @@ mod tests {
     }
 
     #[test]
+    fn kaca_name_round_trips() {
+        assert_eq!(Paper::from_name(" kaca "), Some(Paper::Kaca));
+        assert_eq!(Paper::Kaca.name(), "Kaca");
+    }
+
+    #[test]
+    fn lenient_reads_kaca() {
+        let s = lenient(&json!({ "paper": "Kaca" })).expect("an object");
+        assert_eq!(s.paper, Paper::Kaca);
+    }
+
+    #[test]
+    fn kaca_is_last_paper() {
+        assert_eq!(Paper::ALL.len(), 7);
+        assert_eq!(Paper::ALL[6], Paper::Kaca);
+    }
+
+    #[test]
+    fn kaca_fixed_tone_is_frost() {
+        let island = island(Accent::Sage, Surface::Espresso);
+        let t = tones(Paper::Kaca, &island, Accent::Sage);
+        assert_eq!(t.fill, 0xFFFBF5);
+        assert_eq!(t.title, INK);
+    }
+
+    #[test]
     fn gelap_follows_the_island_and_has_a_strip() {
         let island = island(Accent::Sage, Surface::Terminal);
         let t = tones(Paper::Gelap, &island, Accent::Sage);
@@ -864,7 +898,8 @@ mod tests {
     #[test]
     fn the_pastels_are_the_documented_hex_values() {
         let fills: Vec<u32> = Paper::ALL.iter().filter_map(|p| p.pastel()).collect();
-        assert_eq!(fills, [0xF4E7C6, 0xF3CDBB, 0xD3DFCF, 0xE6CFDC, 0xCCDCE4]);
+        // The last is Kaca's fixed frost tone.
+        assert_eq!(fills, [0xF4E7C6, 0xF3CDBB, 0xD3DFCF, 0xE6CFDC, 0xCCDCE4, 0xFFFBF5]);
     }
 
     #[test]

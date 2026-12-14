@@ -1,5 +1,5 @@
 //! The colour popover of a sticky note: a small layered popup owned by the
-//! note, below its colour button, clamped to the work area. Six swatches, the
+//! note, below its colour button, clamped to the work area. Seven swatches, the
 //! text size (S, M, L), the font (Vale, Tangan, Mono), the paper's ruling, the
 //! decoration, "Tembus pandang", "Sematkan di atas" and "Kucing ngintip". It closes on
 //! Esc, on a click outside or when it is deactivated, and it follows the
@@ -146,7 +146,7 @@ pub fn is_popover_of(h: HWND, note: HWND) -> bool {
 // ------------------------------------------------------------------ layout
 
 fn swatch_rect(i: usize) -> FRect {
-    let gap = (W - 2.0 * PAD - 6.0 * SWATCH) / 5.0;
+    let gap = (W - 2.0 * PAD - 7.0 * SWATCH) / 6.0;
     FRect {
         x: PAD + i as f32 * (SWATCH + gap),
         y: PAD,
@@ -488,10 +488,14 @@ fn redraw() {
                 let tones = crate::widgets::sticky::tones(*paper, &island, theme::current().accent);
                 let centre = Vector2::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
                 let dot = D2D1_ELLIPSE { point: centre, radiusX: r.w / 2.0, radiusY: r.h / 2.0 };
-                set(tones.fill, 1.0);
-                unsafe { rt.FillEllipse(&dot, brush) };
-                set(pal.text, 0.22);
-                unsafe { rt.DrawEllipse(&dot, brush, 1.0, None) };
+                if *paper == Paper::Kaca {
+                    crate::widgets::art::draw_kaca_swatch(&rt, brush, r);
+                } else {
+                    set(tones.fill, 1.0);
+                    unsafe { rt.FillEllipse(&dot, brush) };
+                    set(pal.text, 0.22);
+                    unsafe { rt.DrawEllipse(&dot, brush, 1.0, None) };
+                }
                 if *paper == Paper::Gelap {
                     set(island.accent, 1.0);
                     unsafe {
@@ -703,9 +707,21 @@ mod tests {
     }
 
     #[test]
+    fn seven_swatches_fit() {
+        let rects: Vec<FRect> = (0..Paper::ALL.len()).map(swatch_rect).collect();
+        assert_eq!(rects.len(), 7);
+        for r in &rects {
+            assert!(r.x >= PAD && r.x + r.w <= W - PAD + 0.01, "{r:?}");
+        }
+        for pair in rects.windows(2) {
+            assert!(pair[1].x - (pair[0].x + pair[0].w) >= 6.0, "{pair:?}");
+        }
+    }
+
+    #[test]
     fn the_popover_holds_its_rows_inside_the_plate_and_clear_of_each_other() {
         let mut rects = Vec::new();
-        for i in 0..6 {
+        for i in 0..Paper::ALL.len() {
             rects.push(swatch_rect(i));
         }
         for row in ROW_SIZE..=ROW_OPACITY {
