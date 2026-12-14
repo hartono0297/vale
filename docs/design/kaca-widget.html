@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<style>
+body{margin:0;font-family:var(--font-sans,system-ui,sans-serif);color:var(--foreground,#171717);background:var(--background,#fff)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 12px}
+.bar span{font-size:13px;color:var(--muted-foreground,#666);margin-right:4px}
+.bar button{font:inherit;font-size:13px;padding:6px 12px;border-radius:var(--radius,8px);border:1px solid var(--border,#ddd);background:var(--card,#fff);color:var(--card-foreground,#171717);cursor:pointer}
+.bar button[aria-pressed=true]{background:var(--primary,#171717);color:var(--primary-foreground,#fff);border-color:transparent}
+.bar button:focus-visible{outline:2px solid var(--ring,#2563eb);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.opt h3{margin:0 0 4px;font-size:15px}
+.opt p{margin:0 0 8px;font-size:13px;color:var(--muted-foreground,#666);line-height:1.4}
+.desk{position:relative;border-radius:var(--radius,8px);padding:18px;height:330px;overflow:hidden;display:flex;gap:14px;align-items:flex-start;justify-content:center}
+/* wallpapers */
+.w-terang{background:radial-gradient(circle at 20% 25%,#ffd8a8 0 18%,transparent 40%),radial-gradient(circle at 80% 70%,#a5d8ff 0 20%,transparent 45%),radial-gradient(circle at 60% 15%,#fff3bf 0 15%,transparent 35%),linear-gradient(160deg,#e7f5ff,#fff4e6)}
+.w-gelap{background:radial-gradient(circle at 25% 30%,#5f3dc4 0 15%,transparent 40%),radial-gradient(circle at 75% 75%,#0b7285 0 18%,transparent 45%),radial-gradient(circle at 80% 15%,#c2255c 0 10%,transparent 30%),linear-gradient(160deg,#0b0c1a,#1a1030)}
+.w-ramai{background:repeating-linear-gradient(115deg,#f8f9fa 0 26px,#212529 26px 44px,#ffd43b 44px 70px,#1c7ed6 70px 92px,#fa5252 92px 110px)}
+/* widgets */
+.note,.card{position:relative;border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.22)}
+.note{width:180px;min-height:200px;padding:0 0 10px}
+.note .head{height:26px;display:flex;justify-content:flex-end;gap:6px;padding:0 8px;align-items:center;font-size:12px;opacity:.85}
+.note .t{font-weight:600;font-size:14px;padding:2px 12px 6px}
+.note .l{font-size:13px;padding:3px 12px;display:flex;gap:6px;align-items:center}
+.note .box{width:11px;height:11px;border:1.5px solid currentColor;border-radius:3px;flex:none}
+.note .done{text-decoration:line-through;opacity:.75}
+.note .done .box{background:currentColor}
+.note .f{font-size:11px;padding:10px 12px 0;opacity:.85}
+.card{width:150px;height:130px;padding:10px 12px;box-sizing:border-box;display:flex;flex-direction:column}
+.card .t{font-size:12px;font-weight:600}
+.card .n{font-family:"JetBrains Mono",Consolas,monospace;font-size:34px;font-weight:700;line-height:1;margin-top:auto}
+.card .s{font-size:12px;margin-top:2px}
+.card .f{font-size:10.5px;margin-top:8px;opacity:.85}
+/* papers */
+.krem{background:#F4E7C6;color:#2B211A}
+.frost{background:rgba(255,251,245,.50);color:#2B211A;backdrop-filter:blur(20px) saturate(1.5);-webkit-backdrop-filter:blur(20px) saturate(1.5);border:1px solid rgba(255,255,255,.65)}
+.smoke{background:rgba(24,26,28,.50);color:#F4EDE4;backdrop-filter:blur(20px) saturate(1.3);-webkit-backdrop-filter:blur(20px) saturate(1.3);border:1px solid rgba(255,255,255,.22)}
+.frost.busy{background:rgba(255,251,245,.72)}
+.smoke.busy{background:rgba(24,26,28,.72)}
+.tag{position:absolute;left:10px;bottom:10px;font-size:11px;padding:3px 8px;border-radius:99px;background:rgba(0,0,0,.55);color:#fff}
+.swatches{margin-top:16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.sw{width:30px;height:30px;border-radius:50%;border:1px solid rgba(0,0,0,.15)}
+.sw.k{background:conic-gradient(from 200deg,rgba(255,255,255,.95),rgba(190,210,230,.7),rgba(255,255,255,.95),rgba(60,60,70,.6),rgba(255,255,255,.95));outline:2px solid var(--ring,#2563eb);outline-offset:2px}
+.swlab{font-size:13px;color:var(--muted-foreground,#666)}
+</style></head><body>
+<div class="bar" role="group" aria-label="Wallpaper">
+ <span>Wallpaper:</span>
+ <button data-w="terang" aria-pressed="true">Terang</button>
+ <button data-w="gelap" aria-pressed="false">Gelap</button>
+ <button data-w="ramai" aria-pressed="false">Ramai</button>
+</div>
+<div class="grid">
+ <div class="opt"><h3>Sekarang: kertas Krem</h3><p>Pembanding. Kertas padat, wallpaper tidak kelihatan.</p>
+  <div class="desk w"><div class="note krem" data-p="fixed">__NOTE__</div><div class="card krem" data-p="fixed">__CARD__</div></div></div>
+ <div class="opt"><h3>A. Kaca ikut latar (saran)</h3><p>Sama seperti notch Kaca: terang di wallpaper terang, gelap di wallpaper gelap. Makin ramai latarnya, kaca makin pekat supaya teks tetap terbaca.</p>
+  <div class="desk w"><div class="note" data-p="auto">__NOTE__</div><div class="card" data-p="auto">__CARD__</div><span class="tag" data-tag></span></div></div>
+ <div class="opt"><h3>B. Kaca terang selalu</h3><p>Selalu buram putih, teks gelap. Di wallpaper gelap jadi kotak susu.</p>
+  <div class="desk w"><div class="note" data-p="frost">__NOTE__</div><div class="card" data-p="frost">__CARD__</div></div></div>
+ <div class="opt"><h3>C. Kaca gelap selalu</h3><p>Selalu buram gelap, teks krem. Di wallpaper terang jadi kotak abu-abu.</p>
+  <div class="desk w"><div class="note" data-p="smoke">__NOTE__</div><div class="card" data-p="smoke">__CARD__</div></div></div>
+</div>
+<div class="swatches"><span class="swlab">Di swatch warna:</span>
+ <span class="sw" style="background:#F4E7C6"></span><span class="sw" style="background:#F3CDBB"></span><span class="sw" style="background:#D3DFCF"></span><span class="sw" style="background:#E6CFDC"></span><span class="sw" style="background:#CCDCE4"></span><span class="sw" style="background:#1B1D1F"></span><span class="sw k" title="Kaca"></span><span class="swlab">← Kaca, swatch ketujuh</span></div>
+<script>
+const NOTE=`<div class="head">☰ ＋ ✕</div><div class="t">Belanja minggu ini</div><div class="l done"><span class="box"></span>Beras 5 kg</div><div class="l"><span class="box"></span>Telur</div><div class="l"><span class="box"></span>Sabun cuci</div><div class="l"><span class="box"></span>Kopi bubuk</div><div class="f">Hari ini 09.12 · 1/4</div>`;
+const CARD=`<div class="t">Liburan ke Bali</div><div class="n">12</div><div class="s">hari lagi</div><div class="f">Sab, 26 Des 2026</div>`;
+document.querySelectorAll('.note').forEach(e=>e.innerHTML=NOTE);
+document.querySelectorAll('.card').forEach(e=>e.innerHTML=CARD);
+function set(w){
+ document.querySelectorAll('.bar button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.w===w));
+ document.querySelectorAll('.desk').forEach(d=>d.className='desk w-'+w);
+ const auto=w==='terang'?'frost':'smoke';
+ document.querySelectorAll('[data-p]').forEach(e=>{
+  const p=e.dataset.p; if(p==='fixed')return;
+  const k=p==='auto'?auto:p;
+  e.className=(e.classList.contains('note')?'note ':'card ')+k+(w==='ramai'?' busy':'');
+ });
+ document.querySelectorAll('[data-tag]').forEach(t=>t.textContent=w==='terang'?'jadi kaca terang':w==='gelap'?'jadi kaca gelap':'kaca gelap, lebih pekat');
+}
+document.querySelectorAll('.bar button').forEach(b=>b.onclick=()=>set(b.dataset.w));
+set('terang');
+</script>
+</body></html>
