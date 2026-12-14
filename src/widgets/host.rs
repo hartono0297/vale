@@ -72,6 +72,8 @@ use crate::widgets::richclip;
 use crate::ui::geometry::Rect as DipR;
 use crate::widgets::image_io;
 use crate::widgets::images;
+use crate::widgets::kaca::{self, Why};
+use crate::widgets::kaca_desk::{self, KacaDesk, KacaTarget};
 use crate::widgets::paint::{
     self, BarScene, BodyLayout, Btn, CatPose, Extras, GuideLine, HEADER_H, ImgCache, ImgPlan, ImgScene, Res,
     Scene, Target, shown_h, window_dip,
@@ -401,6 +403,9 @@ struct Win {
     /// The bar is drawn without the keyboard (`DI_WIDGETS_BAR`, debug builds):
     /// a look at the drawing that takes no focus.
     preview: bool,
+    /// The last frame was a Kaca polarity crossfade: the frame clock draws
+    /// the next one (and the last, once it is over).
+    kaca_fading: bool,
 }
 
 impl Win {
@@ -726,6 +731,14 @@ struct State {
     last_hl: Hl,
     /// The image imports in flight: job (`image_io::spawn_import`), note.
     in_flight: Vec<(u64, String)>,
+    /// The Kaca notes' looks and classic backdrops; taken out while it grabs
+    /// (`kaca_measure`), so no borrow is held then.
+    desk: Option<KacaDesk>,
+    /// Kaca notes whose drag, resize, roll or tuck ended: measured once the
+    /// handler is done (`WM_KACA`).
+    kaca_moved: Vec<String>,
+    /// A note was shown, hidden or switched paper: `kaca_refresh` is due.
+    kaca_refresh: bool,
 }
 
 thread_local! {
@@ -836,6 +849,9 @@ impl WidgetHost {
                 images_dir: PathBuf::new(),
                 last_hl: Hl::Kuning,
                 in_flight: Vec::new(),
+                desk: None,
+                kaca_moved: Vec::new(),
+                kaca_refresh: false,
             });
         });
         WidgetHost { _private: () }
@@ -884,9 +900,14 @@ impl WidgetHost {
     }
 
     /// The theme, language or font changed (or Windows said so): every note
-    /// is drawn again.
+    /// is drawn again. A Kaca note's look is made again for the island
+    /// surface now, from what was measured (no grab).
     pub fn restyle(&mut self) {
         let _ = with(|s| {
+            if let Some(desk) = &mut s.desk {
+                let t = theme::current();
+                desk.set_smoke(theme::island(t.accent, t.surface).surface);
+            }
             for w in &mut s.wins {
                 w.body_key = None;
                 w.dirty = true;
@@ -1107,7 +1128,9 @@ impl WidgetHost {
                     // The tuck: the grace and the pop run on the frame clock.
                     || w.grace.is_some()
                     || w.pop.running(now)
-            })
+                    // A Kaca flip's crossfade, and its last frame.
+                    || w.kaca_fading
+            }) || s.desk.as_ref().is_some_and(|d| d.moving(now))
         })
         .unwrap_or(false)
     }
@@ -1158,7 +1181,7 @@ impl WidgetHost {
                     Some(_) => true,
                     None => false,
                 };
-                if fading || lit || shaking || sprinkling {
+                if fading || lit || shaking || sprinkling || w.kaca_fading {
                     w.dirty = true;
                 }
             }
@@ -1170,6 +1193,50 @@ impl WidgetHost {
             }
         });
         flush_dirty();
+    }
+
+    /// The 1 s system tick: for each shown Kaca note, the windows over or
+    /// under its paper; a change measures it (`Why::WindowsChanged`, at most
+    /// once per `MIN_GAP`), a covered one waits. With no Kaca note shown this
+    /// does nothing at all.
+    pub fn kaca_tick(&mut self, now: Instant) {
+        let due: Vec<String> = with(|s| {
+            let State { wins, desk, .. } = s;
+            let Some(desk) = desk.as_mut() else { return Vec::new() };
+            wins.iter()
+                .filter(|w| measurable(w))
+                .filter_map(|w| {
+                    let (t, sig) = kaca_target(w);
+                    desk.note_around(&t.id, sig).then_some(t.id)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+        if !due.is_empty() {
+            kaca_measure(Why::WindowsChanged, |w| due.contains(&w.id), now);
+        }
+    }
+
+    /// Transparency effects, high contrast or battery saver turned, or the
+    /// wallpaper changed: Kaca follows the solid `fallback`, and every Kaca
+    /// note is measured again (`Why::Settings`).
+    pub fn kaca_system_changed(&mut self, fallback: bool) {
+        let _ = with(|s| {
+            if s.desk.get_or_insert_with(KacaDesk::new).set_fallback(fallback) {
+                for w in &mut s.wins {
+                    if w.sticky.paper == Paper::Kaca {
+                        w.dirty = true;
+                    }
+                }
+            }
+        });
+        flush_dirty();
+        kaca_measure(Why::Settings, |_| true, Instant::now());
+    }
+
+    /// A display or DPI change: every Kaca note is measured again.
+    pub fn kaca_display_changed(&mut self) {
+        kaca_measure(Why::Display, |_| true, Instant::now());
     }
 
     /// Every window is shown again over the others it should be under
@@ -1262,6 +1329,7 @@ impl WidgetHost {
             out
         })
         .unwrap_or_default();
+        let any = !changes.is_empty();
         for (hwnd, away) in changes {
             if away {
                 tooltip::hide(hwnd);
@@ -1273,6 +1341,10 @@ impl WidgetHost {
                     let _ = ShowWindow(hwnd, SW_SHOWNA);
                 }
             }
+        }
+        // A Kaca note back from behind a fullscreen app is measured.
+        if any {
+            kaca_refresh();
         }
     }
 
@@ -1435,6 +1507,8 @@ fn sync(ctx: &Ctx) {
         apply_visibility(i);
     }
     flush_dirty();
+    // 3. A Kaca note shown or switched to Kaca is measured.
+    kaca_refresh();
 }
 
 /// A window for a note that has none yet: nothing is placed or drawn until
@@ -1513,6 +1587,7 @@ fn blank_win(hwnd: HWND, note: &Note, tilt: bool) -> Win {
         img: RefCell::new(ImgCache::default()),
         dialog: false,
         preview: false,
+        kaca_fading: false,
     }
 }
 
@@ -1591,6 +1666,7 @@ fn show_sheet(s: &mut State, i: usize, to: usize) {
     let id = w.id.clone();
     push(s, WidgetEvent::StackShow { id });
     settle_alpha(s, i);
+    kaca_later(s, i, false);
 }
 
 /// Brings window `i` to `unit` as the notes are now.
@@ -1871,6 +1947,7 @@ fn draw(s: &mut State, i: usize) {
         peek,
         images_dir,
         last_hl,
+        desk,
         ..
     } = s;
     let Some(res) = res.as_ref() else { return };
@@ -1931,7 +2008,18 @@ fn draw(s: &mut State, i: usize) {
     }
     w.scroll = w.scroll.clamp(0.0, max_scroll);
     let island = theme::island(theme::current().accent, theme::current().surface);
-    let tones = sticky::tones(w.sticky.paper, &island, theme::current().accent);
+    // Kaca: the look its backdrop gave (or a solid paper), the classic
+    // backdrop, and the look it is fading from after a polarity flip.
+    let kaca = w.sticky.paper == Paper::Kaca;
+    let desk: &KacaDesk = desk.get_or_insert_with(KacaDesk::new);
+    let (tones, backdrop) = if kaca {
+        desk.paint_for(&w.id, &island, theme::current().accent)
+    } else {
+        (sticky::tones(w.sticky.paper, &island, theme::current().accent), None)
+    };
+    let fade = kaca
+        .then(|| desk.fade_for(&w.id, &island, theme::current().accent, now))
+        .flatten();
     let today = Local::now().date_naive();
     let updated = DateTime::from_timestamp(w.updated, 0)
         .map(|t| t.with_timezone(&Local).naive_local())
@@ -2011,7 +2099,7 @@ fn draw(s: &mut State, i: usize) {
         tab_alpha: popped.tab,
         overdue: w.any_overdue(unix),
     });
-    let scene = Scene {
+    let mut scene = Scene {
         w: nw,
         h: nh,
         scale: k,
@@ -2065,22 +2153,164 @@ fn draw(s: &mut State, i: usize) {
         cue: w.cue,
         bar,
         styles: &w.sticky.styles,
-        dark_paper: w.sticky.paper == Paper::Gelap,
+        dark_paper: dark_paper(desk, &w.id, w.sticky.paper),
         images: (!w.sticky.rolled && !w.img_rects.is_empty()).then(|| ImgScene {
             rects: &w.img_rects,
             keys: &img_keys,
             hot: w.hot_image,
             cache: &w.img,
         }),
-        backdrop: None,
+        backdrop,
     };
     let alpha = alpha_u8(w, now);
-    if let Some(canvas) = &w.canvas
-        && canvas
-            .paint_with(w.hwnd, origin, 0.0, alpha, |c| paint::draw(c, res, &scene))
-            .is_ok()
-    {
+    w.kaca_fading = fade.is_some();
+    let Some(canvas) = &w.canvas else { return };
+    // A flip crossfades: the old look and the new drawn on their own and
+    // blended, as the notch does.
+    let blended = fade.and_then(|(old, dark, t)| {
+        let new = (scene.tones, scene.frame_accent, scene.dark_paper);
+        (scene.tones, scene.frame_accent, scene.dark_paper) = (old, old.accent, dark);
+        let a = kaca_desk::render(canvas, |c| paint::draw(c, res, &scene));
+        (scene.tones, scene.frame_accent, scene.dark_paper) = new;
+        let b = kaca_desk::render(canvas, |c| paint::draw(c, res, &scene))?;
+        let a = a?;
+        let mut out = vec![0u8; b.len()];
+        crate::ui::glass_fade::blend_premul(&a, &b, t, &mut out);
+        Some(out)
+    });
+    let painted = canvas.paint_with(w.hwnd, origin, 0.0, alpha, |c| match &blended {
+        Some(px) => kaca_desk::draw_pixels(c, px),
+        None => paint::draw(c, res, &scene),
+    });
+    if painted.is_ok() {
         w.alpha_shown = alpha;
+    }
+}
+
+// ------------------------------------------------------------------ Kaca
+
+/// A Kaca note that can be measured: shown and placed.
+fn measurable(w: &Win) -> bool {
+    w.sticky.paper == Paper::Kaca && w.shown && !w.away && !w.note.is_empty()
+}
+
+/// Note `w` as a measuring target, and the windows over or under its paper
+/// (the 1 s check's signature). A tucked note is measured over its window.
+fn kaca_target(w: &Win) -> (KacaTarget, Vec<(isize, Rect)>) {
+    let k = w.scale;
+    let (ox, oy) = w.origin();
+    let size = canvas_px(&w.view, w.sticky.rolled, k, w.margins());
+    let window_px = Rect::new(ox, oy, size.0, size.1);
+    let paper_px = if w.sticky.tuck.is_some() {
+        window_px
+    } else {
+        let h = (shown_h(w.view.h, w.sticky.rolled) * k).round() as i32;
+        Rect::new(w.note.x, w.note.y, w.note.w, h)
+    };
+    let (above, below) = kaca_desk::windows_around(w.hwnd);
+    let (covered, sig) = kaca_desk::look_around(paper_px, &above, &below);
+    let target = KacaTarget {
+        id: w.id.clone(),
+        hwnd: w.hwnd,
+        paper_px,
+        window_px,
+        scale: k,
+        covered,
+    };
+    (target, sig)
+}
+
+/// Queues a Kaca measure for note `i`, run once the handler is done
+/// (`WM_KACA`): `moved` for a drag, resize, roll or tuck that ended,
+/// otherwise a refresh (a note shown, hidden or switched paper).
+fn kaca_later(s: &mut State, i: usize, moved: bool) {
+    let w = &s.wins[i];
+    if moved {
+        if w.sticky.paper != Paper::Kaca {
+            return;
+        }
+        s.kaca_moved.push(w.id.clone());
+    } else {
+        s.kaca_refresh = true;
+    }
+    unsafe {
+        let _ = PostMessageW(Some(w.hwnd), WM_KACA, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// `WM_KACA`: the measures the handlers queued.
+fn kaca_run() {
+    let (moved, refresh) = with(|s| (std::mem::take(&mut s.kaca_moved), std::mem::take(&mut s.kaca_refresh)))
+        .unwrap_or_default();
+    if refresh {
+        kaca_refresh();
+    }
+    if !moved.is_empty() {
+        kaca_measure(Why::MoveEnd, |w| moved.contains(&w.id), Instant::now());
+    }
+}
+
+/// The desk follows the notes: what is no longer a shown Kaca note is
+/// forgotten, and one shown (or switched to Kaca) is measured.
+fn kaca_refresh() {
+    let fresh: Vec<String> = with(|s| {
+        let State { wins, desk, .. } = s;
+        let shown: Vec<&str> = wins.iter().filter(|w| measurable(w)).map(|w| w.id.as_str()).collect();
+        if shown.is_empty() && desk.is_none() {
+            return Vec::new();
+        }
+        let desk = desk.get_or_insert_with(KacaDesk::new);
+        for id in desk.ids() {
+            if !shown.contains(&id.as_str()) {
+                desk.forget(&id);
+            }
+        }
+        shown.into_iter().filter(|id| !desk.knows(id)).map(str::to_owned).collect()
+    })
+    .unwrap_or_default();
+    if !fresh.is_empty() {
+        kaca_measure(Why::Shown, |w| fresh.contains(&w.id), Instant::now());
+    }
+}
+
+/// Measures the shown Kaca notes `pick` says yes to, for `why`. The desk is
+/// out of the state while it grabs: the grab's affinity changes may send
+/// the notes messages.
+fn kaca_measure(why: Why, pick: impl Fn(&Win) -> bool, now: Instant) {
+    let job = with(|s| {
+        let targets: Vec<KacaTarget> =
+            s.wins.iter().filter(|w| measurable(w) && pick(w)).map(|w| kaca_target(w).0).collect();
+        if targets.is_empty() {
+            return None;
+        }
+        let mut desk = s.desk.take().unwrap_or_else(KacaDesk::new);
+        desk.set_animate(s.animate);
+        Some((desk, targets))
+    })
+    .flatten();
+    let Some((mut desk, targets)) = job else { return };
+    let changed = desk.measure(why, &targets, now);
+    let fading = desk.moving(now);
+    let _ = with(|s| {
+        s.desk = Some(desk);
+        for w in &mut s.wins {
+            if changed.contains(&w.id) {
+                w.dirty = true;
+            }
+        }
+        if fading {
+            push(s, WidgetEvent::NeedsClock);
+        }
+    });
+    flush_dirty();
+}
+
+/// Whether note `id` on `paper` is drawn as a dark paper (the text colours
+/// have their lighter variants there): Gelap, or Kaca as smoke.
+fn dark_paper(desk: &KacaDesk, id: &str, paper: Paper) -> bool {
+    match paper {
+        Paper::Kaca => kaca::is_dark(&desk.look(id)),
+        p => p == Paper::Gelap,
     }
 }
 
@@ -2092,6 +2322,9 @@ const SC_KEYMENU: u32 = 0xF100;
 /// Private to the note windows: leave editing (posted from inside the EDIT's
 /// own handlers, which must not destroy it themselves).
 const WM_END_EDIT: u32 = WM_APP + 1;
+/// Private to the note windows: run the Kaca measures a handler queued
+/// (`kaca_later`), outside its borrow of the state.
+const WM_KACA: u32 = WM_APP + 3;
 use crate::widgets::image_io::WM_NOTE_IMPORT;
 
 fn lo(l: LPARAM) -> i32 {
@@ -2264,6 +2497,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_NOTE_IMPORT => {
             import_done(hwnd, lparam);
+            return LRESULT(0);
+        }
+        WM_KACA => {
+            kaca_run();
             return LRESULT(0);
         }
         WM_DESTROY => {
@@ -3492,7 +3729,7 @@ fn open_marker_pop(hwnd: HWND) {
             fmt_pop::MarkerState {
                 hl: st.hl,
                 fg: st.fg,
-                dark_paper: w.sticky.paper == Paper::Gelap,
+                dark_paper: dark_paper(s.desk.get_or_insert_with(KacaDesk::new), &w.id, w.sticky.paper),
             },
             s.lang,
         ))
@@ -3995,6 +4232,7 @@ fn toggle_rolled(hwnd: HWND) {
         s.wins[i].scroll = 0.0;
         relayout(s, i);
         s.wins[i].dirty = true;
+        kaca_later(s, i, true);
         let id = s.wins[i].id.clone();
         push(s, WidgetEvent::Rolled { id, on });
         touch(s, i);
@@ -4008,6 +4246,7 @@ fn set_paper(hwnd: HWND, paper: Paper) {
         let i = idx_of(s, hwnd)?;
         s.wins[i].sticky.paper = paper;
         s.wins[i].dirty = true;
+        kaca_later(s, i, false);
         let id = s.wins[i].id.clone();
         push(s, WidgetEvent::Paper { id, paper });
         touch(s, i);
@@ -4659,6 +4898,7 @@ fn set_tuck(s: &mut State, i: usize, edge: Option<Edge>) {
     }
     touch(s, i);
     tuck_settle(s, i);
+    kaca_later(s, i, true);
 }
 
 // ------------------------------------------------------------------ dragging
@@ -4744,6 +4984,9 @@ fn finish_drag(s: &mut State, i: usize, release: bool) {
     let w = &mut s.wins[i];
     w.pointer_in = target_at(w, d.last.0, d.last.1) != Target::Outside;
     tuck_settle(s, i);
+    if d.moved {
+        kaca_later(s, i, true);
+    }
     flush_dirty_in(s);
 }
 
@@ -5316,6 +5559,37 @@ mod tests {
             updated: 1,
             sticky: Some(sticky("A", rect)),
         }
+    }
+
+    thread_local! {
+        static KACA_GRABS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn counting_grab(_: Rect, _: &[HWND]) -> Option<crate::capture::win::Frozen> {
+        KACA_GRABS.with(|c| c.set(c.get() + 1));
+        None
+    }
+
+    #[test]
+    fn kaca_tick_is_free_without_kaca() {
+        let displays = vec![display("A", 0, true, 96)];
+        let notes = vec![note("n1", DipRect::new(400.0, 200.0, 240.0, 208.0))];
+        let mut host = WidgetHost::new(HWND::default());
+        host.sync(&ctx(&notes, &displays));
+        // The window stays hidden; the note counts as shown for the check.
+        let _ = with(|s| {
+            s.desk = Some(KacaDesk::with_grab(counting_grab, |r| r));
+            s.wins[0].shown = true;
+        });
+        KACA_GRABS.with(|c| c.set(0));
+        let now = Instant::now();
+        for k in 0..5 {
+            host.kaca_tick(now + std::time::Duration::from_secs(3 * k));
+        }
+        host.kaca_display_changed();
+        assert_eq!(KACA_GRABS.with(std::cell::Cell::get), 0, "no grab without a Kaca note");
+        assert!(with(|s| !s.desk.as_ref().is_some_and(|d| d.knows("n1"))).unwrap());
+        host.shutdown();
     }
 
     #[test]

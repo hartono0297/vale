@@ -334,36 +334,70 @@ fn must_exclude(before: u32) -> bool {
 /// when the affinity cannot be read or set (the window is never hidden
 /// instead: it would flash) or GDI fails.
 pub fn grab_region(rect: Rect, hide: HWND) -> Option<Frozen> {
+    grab_region_hiding(rect, &[hide])
+}
+
+/// Runs `grab` with each of `hide` excluded from capture: one already
+/// excluded is left alone, the others are set, then one compositor frame
+/// (`flush`) lets it hold. Every window that was set is put back to exactly
+/// what `read` gave, whatever `grab` returns. `None`, with nothing touched,
+/// when an affinity cannot be read; `None` when one cannot be set (those
+/// already set are put back).
+fn with_hidden<T>(
+    hide: &[HWND],
+    read: impl Fn(HWND) -> Option<u32>,
+    mut set: impl FnMut(HWND, u32) -> bool,
+    flush: impl FnOnce(),
+    grab: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    let before: Vec<u32> = hide.iter().map(|&h| read(h)).collect::<Option<_>>()?;
+    let mut excluded = Vec::new();
+    let mut refused = false;
+    for (&h, &b) in hide.iter().zip(&before) {
+        if must_exclude(b) {
+            if !set(h, WDA_EXCLUDEFROMCAPTURE.0) {
+                refused = true;
+                break;
+            }
+            excluded.push((h, b));
+        }
+    }
+    let out = if refused {
+        None
+    } else {
+        if !excluded.is_empty() {
+            flush();
+        }
+        grab()
+    };
+    for (h, b) in excluded {
+        set(h, affinity_after(b));
+    }
+    out
+}
+
+/// `grab_region` with several windows left out of the shot (the Kaca
+/// widgets due on one monitor), each restored to what it was.
+pub fn grab_region_hiding(rect: Rect, hide: &[HWND]) -> Option<Frozen> {
     let area = rect.intersect(&virtual_screen());
     if area.is_empty() {
         return None;
     }
     let (w, h) = (area.w as usize, area.h as usize);
     let mut bgra = vec![0u8; w * h * 4];
-    let mut before = 0u32;
-    let mut excluded = false;
-    unsafe {
-        if !hide.is_invalid() {
-            // An unreadable affinity cannot be put back; leave the window alone.
-            if GetWindowDisplayAffinity(hide, &mut before).is_err() {
-                return None;
-            }
-            if must_exclude(before) {
-                if SetWindowDisplayAffinity(hide, WDA_EXCLUDEFROMCAPTURE).is_err() {
-                    return None;
-                }
-                excluded = true;
-                let _ = DwmFlush();
-            }
-        }
-        let ok = blit_region(area, &mut bgra);
-        if excluded {
-            let _ = SetWindowDisplayAffinity(hide, WINDOW_DISPLAY_AFFINITY(affinity_after(before)));
-        }
-        if !ok {
-            return None;
-        }
-    }
+    let hide: Vec<HWND> = hide.iter().copied().filter(|h| !h.is_invalid()).collect();
+    with_hidden(
+        &hide,
+        |h| {
+            let mut now = 0u32;
+            unsafe { GetWindowDisplayAffinity(h, &mut now) }.ok().map(|()| now)
+        },
+        |h, v| unsafe { SetWindowDisplayAffinity(h, WINDOW_DISPLAY_AFFINITY(v)) }.is_ok(),
+        || unsafe {
+            let _ = DwmFlush();
+        },
+        || unsafe { blit_region(area, &mut bgra) }.then_some(()),
+    )?;
     for px in bgra.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
@@ -703,6 +737,54 @@ mod tests {
     fn an_excluded_window_is_left_as_it_is() {
         assert!(!must_exclude(WDA_EXCLUDEFROMCAPTURE.0));
         assert!(must_exclude(WDA_NONE.0));
+    }
+
+    #[test]
+    fn affinity_restored_after_failed_grab() {
+        use std::cell::RefCell;
+        let (a, b) = (HWND(1 as *mut c_void), HWND(2 as *mut c_void));
+        let read = [(a, WDA_EXCLUDEFROMCAPTURE.0), (b, WDA_NONE.0)];
+        let now = RefCell::new(read.to_vec());
+        let sets = RefCell::new(Vec::new());
+        let flushed = RefCell::new(0);
+        let got: Option<()> = with_hidden(
+            &[a, b],
+            |h| now.borrow().iter().find(|(w, _)| *w == h).map(|(_, v)| *v),
+            |h, v| {
+                sets.borrow_mut().push((h, v));
+                if let Some(slot) = now.borrow_mut().iter_mut().find(|(w, _)| *w == h) {
+                    slot.1 = v;
+                }
+                true
+            },
+            || *flushed.borrow_mut() += 1,
+            // GDI failed half-way.
+            || None,
+        );
+        assert!(got.is_none());
+        // Only the window that was not excluded is set, and put back.
+        assert_eq!(*sets.borrow(), vec![(b, WDA_EXCLUDEFROMCAPTURE.0), (b, WDA_NONE.0)]);
+        assert_eq!(*now.borrow(), read.to_vec(), "both end exactly as read");
+        assert_eq!(*flushed.borrow(), 1, "one DWM frame for the change");
+        // A window whose affinity cannot be read: nothing is touched.
+        let sets = RefCell::new(Vec::new());
+        let got = with_hidden(
+            &[b, a],
+            |h| (h == b).then_some(WDA_NONE.0),
+            |h, v| {
+                sets.borrow_mut().push((h, v));
+                true
+            },
+            || {},
+            || Some(()),
+        );
+        assert!(got.is_none());
+        assert!(sets.borrow().is_empty());
+        // Every window already excluded: no change and no frame to wait for.
+        let mut waited = false;
+        let got = with_hidden(&[a], |_| Some(WDA_EXCLUDEFROMCAPTURE.0), |_, _| true, || waited = true, || Some(7));
+        assert_eq!(got, Some(7));
+        assert!(!waited);
     }
 
     #[test]

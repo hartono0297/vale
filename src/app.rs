@@ -6885,6 +6885,9 @@ impl App {
                 self.widgets_mood_tick();
                 // The countdown labels, their fullscreen check and notices.
                 self.countdown_tick();
+                // Kaca notes and cards: measured when the windows round them
+                // changed; free without one.
+                self.widgets_kaca_tick(Instant::now());
                 self.check_editor();
                 // A focus lost without its message must not pin the panel.
                 if self.state.cli_focused() && !self.cli_has_keyboard() {
@@ -7228,6 +7231,7 @@ impl App {
                 ..self.glass_env
             };
             self.set_glass_env(env);
+            self.widgets_kaca_system();
         }
         if low != self.bata.brain.battery_low || saver != self.bata.energy_saver {
             self.bata.brain.battery_low = low;
@@ -12017,6 +12021,8 @@ fn reposition() {
         app.sync_settings();
         // The desktop notes follow their monitors.
         app.widgets_displays();
+        // Kaca widgets measure what lies behind them there.
+        app.widgets_kaca_display();
     });
 }
 
@@ -12465,6 +12471,8 @@ unsafe extern "system" fn wnd_proc(
                                     ..app.glass_env
                                 };
                                 app.set_glass_env(env);
+                                // Kaca widgets too.
+                                app.widgets_kaca_system();
                             });
                         }
                     }

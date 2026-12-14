@@ -3,7 +3,8 @@
 //! `%APPDATA%`, never the real config). The first time, or with the argument
 //! `reset`, it seeds the mockup's five cards relative to now: twelve days
 //! ahead, five hours ahead, today without a time, three days past and twenty
-//! days ahead. After that the file keeps what was moved, pinned and edited.
+//! days ahead, and a Kaca card a week ahead, pinned so it sits over windows.
+//! After that the file keeps what was moved, pinned and edited.
 //!
 //! Everything is live: drag, pin, "Ubah..." or a double click opens the
 //! editor, and "Hapus" deletes. A 1 s timer of its own keeps the labels; there
@@ -69,7 +70,8 @@ fn store_path() -> PathBuf {
         .join("countdowns.json")
 }
 
-/// The mockup's five cards at `now`, in a row on the primary monitor.
+/// The mockup's five cards and a Kaca one at `now`, in a row on the primary
+/// monitor.
 pub fn seed(now: NaiveDateTime) -> Vec<Countdown> {
     let today = now.date();
     // Five and a half hours from now, up to the whole minute, so it reads
@@ -83,6 +85,7 @@ pub fn seed(now: NaiveDateTime) -> Vec<Countdown> {
         ("Ulang tahun Ibu", today, None, Paper::Terakota),
         ("Libur Natal", today - Days::new(3), None, Paper::Laut),
         ("Tahun baru", today + Days::new(20), None, Paper::Gelap),
+        ("Pindahan", today + Days::new(7), None, Paper::Kaca),
     ];
     cards
         .into_iter()
@@ -94,6 +97,7 @@ pub fn seed(now: NaiveDateTime) -> Vec<Countdown> {
             paper,
             x: 24.0 + i as f32 * (CARD_W + 20.0),
             y: 96.0,
+            pinned: paper == Paper::Kaca,
             ..Countdown::fresh(format!("demo-{}", i + 1), today)
         })
         .collect()
@@ -315,6 +319,7 @@ mod tests {
             ("Hari ini!", "tepat hari H", Phase::Today),
             ("3", "hari lewat", Phase::Past),
             ("20", "hari lagi", Phase::Ahead),
+            ("7", "hari lagi", Phase::Ahead),
         ];
         let want: Vec<(String, String, Phase)> =
             want.iter().map(|(n, u, p)| (n.to_string(), u.to_string(), *p)).collect();

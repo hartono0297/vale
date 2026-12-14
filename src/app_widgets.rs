@@ -72,6 +72,11 @@ impl App {
         if self.widgets.host.is_none() {
             self.widgets.host = Some(WidgetHost::new(self.hwnd));
         }
+        // Kaca knows the solid fallback before the first note is measured.
+        let fallback = self.widgets_kaca_fallback();
+        if let Some(host) = self.widgets.host.as_mut() {
+            host.kaca_system_changed(fallback);
+        }
         // A stack shows the sheet whose reminder is overdue.
         if settle(&mut self.notes, Local::now().timestamp(), true) {
             self.arm_widget_save();
@@ -152,11 +157,54 @@ impl App {
     }
 
     /// The theme, the language or Windows' colours changed: draw every note.
+    /// Kaca notes and cards follow the solid fallback and, as on every
+    /// `WM_SETTINGCHANGE` (the wallpaper too), are measured again.
     pub(super) fn widgets_restyle(&mut self) {
         if let Some(host) = self.widgets.host.as_mut() {
             host.restyle();
         }
         crate::widgets::list_win::restyle();
+        self.widgets_kaca_system();
+    }
+
+    /// Kaca widgets draw as a solid paper while transparency effects are off,
+    /// high contrast is on or battery saver is on. A failed capture and live
+    /// presentation are the island's own and do not count.
+    pub(super) fn widgets_kaca_fallback(&self) -> bool {
+        crate::ui::glass_policy::Env {
+            capture_failed: false,
+            live: false,
+            ..self.glass_env
+        }
+        .fallback()
+    }
+
+    /// The fallback may have turned (or the wallpaper changed): both hosts'
+    /// Kaca widgets follow it and are measured again.
+    pub(super) fn widgets_kaca_system(&mut self) {
+        let fallback = self.widgets_kaca_fallback();
+        if let Some(host) = self.widgets.host.as_mut() {
+            host.kaca_system_changed(fallback);
+        }
+        self.countdown_kaca_system(fallback);
+    }
+
+    /// The 1 s system tick: Kaca widgets whose surroundings changed are
+    /// measured; nothing at all without one.
+    pub(super) fn widgets_kaca_tick(&mut self, now: Instant) {
+        if let Some(host) = self.widgets.host.as_mut() {
+            host.kaca_tick(now);
+        }
+        self.countdown_kaca_tick(now);
+    }
+
+    /// A display or DPI change: the Kaca widgets are measured again where
+    /// they are now.
+    pub(super) fn widgets_kaca_display(&mut self) {
+        if let Some(host) = self.widgets.host.as_mut() {
+            host.kaca_display_changed();
+        }
+        self.countdown_kaca_display();
     }
 
     /// `TaskbarCreated`: the shell is new, the notes are owned by it again.
