@@ -29,6 +29,22 @@ pub struct Entry {
 /// Newest first. Add the entry for a version before bumping it.
 pub static ENTRIES: &[Entry] = &[
     Entry {
+        version: "5.10.0",
+        id: &[
+            "Widget baru: Hitung mundur. Tekan (+) di Pengaturan → Widget untuk membuat kartunya.",
+            "Kartu menghitung hari ke tanggal pilihanmu, dan notch memberi tahu saat harinya tiba.",
+            "Kertas baru untuk catatan tempel dan kartu: Kaca, blur langsung dari layar di belakangnya.",
+            "Kaca berasap di latar gelap, buram putih di latar terang, dan tetap masuk screenshot.",
+        ],
+        en: &[
+            "A new widget: Countdown. Press (+) in Settings → Widgets to make a card.",
+            "Cards count the days to a date you pick, and the notch tells you when it arrives.",
+            "A new paper for sticky notes and cards: Glass, a live blur of the screen behind it.",
+            "Glass turns smoky on a dark background, frosted on a light one, and stays in screenshots.",
+        ],
+        go: &[],
+    },
+    Entry {
         version: "5.9.1",
         id: &[
             "Klik kanan kartu Clipboard untuk melihat gambar atau teksnya secara utuh di panel.",
