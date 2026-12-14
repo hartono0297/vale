@@ -556,3 +556,14 @@ No new crate or `windows` feature.
 | 82a8730 (after the merge) | 6,648,320 (+78,336, +76.5 KiB, +1.19 %) |
 
 No new crate or `windows` feature.
+
+## Kaca widget paper (2026-12-14)
+
+`cargo build --release --locked`, same target dir, [[kaca-widget]]:
+
+| Build | Bytes |
+|---|---|
+| 5ea3351 (the code on `main` before; 82a8730's code) | 6,648,320 |
+| bb2fe29 (after the merge) | 6,721,536 (+73,216, +71.5 KiB, +1.10 %) |
+
+No new crate or `windows` feature.

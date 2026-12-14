@@ -1348,3 +1348,11 @@ a mouse; the look of bold on Tangan.
 "Hitung mundur" cards live in `src/widgets/countdown/` with their own host;
 this host was not changed. They share Tampilkan widget, Lapisan, Saat layar
 penuh and Kunci posisi, and snap to the notes. See [[countdown-widget]].
+
+## Kaca, the seventh paper (2026-12-14)
+
+`Paper::Kaca` is a live glass paper for notes and countdown cards: Windows'
+blur behind the paper, frost or smoke by the backdrop, no drop shadow. A Kaca
+window presents through a shared composition device instead of
+`UpdateLayeredWindow`, and is re-created when its paper switches. Every other
+paper presents exactly as before. See [[kaca-widget]].

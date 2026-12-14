@@ -352,3 +352,9 @@ Demo: `$env:DI_NOTCH_FILL="glass"` with `--demo`, which exists only in
 
   They read fine but look less like glass. This was noted in the live check
   on 2026-12-03 and has not been decided yet.
+
+## The widgets' Kaca (2026-12-14)
+
+Sticky notes and countdown cards got a Kaca paper with the same maths
+([[kaca-widget]]). `ui/live.rs` now has a shareable `LiveDevice`; the island
+still makes its own through `Live::new`, and its behaviour did not change.
