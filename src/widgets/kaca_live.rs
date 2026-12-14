@@ -63,6 +63,12 @@ pub fn alive() -> bool {
     DEVICE.with(|d| d.borrow().strong_count() > 0)
 }
 
+/// As if the windows were last drawn on an older GPU of the device.
+#[cfg(test)]
+pub fn pretend_gpu_replaced() {
+    SEEN.with(|s| s.set(s.get().wrapping_sub(1)));
+}
+
 /// `DI_FORCE_CLASSIC=1`: every widget presents layered. Read once.
 pub fn force_classic() -> bool {
     static FORCE: OnceLock<bool> = OnceLock::new();
@@ -290,7 +296,8 @@ impl Presenter {
 impl Drop for Presenter {
     fn drop(&mut self) {
         let me = self.hwnd.0 as isize;
-        WINDOWS.with(|w| w.borrow_mut().retain(|&h| h != me));
+        // `try_with`: a presenter dropped as the thread ends may outlive the list.
+        let _ = WINDOWS.try_with(|w| w.borrow_mut().retain(|&h| h != me));
     }
 }
 

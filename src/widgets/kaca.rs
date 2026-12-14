@@ -114,6 +114,15 @@ pub fn kaca_tones(look: &KacaLook, island: &Palette, accent: Accent) -> Tones {
     }
 }
 
+/// A text colour `rgb` on `t`: on glass, pulled toward the ink until it
+/// keeps 4.5:1 on the fill and the ruling; on any other paper, as it is.
+pub fn text_rgb(rgb: u32, t: &Tones) -> u32 {
+    if t.glass.is_none() {
+        return rgb;
+    }
+    pull(rgb, t.body, &[t.fill, t.line], TEXT_MIN)
+}
+
 /// Smoke glass carries light text, like a dark paper.
 pub fn is_dark(look: &KacaLook) -> bool {
     look.polarity == Polarity::Smoke
@@ -243,6 +252,47 @@ mod tests {
                         let far = mix(other, g.tint_rgb, look.tint);
                         assert_reads(&t, far, &format!("far extreme, {what}"));
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn coloured_text_reads_on_any_kaca() {
+        use crate::widgets::styles::{fg_rgb, Fg};
+        for s in surfaces() {
+            for &accent in Accent::ALL {
+                let pal = island(accent, s);
+                let frost = KacaLook { polarity: Polarity::Frost, ..unmeasured() };
+                let mut looks = vec![unmeasured(), frost];
+                for e in BACKDROPS {
+                    for held in [None, Some(Polarity::Smoke), Some(Polarity::Frost)] {
+                        looks.push(look_from(e, pal.surface, held));
+                    }
+                }
+                for look in looks {
+                    let t = kaca_tones(&look, &pal, accent);
+                    for f in [Fg::Merah, Fg::Biru, Fg::Hijau] {
+                        let c = text_rgb(fg_rgb(f, is_dark(&look)), &t);
+                        let what = format!("{f:?} {c:06X}, {look:?}, {s:?}, {accent:?}");
+                        let (on_fill, on_line) = (contrast(c, t.fill), contrast(c, t.line));
+                        assert!(on_fill >= 4.5, "on the fill {:06X}: {on_fill:.2}:1, {what}", t.fill);
+                        assert!(on_line >= 4.5, "on the ruling {:06X}: {on_line:.2}:1, {what}", t.line);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn coloured_text_keeps_its_colour_off_kaca() {
+        use crate::widgets::styles::{fg_rgb, Fg};
+        let pal = island(Accent::Sage, Surface::Espresso);
+        for paper in Paper::ALL.into_iter().filter(|p| *p != Paper::Kaca) {
+            let t = crate::widgets::sticky::tones(paper, &pal, Accent::Sage);
+            for f in [Fg::Merah, Fg::Biru, Fg::Hijau] {
+                for dark in [false, true] {
+                    assert_eq!(text_rgb(fg_rgb(f, dark), &t), fg_rgb(f, dark), "{paper:?}");
                 }
             }
         }

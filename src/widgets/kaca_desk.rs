@@ -13,7 +13,8 @@ use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GW_HWNDPREV, GetWindow, GetWindowRect, IsIconic, IsWindowVisible,
+    GW_HWNDNEXT, GWL_EXSTYLE, GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible,
+    WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 use windows::core::Interface;
 
@@ -45,8 +46,10 @@ pub struct KacaTarget {
 pub type Grab = fn(Rect, &[HWND]) -> Option<Frozen>;
 /// The monitor (px) a window rect is on.
 pub type MonitorOf = fn(Rect) -> Rect;
-/// The shown windows above and below a window (`windows_around`).
-pub type Walk = fn(HWND) -> (Vec<(isize, Rect)>, Vec<(isize, Rect)>);
+/// The top-level windows, top first, each with its rect (px) when it shows.
+pub type ZOrder = Vec<(isize, Option<Rect>)>;
+/// One pass over the z-order (`z_order`).
+pub type Walk = fn() -> ZOrder;
 
 /// The notch's dead-band: a re-measure redraws only past these.
 const TINT_BAND: f32 = 0.02;
@@ -133,10 +136,10 @@ fn no_grab(_: Rect, _: &[HWND]) -> Option<Frozen> {
     None
 }
 
-/// Tests see no other windows.
+/// Tests see no windows.
 #[cfg(test)]
-fn no_windows(_: HWND) -> (Vec<(isize, Rect)>, Vec<(isize, Rect)>) {
-    (Vec::new(), Vec::new())
+fn no_windows() -> ZOrder {
+    Vec::new()
 }
 
 impl KacaDesk {
@@ -150,7 +153,7 @@ impl KacaDesk {
 
     pub fn with_grab(grab: Grab, monitor_of: MonitorOf) -> KacaDesk {
         #[cfg(not(test))]
-        let walk: Walk = windows_around;
+        let walk: Walk = z_order;
         #[cfg(test)]
         let walk: Walk = no_windows;
         let t = crate::theme::current();
@@ -171,12 +174,9 @@ impl KacaDesk {
         self.walk = walk;
     }
 
-    /// Whether a window above (other than the `island`) covers `paper`, and
-    /// the signature of the windows round it (`look_around`), for the widget
-    /// window `hwnd`.
-    pub fn around(&self, hwnd: HWND, island: HWND, paper: Rect) -> (bool, Vec<(isize, Rect)>) {
-        let (above, below) = (self.walk)(hwnd);
-        look_around(paper, island.0 as isize, &above, &below)
+    /// The z-order now: one pass serves every widget of a check.
+    pub fn z_order(&self) -> ZOrder {
+        (self.walk)()
     }
 
     /// The island surface changed: every look is made again from what was
@@ -442,31 +442,55 @@ pub fn look_around(
     (covered, sig)
 }
 
-/// The windows above and below `hwnd` in the z-order that show: visible, not
-/// cloaked, not minimised, with their rects (px, the visible frame).
-#[cfg_attr(test, allow(dead_code))]
-pub fn windows_around(hwnd: HWND) -> (Vec<(isize, Rect)>, Vec<(isize, Rect)>) {
-    let walk = |dir| {
-        let mut out = Vec::new();
-        let mut at = hwnd;
-        while let Ok(next) = unsafe { GetWindow(at, dir) } {
-            if next.is_invalid() {
-                break;
-            }
-            at = next;
-            if let Some(r) = shown_rect(at) {
-                out.push((at.0 as isize, apparent(at.0 as isize, r)));
-            }
-        }
-        out
+/// Whether a window above (other than the `island`) covers `paper`, and
+/// the signature of the windows round it (`look_around`), for the widget
+/// window `hwnd` in `order`.
+pub fn around(order: &[(isize, Option<Rect>)], hwnd: HWND, island: HWND, paper: Rect) -> (bool, Vec<(isize, Rect)>) {
+    let (above, below) = split(order, hwnd.0 as isize);
+    look_around(paper, island.0 as isize, &above, &below)
+}
+
+/// The windows that show above and below `hwnd` in `order`, as much of each
+/// as can hide a backdrop (`apparent`). Nothing round a window not in it.
+fn split(order: &[(isize, Option<Rect>)], hwnd: isize) -> (Vec<(isize, Rect)>, Vec<(isize, Rect)>) {
+    let Some(at) = order.iter().position(|(h, _)| *h == hwnd) else {
+        return (Vec::new(), Vec::new());
     };
-    (walk(GW_HWNDPREV), walk(GW_HWNDNEXT))
+    let shown = |part: &[(isize, Option<Rect>)]| part.iter().filter_map(|(h, r)| r.map(|r| (*h, apparent(*h, r)))).collect();
+    (shown(&order[..at]), shown(&order[at + 1..]))
+}
+
+/// Every top-level window, top first, with its rect when it shows: visible,
+/// not cloaked, not minimised, not a click-through overlay (px, the visible
+/// frame).
+#[cfg_attr(test, allow(dead_code))]
+pub fn z_order() -> ZOrder {
+    let mut out = Vec::new();
+    let mut at = unsafe { GetTopWindow(None) };
+    while let Ok(h) = at {
+        if h.is_invalid() {
+            break;
+        }
+        out.push((h.0 as isize, shown_rect(h)));
+        at = unsafe { GetWindow(h, GW_HWNDNEXT) };
+    }
+    out
+}
+
+/// A layered window that lets clicks through (`WS_EX_TRANSPARENT`): a GPU or
+/// game overlay, a screen dimmer. It does not count as over a widget.
+fn click_through(ex_style: u32) -> bool {
+    let both = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+    ex_style & both == both
 }
 
 #[cfg_attr(test, allow(dead_code))]
 fn shown_rect(hwnd: HWND) -> Option<Rect> {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        if click_through(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32) {
             return None;
         }
         let mut cloaked = 0u32;
@@ -961,6 +985,25 @@ mod tests {
         assert!(look_around(paper, 0, &[(4243, apparent(4243, near))], &[]).0);
         set_inset(HWND(4242 as *mut _), None);
         assert_eq!(apparent(4242, near), near, "cleared with its window");
+    }
+
+    #[test]
+    fn one_z_order_splits_round_each_widget() {
+        let r = |x: i32| Rect::new(x, 0, 10, 10);
+        // Top first: 1 shows, 2 does not, the widget 5, then 3.
+        let order = vec![(1, Some(r(1))), (2, None), (5, Some(r(5))), (3, Some(r(3)))];
+        assert_eq!(split(&order, 5), (vec![(1, r(1))], vec![(3, r(3))]));
+        assert_eq!(split(&order, 1), (vec![], vec![(5, r(5)), (3, r(3))]));
+        assert_eq!(split(&order, 9), (vec![], vec![]), "a window not in it has nothing round it");
+    }
+
+    #[test]
+    fn a_click_through_overlay_hides_nothing() {
+        use windows::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT};
+        assert!(click_through(WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_TOPMOST.0));
+        assert!(!click_through(WS_EX_LAYERED.0), "a layered window that takes clicks");
+        assert!(!click_through(WS_EX_TRANSPARENT.0), "transparent alone is not see-through");
+        assert!(!click_through(0));
     }
 
     #[test]

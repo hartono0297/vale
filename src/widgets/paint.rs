@@ -40,7 +40,7 @@ use crate::ui::icons::{Icon, IconSet};
 use crate::ui::robot::{Expr, Pose, RobotPainter};
 use crate::widgets::art::{self, Piece};
 use crate::widgets::checklist::{self, Line};
-use crate::widgets::kaca::{GlassFill, KacaBackdrop};
+use crate::widgets::kaca::{self, GlassFill, KacaBackdrop};
 use crate::widgets::snap::Edges;
 use crate::widgets::sticky::{
     Deco, DipRect, NoteFont, Pattern, ROLLED_H, Stamp, TextSize, Tones, chip_tones, tangan_family,
@@ -2084,7 +2084,7 @@ fn draw_body(
             for r in styles::slice(s.styles, line.raw.content_start(), line.raw.end) {
                 let rgb = match (r.style.hl, r.style.fg) {
                     (Some(_), _) => Some(styles::HL_INK),
-                    (None, Some(f)) => Some(styles::fg_rgb(f, s.dark_paper)),
+                    (None, Some(f)) => Some(kaca::text_rgb(styles::fg_rgb(f, s.dark_paper), &s.tones)),
                     (None, None) => None,
                 };
                 if let Some(eff) = rgb.and_then(&mut effect) {

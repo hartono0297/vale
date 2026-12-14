@@ -358,25 +358,28 @@ impl CountdownHost {
     }
 
     /// The 1 s system tick: for each shown Kaca card, the windows over or
-    /// under it; a change measures it (`Why::WindowsChanged`, at most once
-    /// per `MIN_GAP`). With no Kaca card shown this does nothing at all.
+    /// under it (one pass over the z-order for all of them); a change
+    /// measures it (`Why::WindowsChanged`, at most once per `MIN_GAP`). With
+    /// no Kaca card shown this does nothing at all.
     pub fn kaca_tick(&mut self, now: Instant) {
-        let due: Vec<String> = with(|s| {
+        let due: Vec<KacaTarget> = with(|s| {
             let State { cards, desk, owner, .. } = s;
             let Some(desk) = desk.as_mut() else { return Vec::new() };
-            cards
-                .iter()
-                .filter(|c| measurable(c))
+            let shown: Vec<&Card> = cards.iter().filter(|c| measurable(c)).collect();
+            if shown.is_empty() {
+                return Vec::new();
+            }
+            let order = desk.z_order();
+            shown
+                .into_iter()
                 .filter_map(|c| {
-                    let (t, sig) = kaca_target(c, *owner, desk);
-                    desk.note_around(&t.id, sig).then_some(t.id)
+                    let (t, sig) = kaca_target(c, *owner, &order);
+                    desk.note_around(&t.id, sig).then_some(t)
                 })
                 .collect()
         })
         .unwrap_or_default();
-        if !due.is_empty() {
-            kaca_measure(Why::WindowsChanged, |c| due.contains(&c.c.id), now);
-        }
+        measure_targets(Why::WindowsChanged, due, now);
     }
 
     /// Transparency effects, high contrast or battery saver turned, or the
@@ -730,6 +733,18 @@ fn wants_live(s: &State, paper: Paper) -> bool {
 
 // ------------------------------------------------------------------ drawing
 
+/// A card whose paper, fallback or composition calls for the other mode
+/// gets its window made again once the handler is done (`kaca_swap`). One
+/// being dragged waits: the drag's end asks again.
+fn swap_if_due(s: &State, i: usize) {
+    let c = &s.cards[i];
+    if c.drag.is_none() && wants_live(s, c.c.paper) != c.live {
+        unsafe {
+            let _ = PostMessageW(Some(c.hwnd), WM_KACA, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn flush_dirty(s: &mut State) {
     for i in 0..s.cards.len() {
         if s.cards[i].dirty {
@@ -748,13 +763,7 @@ fn draw(s: &mut State, i: usize) {
     if s.res.is_none() {
         s.res = Res::new(s.font).ok();
     }
-    // A card whose paper, fallback or composition calls for the other mode
-    // gets its window made again once the handler is done (`kaca_swap`).
-    if wants_live(s, s.cards[i].c.paper) != s.cards[i].live {
-        unsafe {
-            let _ = PostMessageW(Some(s.cards[i].hwnd), WM_KACA, WPARAM(0), LPARAM(0));
-        }
-    }
+    swap_if_due(s, i);
     // A live card that does not show keeps no presenter, so the shared
     // device goes with the last one shown; showing it again draws it.
     if s.cards[i].live && (!s.cards[i].shown || s.cards[i].away) {
@@ -856,12 +865,12 @@ fn measurable(c: &Card) -> bool {
 
 /// Card `c` as a measuring target, and the windows over or under it (the
 /// 1 s check's signature), the `island` left out.
-fn kaca_target(c: &Card, island: HWND, desk: &KacaDesk) -> (KacaTarget, Vec<(isize, Rect)>) {
+fn kaca_target(c: &Card, island: HWND, order: &[(isize, Option<Rect>)]) -> (KacaTarget, Vec<(isize, Rect)>) {
     let k = c.scale;
     let (ox, oy) = c.origin();
     let size = (((CARD_W + 2.0 * MARGIN) * k).round() as i32, ((CARD_H + 2.0 * MARGIN) * k).round() as i32);
     let window_px = Rect::new(ox, oy, size.0, size.1);
-    let (covered, sig) = desk.around(c.hwnd, island, c.rect);
+    let (covered, sig) = kaca_desk::around(order, c.hwnd, island, c.rect);
     let target = KacaTarget {
         id: c.c.id.clone(),
         hwnd: c.hwnd,
@@ -967,23 +976,34 @@ fn kaca_refresh() {
     }
 }
 
-/// Measures the shown Kaca cards `pick` says yes to, for `why`. The desk is
-/// out of the state while it grabs. A flip that fades runs the card's
-/// `TIMER_FADE` until it is over.
+/// Measures the shown Kaca cards `pick` says yes to, for `why`.
 fn kaca_measure(why: Why, pick: impl Fn(&Card) -> bool, now: Instant) {
-    let job = with(|s| {
-        let picked: Vec<&Card> = s.cards.iter().filter(|c| measurable(c) && pick(c)).collect();
+    let targets = with(|s| {
+        let State { cards, desk, owner, .. } = s;
+        let picked: Vec<&Card> = cards.iter().filter(|c| measurable(c) && pick(c)).collect();
         if picked.is_empty() {
-            return None;
+            return Vec::new();
         }
+        let order = desk.get_or_insert_with(KacaDesk::new).z_order();
+        picked.into_iter().map(|c| kaca_target(c, *owner, &order).0).collect()
+    })
+    .unwrap_or_default();
+    measure_targets(why, targets, now);
+}
+
+/// Measures `targets` for `why`. The desk is out of the state while it
+/// grabs. A flip that fades runs the card's `TIMER_FADE` until it is over.
+fn measure_targets(why: Why, targets: Vec<KacaTarget>, now: Instant) {
+    if targets.is_empty() {
+        return;
+    }
+    let job = with(|s| {
         let mut desk = s.desk.take().unwrap_or_else(KacaDesk::new);
-        let targets: Vec<KacaTarget> = picked.into_iter().map(|c| kaca_target(c, s.owner, &desk).0).collect();
         desk.set_animate(s.animate);
         desk.set_live(!kaca_live::force_classic() && !s.live_failed);
-        Some((desk, targets))
-    })
-    .flatten();
-    let Some((mut desk, targets)) = job else { return };
+        desk
+    });
+    let Some(mut desk) = job else { return };
     let changed = desk.measure(why, &targets, now);
     let fading = desk.moving(now);
     let _ = with(|s| {
@@ -1058,6 +1078,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let _ = with(|s| {
                 let i = idx_of(s, hwnd)?;
                 s.cards[i].drag = None;
+                swap_if_due(s, i);
                 s.cards[i].armed = false;
                 let id = s.cards[i].c.id.clone();
                 push(s, CountdownEvent::Edit { id });
@@ -1336,6 +1357,7 @@ fn drag_to(s: &mut State, i: usize, cursor: (i32, i32), alt: bool) {
 /// fades when the pointer is no longer over the card. Returns the press.
 fn end_drag(s: &mut State, i: usize, at: (i32, i32)) -> Option<Drag> {
     let d = s.cards[i].drag.take()?;
+    swap_if_due(s, i);
     let c = &s.cards[i].c;
     if d.moved && d.place != (c.monitor.clone(), c.x, c.y) {
         let ev = CountdownEvent::Placed { id: c.id.clone(), monitor: c.monitor.clone(), x: c.x, y: c.y };
@@ -1562,6 +1584,40 @@ mod tests {
         assert!(!visible("c2"));
         host.shutdown();
         assert_eq!(host.count(), 0);
+    }
+
+    #[test]
+    fn a_swap_waits_for_the_drag_and_is_asked_once() {
+        use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW};
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![(card("c1", "A", 24.0, 48.0), label("12"))];
+        let mut host = CountdownHost::new(HWND::default());
+        host.sync(&ctx(&cards, &displays));
+        let hwnd = with(|s| {
+            let c = &mut s.cards[0];
+            c.drag = Some(Drag { from: (0, 0), start: c.rect, place: (String::new(), 0.0, 0.0), moved: false, on_dots: false });
+            c.c.paper = Paper::Kaca;
+            c.hwnd
+        })
+        .unwrap();
+        let posted = || {
+            let mut n = 0;
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_KACA, WM_KACA, PM_REMOVE) }.as_bool() {
+                n += 1;
+            }
+            n
+        };
+        for _ in 0..3 {
+            let _ = with(|s| {
+                s.cards[0].dirty = true;
+                flush_dirty(s);
+            });
+        }
+        assert_eq!(posted(), 0, "no swap asked for while it is dragged");
+        let _ = with(|s| end_drag(s, 0, (0, 0)));
+        assert_eq!(posted(), 1, "the drag's end asks for it");
+        host.shutdown();
     }
 
     #[test]

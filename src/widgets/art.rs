@@ -652,33 +652,8 @@ pub fn draw_clock(
 pub fn draw_kaca_swatch(rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: Rect) {
     let rad = r.w.min(r.h) / 2.0;
     let centre = Vector2::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
-    let disc = D2D1_ELLIPSE { point: centre, radiusX: rad, radiusY: rad };
+    kaca_disc(rt, brush, centre, rad);
     unsafe {
-        let stops = [
-            D2D1_GRADIENT_STOP { position: 0.0, color: color(0xFFFFFF, 1.0) },
-            D2D1_GRADIENT_STOP { position: 1.0, color: color(0xD6E2EE, 1.0) },
-        ];
-        let fill = rt
-            .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-            .and_then(|stops| {
-                rt.CreateRadialGradientBrush(
-                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: centre,
-                        gradientOriginOffset: Vector2::new(-rad * 0.4, -rad * 0.4),
-                        radiusX: rad,
-                        radiusY: rad,
-                    },
-                    None,
-                    &stops,
-                )
-            });
-        match fill {
-            Ok(fill) => rt.FillEllipse(&disc, &fill),
-            Err(_) => {
-                brush.SetColor(&color(0xEAF0F6, 1.0));
-                rt.FillEllipse(&disc, brush);
-            }
-        }
         // The crescent: an arc along the rim from the left to the top, back
         // on a flatter arc, so it is thickest at the top left.
         let inner = rad - 1.5;
@@ -714,6 +689,38 @@ pub fn draw_kaca_swatch(rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r:
         brush.SetColor(&color(INK, 0.25));
         let hair = D2D1_ELLIPSE { point: centre, radiusX: rad - 0.5, radiusY: rad - 0.5 };
         rt.DrawEllipse(&hair, brush, 1.0, None);
+    }
+}
+
+/// The swatch's disc: its light cool radial fill, lit from the top left.
+fn kaca_disc(rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, centre: Vector2, rad: f32) {
+    let disc = D2D1_ELLIPSE { point: centre, radiusX: rad, radiusY: rad };
+    unsafe {
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: color(0xFFFFFF, 1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: color(0xD6E2EE, 1.0) },
+        ];
+        let fill = rt
+            .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            .and_then(|stops| {
+                rt.CreateRadialGradientBrush(
+                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: centre,
+                        gradientOriginOffset: Vector2::new(-rad * 0.4, -rad * 0.4),
+                        radiusX: rad,
+                        radiusY: rad,
+                    },
+                    None,
+                    &stops,
+                )
+            });
+        match fill {
+            Ok(fill) => rt.FillEllipse(&disc, &fill),
+            Err(_) => {
+                brush.SetColor(&color(0xEAF0F6, 1.0));
+                rt.FillEllipse(&disc, brush);
+            }
+        }
     }
 }
 
@@ -1007,6 +1014,12 @@ mod tests {
             draw_kaca_swatch(rt, &brush, Rect { x: 0.0, y: 0.0, w: 24.0, h: 24.0 });
         })
         .expect("pixels");
+        // The same disc with its gradient alone.
+        let disc = crate::sign::raster::offscreen(24, 24, |rt, _, _| unsafe {
+            let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None).expect("brush");
+            kaca_disc(rt, &brush, Vector2::new(12.0, 12.0), 12.0);
+        })
+        .expect("pixels");
         if com {
             unsafe { CoUninitialize() };
         }
@@ -1019,8 +1032,11 @@ mod tests {
         assert_eq!(a, 255, "the middle is opaque");
         assert!(r >= 0xC8 && g >= 0xC8 && b >= r, "light and cool: {r:02X}{g:02X}{b:02X}");
         assert_eq!(at(0, 0).3, 0, "outside the disc");
-        // The crescent lights the top left; the bottom right stays cool.
+        // The crescent lights the top left past the gradient: (5, 5) lies in
+        // its thickest part. The bottom right stays cool.
         let (lit, dim) = (at(5, 5), at(18, 18));
+        let gradient = disc[(5 * 24 + 5) * 4 + 2];
+        assert!(lit.0 > gradient + 8, "{lit:?} vs the gradient's red {gradient:02X}");
         assert!(lit.0 > dim.0 + 8, "{lit:?} vs {dim:?}");
     }
 }
