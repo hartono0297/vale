@@ -227,6 +227,13 @@ impl Canvas {
         opacity: u8,
         f: impl FnOnce(&Canvas),
     ) -> windows::core::Result<()> {
+        self.draw(base_alpha, f)?;
+        self.present(hwnd, origin, opacity)
+    }
+
+    /// Clears to `base_alpha` and runs `f`, without pushing it to a window:
+    /// `pixels` has the result.
+    pub(crate) fn draw(&self, base_alpha: f32, f: impl FnOnce(&Canvas)) -> windows::core::Result<()> {
         let bounds = RECT {
             left: 0,
             top: 0,
@@ -239,8 +246,7 @@ impl Canvas {
             self.rt.Clear(Some(&color(0, base_alpha)));
         }
         f(self);
-        unsafe { self.rt.EndDraw(None, None)? };
-        self.present(hwnd, origin, opacity)
+        unsafe { self.rt.EndDraw(None, None) }
     }
 
     /// Pushes what was drawn last to `hwnd` at `origin`, at `opacity`

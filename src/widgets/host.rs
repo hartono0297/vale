@@ -1339,6 +1339,14 @@ impl WidgetHost {
                         .any(|(d, fs)| *d == s.wins[i].display && *fs);
                 if s.wins[i].away != away {
                     s.wins[i].away = away;
+                    // Away, a live note lets go of the shared device; back,
+                    // it is drawn before it shows.
+                    if s.wins[i].live && away {
+                        s.wins[i].present = None;
+                    }
+                    if s.wins[i].live && !away && s.wins[i].shown {
+                        draw(s, i);
+                    }
                     out.push((s.wins[i].hwnd, away));
                 }
             }
@@ -1824,7 +1832,15 @@ fn apply_visibility(i: usize) {
             return None;
         }
         w.shown = show;
-        Some((w.hwnd, show))
+        // A hidden live note lets go of the shared device; shown again, it
+        // is drawn before the window shows.
+        if w.live && !show {
+            w.present = None;
+        }
+        if w.live && show {
+            draw(s, i);
+        }
+        Some((s.wins[i].hwnd, show))
     })
     .flatten();
     if let Some((hwnd, show)) = todo {
@@ -2001,6 +2017,13 @@ fn draw(s: &mut State, i: usize) {
         unsafe {
             let _ = PostMessageW(Some(s.wins[i].hwnd), WM_KACA, WPARAM(0), LPARAM(0));
         }
+    }
+    // A live note that does not show keeps no presenter, so the shared
+    // device goes with the last one shown; showing it again draws it.
+    if s.wins[i].live && (!s.wins[i].shown || s.wins[i].away) {
+        s.wins[i].present = None;
+        s.wins[i].dirty = true;
+        return;
     }
     let live_ok = !kaca_live::force_classic() && !s.live_failed;
     let State {
@@ -2250,18 +2273,23 @@ fn draw(s: &mut State, i: usize) {
         Some(px) => kaca_desk::draw_pixels(c, px),
         None => paint::draw(c, res, &scene),
     };
+    let size = canvas.size();
+    // Where the paper is in the window: a Kaca neighbour's measuring looks
+    // past the transparent margin round it.
+    let shapes = glass_shapes(&scene);
+    kaca_desk::set_inset(w.hwnd, Some(kaca_live::inset(size, &shapes)));
     if !w.live {
         if canvas.paint_with(w.hwnd, origin, 0.0, alpha, paint_into).is_ok() {
             w.alpha_shown = alpha;
         }
         return;
     }
-    // Live: drawn into the canvas alone (there is no layered window to push
-    // to, so its present fails), then handed to composition with the glass
-    // cut to the paper.
-    let _ = canvas.paint_with(HWND::default(), origin, 0.0, alpha, paint_into);
-    let size = canvas.size();
-    let shapes = if scene.tones.glass.is_some() { glass_shapes(&scene) } else { Vec::new() };
+    // Live: drawn into the canvas alone, then handed to composition with
+    // the glass cut to the paper.
+    if canvas.draw(0.0, paint_into).is_err() {
+        return;
+    }
+    let shapes = if scene.tones.glass.is_some() { shapes } else { Vec::new() };
     let opacity = f32::from(alpha) / 255.0;
     let shown = match &mut w.present {
         Some(p) => p.show(w.hwnd, origin, size, canvas.pixels(), opacity, &shapes),
@@ -2290,12 +2318,10 @@ fn glass_shapes(sc: &Scene) -> Vec<Shape> {
     let (k, m) = (sc.scale, sc.margins);
     let h = shown_h(sc.h, sc.rolled);
     let px = |x: f32, y: f32, w: f32, hh: f32, radius: f32, tilt: f32| Shape {
-        paper_px: Rect::new(
-            (x * k).round() as i32,
-            (y * k).round() as i32,
-            (w * k).round() as i32,
-            (hh * k).round() as i32,
-        ),
+        x: x * k,
+        y: y * k,
+        w: w * k,
+        h: hh * k,
         radius_px: radius * k,
         tilt_deg: tilt,
     };
@@ -2397,23 +2423,31 @@ fn kaca_run() {
 /// again (its paper went to or from Kaca, the solid fallback turned,
 /// composition failed): `WS_EX_NOREDIRECTIONBITMAP` cannot change on a
 /// window. The note keeps its place, layer, stack and tuck (all in its
-/// `Win`), and the keyboard if it had it. Its popovers close with the old
-/// window. A note being dragged waits for the drag to end.
+/// `Win`), and the keyboard if it had it, with its selection and the style
+/// chosen for the next letter. The colour popover opens again on the new
+/// window; the reminder popover closes with the old one. A note being
+/// dragged waits for the drag to end.
+/// A window made again is shown only outside the tests, which pretend a
+/// note shows to give it a presenter.
+const ON_SCREEN: bool = !cfg!(test);
+
 fn kaca_swap() {
-    let todo: Vec<(HWND, bool, Option<usize>)> = with(|s| {
+    type Editing = ((usize, usize), usize, Option<Style>);
+    let todo: Vec<(HWND, bool, Option<Editing>)> = with(|s| {
         s.wins
             .iter()
             .filter(|w| w.drag.is_none() && wants_live(s, w.sticky.paper) != w.live)
-            .map(|w| (w.hwnd, !w.live, w.edit.map(|_| w.sel.1)))
+            .map(|w| (w.hwnd, !w.live, w.edit.map(|_| (w.sel, w.anchor, w.pending))))
             .collect()
     })
     .unwrap_or_default();
     let mut classic = false;
-    for (old, live, caret) in todo {
-        if caret.is_some() {
+    for (old, live, editing) in todo {
+        if editing.is_some() {
             end_editing(old);
         }
-        if pop::is_open_for(old) {
+        let colour = pop::is_open_for(old);
+        if colour {
             pop::close();
         }
         if remind_pop::is_open_for(old) {
@@ -2429,7 +2463,7 @@ fn kaca_swap() {
             w.tracking = false;
             w.alpha_shown = 0;
             w.dirty = true;
-            Some((i, w.shown))
+            Some((i, w.shown && !w.away))
         })
         .flatten();
         let Some((i, shown)) = found else {
@@ -2448,16 +2482,36 @@ fn kaca_swap() {
         // The first frame before it shows.
         flush_dirty();
         unsafe {
-            if shown {
+            if shown && ON_SCREEN {
                 let _ = ShowWindow(new, SW_SHOWNA);
             }
-            if caret.is_some() {
+            if editing.is_some() {
                 take_foreground(new);
             }
             let _ = DestroyWindow(old);
         }
-        if let Some(at) = caret {
-            begin_editing(new, Some(at));
+        if let Some((sel, anchor, pending)) = editing {
+            // The same stretch, from the anchor's end when it is one of them.
+            let (from, active) = if anchor == sel.1 { (sel.1, sel.0) } else { sel };
+            begin_editing(new, Some(active));
+            let back = with(|s| {
+                let w = &s.wins[idx_of(s, new)?];
+                Some((w.edit?, w.text.clone()))
+            })
+            .flatten();
+            if let Some((e, text)) = back {
+                edit::set_selection(e, &text, from, active);
+                sync_from_edit(new, e);
+                let _ = with(|s| {
+                    let i = idx_of(s, new)?;
+                    s.wins[i].anchor = anchor;
+                    s.wins[i].pending = pending;
+                    Some(())
+                });
+            }
+        }
+        if colour {
+            open_popover(new);
         }
     }
     // A classic Kaca note shows its snapshot backdrop.
@@ -2720,10 +2774,22 @@ unsafe extern "system" fn wnd_proc(
             kaca_run();
             return LRESULT(0);
         }
+        kaca_live::WM_KACA_REDRAW => {
+            // The shared device's GPU was replaced: this window's surfaces
+            // are empty.
+            let _ = with(|s| {
+                let i = idx_of(s, hwnd)?;
+                s.wins[i].dirty = true;
+                draw(s, i);
+                Some(())
+            });
+            return LRESULT(0);
+        }
         WM_DESTROY => {
             // Every way a note window goes passes here: its drop target is
             // revoked with it, and its popup goes.
             drop::revoke(hwnd);
+            kaca_desk::set_inset(hwnd, None);
             tooltip::hide(hwnd);
             if fmt_pop::is_open_for(hwnd) {
                 fmt_pop::close();
@@ -5833,6 +5899,84 @@ mod tests {
         }
     }
 
+    /// Every note marked shown (the windows stay hidden) and drawn: a live
+    /// one gets its presenter.
+    fn pretend_shown() {
+        let _ = with(|s| {
+            for w in &mut s.wins {
+                w.shown = true;
+                w.dirty = true;
+            }
+        });
+        flush_dirty();
+    }
+
+    /// `a` is above `b` in the z-order.
+    fn above(a: HWND, b: HWND) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetWindow};
+        let mut at = a;
+        while let Ok(next) = unsafe { GetWindow(at, GW_HWNDNEXT) } {
+            if next == b {
+                return true;
+            }
+            at = next;
+        }
+        false
+    }
+
+    #[test]
+    fn a_swap_keeps_the_selection_and_the_next_style() {
+        let _focus = keyboard_lock();
+        if !composition() {
+            return;
+        }
+        let (mut host, hwnd, edit_hwnd) = editing("Belanja roti", |_| {});
+        select(hwnd, edit_hwnd, 9, 2);
+        let next = Some(crate::widgets::styles::Style::default().with(Attr::Bold, true));
+        let _ = with(|s| s.wins[0].pending = next);
+        let before = with(|s| (s.wins[0].sel, s.wins[0].anchor)).unwrap();
+        set_paper(hwnd, Paper::Kaca);
+        kaca_run();
+        let (new, live, edit, sel, anchor, pending) =
+            with(|s| {
+                let w = &s.wins[0];
+                (w.hwnd, w.live, w.edit, w.sel, w.anchor, w.pending)
+            })
+            .unwrap();
+        assert!(live && new != hwnd, "made again live");
+        assert!(edit.is_some(), "still editing");
+        assert_eq!((sel, anchor), before, "the selection and its anchor");
+        assert_eq!(pending, next, "the style for the next letter");
+        host.shutdown();
+    }
+
+    #[test]
+    fn hidden_kaca_notes_let_go_of_the_device() {
+        let _focus = keyboard_lock();
+        if !composition() {
+            return;
+        }
+        let displays = vec![display("A", 0, true, 96)];
+        let notes = vec![note_with("n1", "a", |st| st.paper = Paper::Kaca)];
+        let mut host = WidgetHost::new(HWND::default());
+        host.sync(&ctx(&notes, &displays));
+        assert!(with(|s| s.wins[0].live && s.wins[0].present.is_none()).unwrap(), "hidden: no presenter");
+        pretend_shown();
+        assert!(with(|s| s.wins[0].present.is_some()).unwrap(), "shown: a presenter");
+        let first = std::rc::Rc::downgrade(&kaca_live::device().unwrap());
+        // The widgets toggled off (the prefs say hidden).
+        apply_visibility(0);
+        assert!(with(|s| s.wins[0].present.is_none()).unwrap(), "hidden again: dropped");
+        assert!(first.upgrade().is_none() && !kaca_live::alive(), "the device went with it");
+        let fresh = kaca_live::device().unwrap();
+        assert!(first.upgrade().is_none() && kaca_live::alive(), "a fresh device");
+        drop(fresh);
+        // Shown again: made again.
+        pretend_shown();
+        assert!(with(|s| s.wins[0].present.is_some()).unwrap());
+        host.shutdown();
+    }
+
     #[test]
     fn typing_in_a_live_kaca_note() {
         let _focus = keyboard_lock();
@@ -5840,6 +5984,7 @@ mod tests {
             return;
         }
         let (mut host, hwnd, edit_hwnd) = editing("Belanja", |st| st.paper = Paper::Kaca);
+        pretend_shown();
         assert!(
             with(|s| s.wins[0].live && s.wins[0].present.is_some()).unwrap(),
             "the Kaca note presents through composition"
@@ -5884,12 +6029,32 @@ mod tests {
                 ..Sticky::default()
             }),
         };
-        let notes = vec![sheet("a", 0), sheet("b", 1)];
+        // A second pinned note, alone, to hold the order against.
+        let other = Note {
+            id: "c".to_owned(),
+            text: "c".to_owned(),
+            updated: 1,
+            sticky: Some(Sticky {
+                monitor: "A".into(),
+                rect: DipRect::new(800.0, 200.0, 240.0, 208.0),
+                pinned: true,
+                ..Sticky::default()
+            }),
+        };
+        let notes = vec![sheet("a", 0), sheet("b", 1), other];
+        // The thread's first top-level window owns its IME window and is
+        // never made topmost; the island takes that place in the app.
+        let first = create_window(false).unwrap();
         let mut host = WidgetHost::new(HWND::default());
         host.sync(&ctx(&notes, &displays));
+        pretend_shown();
+        let at = |id: &str| with(|s| s.wins.iter().position(|w| w.id == id)).unwrap().unwrap();
+        let (ib, ic) = (at("b"), at("c"));
+        let c_hwnd = with(|s| s.wins[ic].hwnd).unwrap();
+        let topmost = |h: HWND| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0;
         let place = || {
             with(|s| {
-                let w = &s.wins[0];
+                let w = &s.wins[ib];
                 let mut r = RECT::default();
                 unsafe { GetWindowRect(w.hwnd, &mut r).unwrap() };
                 // The layer `apply_z` gave it (2: above windows) and its owner
@@ -5903,14 +6068,20 @@ mod tests {
         let before = place();
         assert_eq!(before.3, Some((vec!["a".to_owned(), "b".to_owned()], 1)));
         assert_eq!((before.1, before.2), (2, 0), "pinned: above windows");
+        let b0 = with(|s| s.wins[ib].hwnd).unwrap();
+        assert!(topmost(b0) && topmost(c_hwnd), "pinned: topmost");
+        let b_over_c = above(b0, c_hwnd);
+        assert_ne!(b_over_c, above(c_hwnd, b0), "one of them is above the other");
         for (step, paper) in [Paper::Kaca, Paper::Krem, Paper::Kaca].into_iter().enumerate() {
-            let old = with(|s| s.wins[0].hwnd).unwrap();
+            let old = with(|s| s.wins[ib].hwnd).unwrap();
             set_paper(old, paper);
             // What `WM_KACA` runs once the handler is done.
             kaca_run();
-            let (hwnd, live) = with(|s| (s.wins[0].hwnd, s.wins[0].live)).unwrap();
-            assert_eq!(with(|s| s.wins.len()).unwrap(), 1, "step {step}: one window");
+            let (hwnd, live) = with(|s| (s.wins[ib].hwnd, s.wins[ib].live)).unwrap();
+            assert_eq!(with(|s| s.wins.len()).unwrap(), 2, "step {step}: one window for the stack");
             assert_eq!(place(), before, "step {step}: same place, layer and stack");
+            assert!(topmost(hwnd), "step {step}: still topmost");
+            assert_eq!(above(hwnd, c_hwnd), b_over_c, "step {step}: same order against the other note");
             if live_here {
                 assert_eq!(live, paper == Paper::Kaca, "step {step}: the mode follows the paper");
                 assert_ne!(hwnd, old, "step {step}: the window was made again");
@@ -5925,6 +6096,9 @@ mod tests {
         }
         host.shutdown();
         assert!(!kaca_live::alive());
+        unsafe {
+            let _ = DestroyWindow(first);
+        }
     }
 
     thread_local! {

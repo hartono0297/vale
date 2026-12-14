@@ -9,10 +9,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::OnceLock;
 
-use windows::Win32::Foundation::{HWND, SIZE};
+use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
-use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_APP};
 use windows::core::Result;
 
 use crate::capture::Rect;
@@ -34,7 +35,15 @@ thread_local! {
     static DEVICE: RefCell<Weak<LiveDevice>> = RefCell::new(Weak::new());
     /// The classic fallback was logged once already.
     static LOGGED: Cell<bool> = const { Cell::new(false) };
+    /// Every window a `Presenter` draws on, both hosts.
+    static WINDOWS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    /// The device generation the windows were last drawn on.
+    static SEEN: Cell<u64> = const { Cell::new(0) };
 }
+
+/// Posted to a live widget window once another one replaced the shared
+/// device's lost GPU: its surfaces are empty, so it draws itself again.
+pub const WM_KACA_REDRAW: u32 = WM_APP + 40;
 
 /// The shared device, made on first use; gone once the last window drops it.
 pub fn device() -> Result<Rc<LiveDevice>> {
@@ -44,6 +53,7 @@ pub fn device() -> Result<Rc<LiveDevice>> {
     live::ensure_dispatcher_queue()?;
     let dev = Rc::new(LiveDevice::new()?);
     DEVICE.with(|d| *d.borrow_mut() = Rc::downgrade(&dev));
+    SEEN.with(|s| s.set(dev.generation()));
     Ok(dev)
 }
 
@@ -53,9 +63,20 @@ pub fn alive() -> bool {
     DEVICE.with(|d| d.borrow().strong_count() > 0)
 }
 
-/// `DI_FORCE_CLASSIC=1`: every widget presents layered.
+/// `DI_FORCE_CLASSIC=1`: every widget presents layered. Read once.
 pub fn force_classic() -> bool {
-    std::env::var("DI_FORCE_CLASSIC").as_deref() == Ok("1")
+    static FORCE: OnceLock<bool> = OnceLock::new();
+    *FORCE.get_or_init(|| std::env::var("DI_FORCE_CLASSIC").as_deref() == Ok("1"))
+}
+
+/// The windows to draw again after window `me` drew on device generation
+/// `now` while the others were last drawn on `seen`: all of them but `me`
+/// once the GPU was replaced, none otherwise.
+fn to_redraw(seen: u64, now: u64, all: &[isize], me: isize) -> Vec<isize> {
+    if seen == now {
+        return Vec::new();
+    }
+    all.iter().copied().filter(|&h| h != me).collect()
 }
 
 /// Says once per run on stderr why a Kaca widget presents classic.
@@ -77,18 +98,38 @@ pub fn present_mode(kaca: bool, force_classic: bool, live_failed: bool) -> Mode 
 /// cut several pieces at once (`shapes_mask`).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn paper_mask(size_px: (i32, i32), paper_px: Rect, radius_px: f32, tilt_deg: f32) -> Vec<u8> {
-    let (w, h) = (size_px.0.max(0) as usize, size_px.1.max(0) as usize);
-    let mut out = vec![0u8; w * h * 4];
-    fill_paper(&mut out, size_px, &Shape { paper_px, radius_px, tilt_deg });
-    out
+    let p = paper_px;
+    let shape = Shape { x: p.x as f32, y: p.y as f32, w: p.w as f32, h: p.h as f32, radius_px, tilt_deg };
+    shapes_mask(size_px, &[shape])
 }
 
-/// One piece of glass on a window: a rounded rect in window px.
+/// One piece of glass on a window: a rounded rect in window px, where the
+/// painter draws it (fractions kept, so the edges meet at any scale).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
-    pub paper_px: Rect,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
     pub radius_px: f32,
     pub tilt_deg: f32,
+}
+
+/// The px from a window of `size_px` in to the box round `shapes`, unleaned
+/// (left, top, right, bottom): a pixel the paper touches counts as paper.
+/// `kaca_desk::set_inset` takes it.
+pub fn inset(size_px: (i32, i32), shapes: &[Shape]) -> (i32, i32, i32, i32) {
+    let Some(first) = shapes.first() else { return (0, 0, 0, 0) };
+    let mut b = (first.x, first.y, first.x + first.w, first.y + first.h);
+    for s in &shapes[1..] {
+        b = (b.0.min(s.x), b.1.min(s.y), b.2.max(s.x + s.w), b.3.max(s.y + s.h));
+    }
+    (
+        (b.0.floor() as i32).max(0),
+        (b.1.floor() as i32).max(0),
+        (size_px.0 - b.2.ceil() as i32).max(0),
+        (size_px.1 - b.3.ceil() as i32).max(0),
+    )
 }
 
 /// The mask of every shape together.
@@ -103,12 +144,11 @@ pub fn shapes_mask(size_px: (i32, i32), shapes: &[Shape]) -> Vec<u8> {
 
 /// Adds `shape` to `out`: each pixel keeps the larger coverage.
 fn fill_paper(out: &mut [u8], size_px: (i32, i32), shape: &Shape) {
-    let p = shape.paper_px;
-    if p.w <= 0 || p.h <= 0 {
+    if shape.w <= 0.0 || shape.h <= 0.0 {
         return;
     }
-    let (hw, hh) = (p.w as f32 / 2.0, p.h as f32 / 2.0);
-    let (cx, cy) = (p.x as f32 + hw, p.y as f32 + hh);
+    let (hw, hh) = (shape.w / 2.0, shape.h / 2.0);
+    let (cx, cy) = (shape.x + hw, shape.y + hh);
     let r = shape.radius_px.clamp(0.0, hw.min(hh));
     let (sin, cos) = shape.tilt_deg.to_radians().sin_cos();
     // Only the rows and columns the leaned paper can reach.
@@ -162,6 +202,8 @@ pub fn clear_region(hwnd: HWND) {
 /// is, the glass it was cut to and the click region it has.
 pub struct Presenter {
     live: Live,
+    dev: Rc<LiveDevice>,
+    hwnd: HWND,
     placed: Option<((i32, i32), (i32, i32))>,
     glass: Option<((i32, i32), Vec<Shape>)>,
     region: Option<Mask>,
@@ -171,8 +213,10 @@ impl Presenter {
     /// Composes onto `hwnd` (made `WS_EX_NOREDIRECTIONBITMAP`) with the
     /// shared device.
     pub fn new(hwnd: HWND, size: (i32, i32)) -> Result<Presenter> {
-        let live = Live::with_device(hwnd, SIZE { cx: size.0, cy: size.1 }, device()?)?;
-        Ok(Presenter { live, placed: None, glass: None, region: None })
+        let dev = device()?;
+        let live = Live::with_device(hwnd, SIZE { cx: size.0, cy: size.1 }, dev.clone())?;
+        WINDOWS.with(|w| w.borrow_mut().push(hwnd.0 as isize));
+        Ok(Presenter { live, dev, hwnd, placed: None, glass: None, region: None })
     }
 
     /// Shows `bgra` (premultiplied, top-down, `size`) at `origin` (desktop
@@ -209,6 +253,18 @@ impl Presenter {
             // A region that failed is tried again by the next frame.
             self.region = set_region(hwnd, &region.rects()).then_some(region);
         }
+        // This window replaced a lost GPU (or caught up with one): the other
+        // live windows lost their pixels with it.
+        let now = self.dev.generation();
+        let others = SEEN.with(|seen| {
+            let all = WINDOWS.with(|w| w.borrow().clone());
+            to_redraw(seen.replace(now), now, &all, hwnd.0 as isize)
+        });
+        for h in others {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as *mut _)), WM_KACA_REDRAW, WPARAM(0), LPARAM(0));
+            }
+        }
         Ok(())
     }
 
@@ -228,6 +284,13 @@ impl Presenter {
     /// The whole window's opacity (Tembus pandang), without drawing.
     pub fn set_opacity(&mut self, opacity: f32) {
         self.live.set_opacity(opacity);
+    }
+}
+
+impl Drop for Presenter {
+    fn drop(&mut self) {
+        let me = self.hwnd.0 as isize;
+        WINDOWS.with(|w| w.borrow_mut().retain(|&h| h != me));
     }
 }
 
@@ -278,6 +341,25 @@ mod tests {
         let leaned = paper_mask((w, h), paper, 10.0, 3.0);
         assert_eq!(alpha(&leaned, w, 100, 84), 255);
         assert_ne!(leaned, mask);
+    }
+
+    #[test]
+    fn a_replaced_device_redraws_the_other_windows() {
+        assert!(to_redraw(3, 3, &[1, 2, 3], 2).is_empty(), "same GPU: nothing");
+        assert_eq!(to_redraw(3, 4, &[1, 2, 3], 2), vec![1, 3], "a new GPU: every other window");
+        assert!(to_redraw(3, 4, &[2], 2).is_empty());
+    }
+
+    #[test]
+    fn mask_edges_follow_fractions() {
+        // The painter's tint edge at x 10.5 px (a 125 % or 150 % scale).
+        let shape = Shape { x: 10.5, y: 10.0, w: 20.0, h: 20.0, radius_px: 0.0, tilt_deg: 0.0 };
+        let mask = shapes_mask((40, 40), &[shape]);
+        assert_eq!(alpha(&mask, 40, 9, 20), 0);
+        assert_eq!(alpha(&mask, 40, 10, 20), 128, "half the pixel is glass");
+        assert_eq!(alpha(&mask, 40, 11, 20), 255);
+        // A pixel the paper touches at all counts as paper.
+        assert_eq!(inset((40, 40), &[shape]), (10, 10, 9, 10));
     }
 
     #[test]

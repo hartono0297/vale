@@ -3,6 +3,7 @@
 //! in classic mode, its blurred backdrop cut to its window) and says which
 //! widgets must be drawn again. Nothing here runs without a trigger.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -59,6 +60,34 @@ fn next_generation() -> u64 {
     GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
+thread_local! {
+    /// Per widget window of both hosts: px from its window rect in to its
+    /// paper (left, top, right, bottom). The shadow margin round a note is
+    /// transparent, so a neighbour covers a Kaca paper only with its own.
+    static PAPER_INSET: RefCell<HashMap<isize, (i32, i32, i32, i32)>> = RefCell::new(HashMap::new());
+}
+
+/// Says where the paper of widget window `hwnd` is inside it (set by each
+/// draw), or forgets it (`None`, when the window goes).
+pub fn set_inset(hwnd: HWND, inset: Option<(i32, i32, i32, i32)>) {
+    PAPER_INSET.with(|m| {
+        let mut m = m.borrow_mut();
+        match inset {
+            Some(v) => m.insert(hwnd.0 as isize, v),
+            None => m.remove(&(hwnd.0 as isize)),
+        };
+    });
+}
+
+/// What of window `h` (at `r`) can hide a backdrop: a widget's paper, any
+/// other window whole.
+pub fn apparent(h: isize, r: Rect) -> Rect {
+    match PAPER_INSET.with(|m| m.borrow().get(&h).copied()) {
+        Some((l, t, rr, b)) => Rect::new(r.x + l, r.y + t, (r.w - l - rr).max(0), (r.h - t - b).max(0)),
+        None => r,
+    }
+}
+
 #[derive(Default)]
 struct Entry {
     /// `None` until the first measure that grabbed.
@@ -75,6 +104,9 @@ struct Entry {
     /// They changed, or it was covered or the grab failed, since the last
     /// measure: the next 1 s check measures it.
     pending: bool,
+    /// Grabs that failed since the last one that worked or the last real
+    /// trigger: one retry, then it waits for a real trigger.
+    fails: u8,
 }
 
 /// The looks and classic backdrops of one host's Kaca widgets.
@@ -212,6 +244,7 @@ impl KacaDesk {
         let Some(e) = self.entries.get_mut(id) else { return false };
         if e.around.as_ref().is_some_and(|a| *a != sig) {
             e.pending = true;
+            e.fails = 0;
         }
         e.around = Some(sig);
         e.pending
@@ -227,6 +260,9 @@ impl KacaDesk {
             let e = self.entries.entry(t.id.clone()).or_default();
             if self.fallback {
                 continue;
+            }
+            if why != Why::WindowsChanged {
+                e.fails = 0;
             }
             if !kaca::measure_due(why, e.last, now, t.covered) {
                 // Covered: the 1 s check measures it once it is not.
@@ -247,12 +283,14 @@ impl KacaDesk {
             let area = Rect::new(u.x - pad, u.y - pad, u.w + 2 * pad, u.h + 2 * pad).intersect(&monitor);
             let hide: Vec<HWND> = group.iter().map(|t| t.hwnd).collect();
             let shot = if area.is_empty() { None } else { (self.grab)(area, &hide) };
-            // A failed grab stays pending: the 1 s check tries again once the
-            // gap after this try is over.
+            // A failed grab stays pending once: the 1 s check tries again
+            // after the gap. A second failure (a locked session, the secure
+            // desktop) waits for a real trigger.
             for t in &group {
                 if let Some(e) = self.entries.get_mut(&t.id) {
                     e.last = Some(now);
-                    e.pending = shot.is_none();
+                    e.fails = if shot.is_none() { e.fails.saturating_add(1) } else { 0 };
+                    e.pending = shot.is_none() && e.fails < 2;
                 }
             }
             let Some(f) = shot else { continue };
@@ -417,7 +455,7 @@ pub fn windows_around(hwnd: HWND) -> (Vec<(isize, Rect)>, Vec<(isize, Rect)>) {
             }
             at = next;
             if let Some(r) = shown_rect(at) {
-                out.push((at.0 as isize, r));
+                out.push((at.0 as isize, apparent(at.0 as isize, r)));
             }
         }
         out
@@ -906,5 +944,50 @@ mod tests {
         assert_eq!(changed, vec!["a".to_owned()]);
         assert_eq!(grabs(), 2);
         assert!(!d.note_around("a", sig), "measured: no longer pending");
+    }
+
+    #[test]
+    fn a_neighbour_covers_only_through_its_paper() {
+        let paper = Rect::new(100, 100, 240, 208);
+        // A note above with 20 px of shadow margin round its paper: its
+        // window reaches 10 px into this paper, its paper stops 10 px short.
+        set_inset(HWND(4242 as *mut _), Some((20, 20, 20, 20)));
+        let near = Rect::new(330, 100, 280, 248);
+        assert!(!look_around(paper, 0, &[(4242, apparent(4242, near))], &[]).0);
+        // 30 px further left its paper overlaps.
+        let over = Rect::new(300, 100, 280, 248);
+        assert!(look_around(paper, 0, &[(4242, apparent(4242, over))], &[]).0);
+        // Any other window counts whole.
+        assert!(look_around(paper, 0, &[(4243, apparent(4243, near))], &[]).0);
+        set_inset(HWND(4242 as *mut _), None);
+        assert_eq!(apparent(4242, near), near, "cleared with its window");
+    }
+
+    #[test]
+    fn a_grab_that_keeps_failing_waits_for_a_real_trigger() {
+        let mut d = desk(grab_none);
+        let now = Instant::now();
+        let at = |s: u64| now + Duration::from_secs(s);
+        let t = [target("a", 100, 100)];
+        let sig = Vec::new();
+        d.measure(Why::Shown, &t, now);
+        assert!(d.note_around("a", sig.clone()), "one retry");
+        d.measure(Why::WindowsChanged, &t, at(2));
+        assert_eq!(grabs(), 2);
+        for _ in 0..10 {
+            assert!(!d.note_around("a", sig.clone()), "then it waits");
+        }
+        // A changed signature is a real trigger: a try and one retry.
+        let moved = vec![(9, Rect::new(0, 0, 400, 400))];
+        assert!(d.note_around("a", moved.clone()));
+        d.measure(Why::WindowsChanged, &t, at(4));
+        assert!(d.note_around("a", moved.clone()), "its retry");
+        d.measure(Why::WindowsChanged, &t, at(6));
+        assert_eq!(grabs(), 4);
+        assert!(!d.note_around("a", moved.clone()));
+        // So is a settings change.
+        d.measure(Why::Settings, &t, at(7));
+        assert_eq!(grabs(), 5);
+        assert!(d.note_around("a", moved), "one retry after it");
     }
 }

@@ -255,6 +255,12 @@ impl LiveDevice {
         })
     }
 
+    /// Moves on each time a lost GPU is replaced: every surface on the
+    /// device lost its pixels then.
+    pub fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+
     /// New D3D/D2D devices for the same compositor. Every surface on it loses
     /// its pixels.
     fn recover(&self) -> Result<()> {

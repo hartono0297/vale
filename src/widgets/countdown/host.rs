@@ -574,7 +574,15 @@ fn apply_visibility(i: usize) {
             return None;
         }
         card.shown = show;
-        Some((card.hwnd, show))
+        // A hidden live card lets go of the shared device; shown again, it
+        // is drawn before the window shows.
+        if card.live && !show {
+            card.present = None;
+        }
+        if card.live && show {
+            draw(s, i);
+        }
+        Some((s.cards[i].hwnd, show))
     })
     .flatten();
     if let Some((hwnd, show)) = todo
@@ -747,6 +755,13 @@ fn draw(s: &mut State, i: usize) {
             let _ = PostMessageW(Some(s.cards[i].hwnd), WM_KACA, WPARAM(0), LPARAM(0));
         }
     }
+    // A live card that does not show keeps no presenter, so the shared
+    // device goes with the last one shown; showing it again draws it.
+    if s.cards[i].live && (!s.cards[i].shown || s.cards[i].away) {
+        s.cards[i].present = None;
+        s.cards[i].dirty = true;
+        return;
+    }
     let live_ok = !kaca_live::force_classic() && !s.live_failed;
     let State { res, cards, lang, desk, live_failed, .. } = s;
     let Some(res) = res.as_ref() else { return };
@@ -797,27 +812,22 @@ fn draw(s: &mut State, i: usize) {
         Some(px) => kaca_desk::draw_pixels(cv, px),
         None => draw_in(cv, &tones),
     };
+    // The card's paper for the neighbours measuring past this window.
+    let m = MARGIN * k;
+    let edge = m.round() as i32;
+    kaca_desk::set_inset(card.hwnd, Some((edge, edge, edge, edge)));
     if !card.live {
         let _ = canvas.paint_with(card.hwnd, origin, 0.0, 255, paint_into);
         return;
     }
-    // Live: drawn into the canvas alone (there is no layered window to push
-    // to, so its present fails), then handed to composition with the glass
-    // cut to the card.
-    let _ = canvas.paint_with(HWND::default(), origin, 0.0, 255, paint_into);
+    // Live: drawn into the canvas alone, then handed to composition with
+    // the glass cut to the card.
+    if canvas.draw(0.0, paint_into).is_err() {
+        return;
+    }
     let size = canvas.size();
-    let m = MARGIN * k;
     let shapes = if tones.glass.is_some() {
-        vec![Shape {
-            paper_px: Rect::new(
-                m.round() as i32,
-                m.round() as i32,
-                (CARD_W * k).round() as i32,
-                (CARD_H * k).round() as i32,
-            ),
-            radius_px: RADIUS * k,
-            tilt_deg: 0.0,
-        }]
+        vec![Shape { x: m, y: m, w: CARD_W * k, h: CARD_H * k, radius_px: RADIUS * k, tilt_deg: 0.0 }]
     } else {
         Vec::new()
     };
@@ -898,20 +908,26 @@ fn kaca_swap() {
             c.present = None;
             c.tracking = false;
             c.dirty = true;
-            Some((i, c.shown))
+            let now = Instant::now();
+            let fading = c.fading(now) || c.kaca_fading || s.desk.as_ref().is_some_and(|d| d.moving(now));
+            Some((i, c.shown, fading))
         })
         .flatten();
-        let Some((i, shown)) = found else {
+        let Some((i, shown, fading)) = found else {
             unsafe {
                 let _ = DestroyWindow(new);
             }
             continue;
         };
         classic |= !live;
-        // Its layer, then right under the old window in it.
+        // Its layer, then right under the old window in it. A fade or dots
+        // ease runs on on the new window (the old one's timer dies with it).
         apply_z(i);
         unsafe {
             let _ = SetWindowPos(new, Some(old), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if fading {
+                SetTimer(Some(new), TIMER_FADE, FRAME_MS, None);
+            }
         }
         // The first frame before it shows.
         let _ = with(flush_dirty);
@@ -1101,7 +1117,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             kaca_run();
             return LRESULT(0);
         }
+        kaca_live::WM_KACA_REDRAW => {
+            // The shared device's GPU was replaced: this window's surfaces
+            // are empty.
+            let _ = with(|s| {
+                let i = idx_of(s, hwnd)?;
+                s.cards[i].dirty = true;
+                draw(s, i);
+                Some(())
+            });
+            return LRESULT(0);
+        }
         WM_DESTROY => {
+            kaca_desk::set_inset(hwnd, None);
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_FADE);
             }
@@ -1534,6 +1562,40 @@ mod tests {
         assert!(!visible("c2"));
         host.shutdown();
         assert_eq!(host.count(), 0);
+    }
+
+    #[test]
+    fn a_swap_keeps_the_dots_easing() {
+        if kaca_live::device().is_err() {
+            eprintln!("live kaca: skipped, no composition here");
+            return;
+        }
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![(card("c1", "A", 24.0, 48.0), label("12"))];
+        let mut host = CountdownHost::new(HWND::default());
+        host.sync(&ctx(&cards, &displays));
+        // The dots easing in on the hover when the paper turns Kaca.
+        let old = with(|s| {
+            s.animate = true;
+            fade_dots(s, 0, 1.0);
+            s.cards[0].c.paper = Paper::Kaca;
+            s.cards[0].hwnd
+        })
+        .unwrap();
+        kaca_run();
+        let new = with(|s| s.cards[0].hwnd).unwrap();
+        assert_ne!(new, old, "made again");
+        assert!(unsafe { KillTimer(Some(new), TIMER_FADE) }.is_ok(), "the ease runs on the new window");
+        // Nothing easing: no timer on the window made again.
+        let _ = with(|s| {
+            s.cards[0].dots = (1.0, 1.0, Instant::now());
+            s.cards[0].c.paper = Paper::Krem;
+        });
+        kaca_run();
+        let last = with(|s| s.cards[0].hwnd).unwrap();
+        assert_ne!(last, new);
+        assert!(unsafe { KillTimer(Some(last), TIMER_FADE) }.is_err(), "no timer to run");
+        host.shutdown();
     }
 
     #[test]
