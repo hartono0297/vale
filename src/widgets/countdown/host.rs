@@ -637,7 +637,7 @@ fn draw(s: &mut State, i: usize) {
     let _ = canvas.paint_with(card.hwnd, origin, 0.0, 255, |cv| {
         let (rt, brush, _) = cv.parts();
         if let Ok(rt) = rt.cast::<ID2D1RenderTarget>() {
-            paint::draw(&rt, brush, res, &card.c, &card.label, *lang, &tones, dots, k);
+            paint::draw(&rt, brush, res, &card.c, &card.label, *lang, &tones, dots, k, None);
         }
     });
 }

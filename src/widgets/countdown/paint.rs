@@ -20,7 +20,8 @@ use crate::shot_edit::gfx::color;
 use crate::widgets::countdown::label::{Label, Phase};
 use crate::widgets::countdown::model::Countdown;
 use crate::widgets::countdown::{CARD_H, CARD_W};
-use crate::widgets::paint::{RADIUS, Res, SHADOW};
+use crate::widgets::kaca::KacaBackdrop;
+use crate::widgets::paint::{RADIUS, Res, SHADOW, draw_glass};
 use crate::widgets::sticky::{DipRect, Tones};
 
 /// The transparent room around the card for its shadow, on every side (dip).
@@ -155,24 +156,30 @@ pub fn draw(
     tones: &Tones,
     dots_alpha: f32,
     scale: f32,
+    backdrop: Option<&KacaBackdrop>,
 ) {
     let set = |rgb: u32, a: f32| unsafe { brush.SetColor(&color(rgb, a)) };
     let at = layout();
     unsafe {
         rt.SetTransform(&(Matrix3x2::translation(MARGIN, MARGIN) * Matrix3x2::scale(scale, scale)));
     }
-    // A soft shadow, then the paper (a sticky note's).
-    for (grow, alpha) in [(5.0, 0.035), (3.0, 0.05), (1.5, 0.07)] {
-        set(0x000000, alpha);
-        unsafe {
-            rt.FillRoundedRectangle(
-                &rr(-grow, -grow + 2.0, CARD_W + 2.0 * grow, CARD_H + 2.0 * grow, RADIUS + grow),
-                brush,
-            );
+    // A soft shadow, then the paper (a sticky note's); glass has no shadow.
+    if let Some(g) = tones.glass {
+        let flat = Matrix3x2::scale(scale, scale);
+        draw_glass(rt, brush, res, g, &rr(0.0, 0.0, CARD_W, CARD_H, RADIUS), backdrop, &flat);
+    } else {
+        for (grow, alpha) in [(5.0, 0.035), (3.0, 0.05), (1.5, 0.07)] {
+            set(0x000000, alpha);
+            unsafe {
+                rt.FillRoundedRectangle(
+                    &rr(-grow, -grow + 2.0, CARD_W + 2.0 * grow, CARD_H + 2.0 * grow, RADIUS + grow),
+                    brush,
+                );
+            }
         }
+        set(tones.fill, 1.0);
+        unsafe { rt.FillRoundedRectangle(&rr(0.0, 0.0, CARD_W, CARD_H, RADIUS), brush) };
     }
-    set(tones.fill, 1.0);
-    unsafe { rt.FillRoundedRectangle(&rr(0.0, 0.0, CARD_W, CARD_H, RADIUS), brush) };
     if let Some(strip) = tones.strip {
         set(strip, 1.0);
         unsafe {
@@ -362,5 +369,34 @@ mod tests {
         assert_eq!(unit_tone(&t, Phase::Ahead), t.body);
         assert_eq!(unit_tone(&t, Phase::Today), t.title);
         assert!(unit_weight(Phase::Today) > unit_weight(Phase::Ahead));
+    }
+
+    #[test]
+    fn countdown_kaca_card_has_no_shadow() {
+        use crate::ui::glass::Polarity;
+        use crate::widgets::countdown::label::label;
+        use crate::widgets::kaca::{KacaLook, kaca_tones};
+        use crate::widgets::paint::offscreen;
+        use chrono::{NaiveDate, NaiveTime};
+        use windows::core::Interface;
+
+        let look = KacaLook { polarity: Polarity::Smoke, tint: 0.40, worst: None };
+        let t = kaca_tones(&look, &island(Accent::ALL[0], Surface::Espresso), Accent::ALL[0]);
+        let day = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        let c = Countdown::fresh("c".into(), day + chrono::Days::new(3));
+        let l = label(Lang::En, &c, day.and_time(NaiveTime::from_hms_opt(10, 0, 0).unwrap()));
+        let res = Res::new(UiFont::Sans).expect("resources");
+        let size = ((CARD_W + 2.0 * MARGIN) as i32, (CARD_H + 2.0 * MARGIN) as i32);
+        let pixels = offscreen(&res, size, |cv| {
+            let (rt, brush, _) = cv.parts();
+            let rt: ID2D1RenderTarget = rt.cast().expect("a render target");
+            draw(&rt, brush, &res, &c, &l, Lang::En, &t, 0.0, 1.0, None);
+        });
+        let alpha = |x: f32, y: f32| pixels[((y as i32 * size.0 + x as i32) * 4 + 3) as usize] as i32;
+        // 3 dip left of the card, half way down: the shadow band.
+        assert_eq!(alpha(MARGIN - 3.0, MARGIN + CARD_H / 2.0), 0, "no shadow round a Kaca card");
+        // Inside the card's left edge, left of the text: the tint alone.
+        let a = alpha(MARGIN + 6.0, MARGIN + CARD_H / 2.0);
+        assert!((a - 102).abs() <= 3, "the card is the tint, 0.40 opaque: alpha {a}");
     }
 }

@@ -17,7 +17,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_CAP_STYLE_FLAT,
     D2D1_DASH_STYLE_CUSTOM, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap, ID2D1RenderTarget, ID2D1StrokeStyle,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap, ID2D1Layer,
+    ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
@@ -39,6 +40,7 @@ use crate::ui::icons::{Icon, IconSet};
 use crate::ui::robot::{Expr, Pose, RobotPainter};
 use crate::widgets::art::{self, Piece};
 use crate::widgets::checklist::{self, Line};
+use crate::widgets::kaca::{GlassFill, KacaBackdrop};
 use crate::widgets::snap::Edges;
 use crate::widgets::sticky::{
     Deco, DipRect, NoteFont, Pattern, ROLLED_H, Stamp, TextSize, Tones, chip_tones, tangan_family,
@@ -484,7 +486,13 @@ pub struct Res {
     /// The drop outline's dashes (6 on, 4 off at 2 wide: 3 and 2 stroke
     /// widths); `None` when the factory would not make it (no outline then).
     drop_dash: Option<ID2D1StrokeStyle>,
+    /// Kaca backdrops uploaded lately, the newest last: (target, generation,
+    /// bitmap). A bitmap belongs to one target; the pixels stay with the backdrop.
+    backdrops: RefCell<Vec<(IUnknown, u64, ID2D1Bitmap)>>,
 }
+
+/// How many uploaded Kaca backdrops `Res` keeps: one per window drawn lately.
+const BACKDROPS_KEPT: usize = 8;
 
 impl Res {
     pub fn new(ui: UiFont) -> Result<Res> {
@@ -522,7 +530,28 @@ impl Res {
             formats: RefCell::new(HashMap::new()),
             tabular,
             drop_dash,
+            backdrops: RefCell::new(Vec::new()),
         })
+    }
+
+    /// `b` as a bitmap of `rt`, uploaded once per target and generation.
+    fn backdrop_bitmap(&self, rt: &ID2D1RenderTarget, b: &KacaBackdrop) -> Option<ID2D1Bitmap> {
+        if b.w == 0 || b.h == 0 || b.bgra.len() < (b.w * b.h * 4) as usize {
+            return None;
+        }
+        let target: IUnknown = rt.cast().ok()?;
+        let mut kept = self.backdrops.borrow_mut();
+        if let Some((_, _, bmp)) = kept.iter().find(|(t, g, _)| *t == target && *g == b.generation) {
+            return Some(bmp.clone());
+        }
+        let bmp = crate::shot_edit::gfx::bitmap(rt, b.w, b.h, &b.bgra).ok()?;
+        // A target shows one backdrop, and a generation belongs to one window.
+        kept.retain(|(t, g, _)| *t != target && *g != b.generation);
+        if kept.len() >= BACKDROPS_KEPT {
+            kept.remove(0);
+        }
+        kept.push((target, b.generation, bmp.clone()));
+        Some(bmp)
     }
 
     /// Vale's Font setting changed.
@@ -1177,6 +1206,8 @@ pub struct Scene<'a> {
     pub dark_paper: bool,
     /// The images above the text.
     pub images: Option<ImgScene<'a>>,
+    /// A Kaca paper's classic backdrop, drawn under its tint.
+    pub backdrop: Option<&'a KacaBackdrop>,
 }
 
 fn rr(x: f32, y: f32, w: f32, h: f32, r: f32) -> D2D1_ROUNDED_RECT {
@@ -1189,6 +1220,71 @@ fn rr(x: f32, y: f32, w: f32, h: f32, r: f32) -> D2D1_ROUNDED_RECT {
         },
         radiusX: r,
         radiusY: r,
+    }
+}
+
+/// A Kaca paper `paper` under the current transform, with no shadow: the
+/// backdrop drawn into its `dest` under `flat` (the window's unrotated dip)
+/// and cut to the paper through a layer, so the cut leans with the paper; then
+/// the tint and the 1 dip rim.
+pub(crate) fn draw_glass(
+    rt: &ID2D1RenderTarget,
+    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    res: &Res,
+    g: GlassFill,
+    paper: &D2D1_ROUNDED_RECT,
+    backdrop: Option<&KacaBackdrop>,
+    flat: &Matrix3x2,
+) {
+    if let Some(b) = backdrop
+        && let Some(bmp) = res.backdrop_bitmap(rt, b)
+        && let Ok(mask) = unsafe { res.gfx.d2d.CreateRoundedRectangleGeometry(paper) }
+    {
+        let mut base = Matrix3x2::identity();
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: D2D_RECT_F {
+                left: f32::MIN,
+                top: f32::MIN,
+                right: f32::MAX,
+                bottom: f32::MAX,
+            },
+            geometricMask: ManuallyDrop::new(Some(mask.into())),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        let d = b.dest;
+        unsafe {
+            rt.GetTransform(&mut base);
+            rt.PushLayer(&params, None::<&ID2D1Layer>);
+            // The layer keeps its own reference while pushed.
+            drop(ManuallyDrop::into_inner(params.geometricMask));
+            rt.SetTransform(flat);
+            rt.DrawBitmap(
+                &bmp,
+                Some(&D2D_RECT_F {
+                    left: d.x,
+                    top: d.y,
+                    right: d.x + d.w,
+                    bottom: d.y + d.h,
+                }),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+            rt.SetTransform(&base);
+            rt.PopLayer();
+        }
+    }
+    let r = &paper.rect;
+    let rim = rr(r.left + 0.5, r.top + 0.5, r.right - r.left - 1.0, r.bottom - r.top - 1.0, paper.radiusX - 0.5);
+    unsafe {
+        brush.SetColor(&color(g.tint_rgb, g.tint_pct as f32 / 100.0));
+        rt.FillRoundedRectangle(paper, brush);
+        brush.SetColor(&color(0xFFFFFF, g.rim_pct as f32 / 100.0));
+        rt.DrawRoundedRectangle(&rim, brush, 1.0, None);
     }
 }
 
@@ -1333,19 +1429,24 @@ pub fn draw(c: &Canvas, res: &Res, s: &Scene) {
         }
     }
 
-    // A soft shadow, then the paper.
-    for (grow, alpha) in [(5.0, 0.035), (3.0, 0.05), (1.5, 0.07)] {
-        set(0x000000, alpha);
-        unsafe {
-            rt.FillRoundedRectangle(
-                &rr(ox - grow, oy - grow + 2.0, s.w + 2.0 * grow, h + 2.0 * grow, RADIUS + grow),
-                brush,
-            );
+    // A soft shadow, then the paper; glass has no shadow (it would show
+    // through).
+    if let Some(g) = t.glass {
+        draw_glass(&rt, brush, res, g, &rr(ox, oy, s.w, h, RADIUS), s.backdrop, &straight);
+    } else {
+        for (grow, alpha) in [(5.0, 0.035), (3.0, 0.05), (1.5, 0.07)] {
+            set(0x000000, alpha);
+            unsafe {
+                rt.FillRoundedRectangle(
+                    &rr(ox - grow, oy - grow + 2.0, s.w + 2.0 * grow, h + 2.0 * grow, RADIUS + grow),
+                    brush,
+                );
+            }
         }
-    }
-    set(t.fill, 1.0);
-    unsafe {
-        rt.FillRoundedRectangle(&rr(ox, oy, s.w, h, RADIUS), brush);
+        set(t.fill, 1.0);
+        unsafe {
+            rt.FillRoundedRectangle(&rr(ox, oy, s.w, h, RADIUS), brush);
+        }
     }
     if let Some(strip) = t.strip {
         unsafe {
@@ -2458,9 +2559,57 @@ pub fn peek_look(look: CatLook) -> CatLook {
     }
 }
 
+/// Runs `f` on a `size` canvas cleared to transparent, with no window, and
+/// returns what it drew: premultiplied BGRA, top-down.
+#[cfg(test)]
+pub(crate) fn offscreen(res: &Res, size: (i32, i32), f: impl FnOnce(&Canvas)) -> Vec<u8> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GdiFlush, SelectObject,
+    };
+    let canvas = Canvas::with_gfx(res.gfx.clone(), size).expect("a canvas");
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size.0,
+            biHeight: -size.1,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut bits = std::ptr::null_mut();
+        let dib = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).expect("a DIB");
+        let previous = SelectObject(dc, dib.into());
+        let (rt, _, _) = canvas.parts();
+        let bounds = RECT { left: 0, top: 0, right: size.0, bottom: size.1 };
+        rt.BindDC(dc, &bounds).expect("the canvas binds to the DIB");
+        rt.BeginDraw();
+        rt.Clear(Some(&color(0, 0.0)));
+        f(&canvas);
+        rt.EndDraw(None, None).expect("drawn");
+        let _ = GdiFlush();
+        let pixels = std::slice::from_raw_parts(bits as *const u8, (size.0 * size.1 * 4) as usize).to_vec();
+        SelectObject(dc, previous);
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(dc);
+        pixels
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::{Accent, Surface, island};
+    use crate::ui::glass::Polarity;
+    use crate::ui::mascot::mix;
+    use crate::widgets::kaca::{KacaLook, kaca_tones};
+    use crate::widgets::sticky::{Paper, tones};
 
     fn key(name: &str, w: u32, h: u32) -> ImgKey {
         (name.to_owned(), w, h)
@@ -3246,5 +3395,169 @@ mod tests {
                 assert!(w <= 240.0 - 12.0, "{lang:?} {key:?}: {w:.1} in a default note");
             }
         }
+    }
+
+    // ---------------------------------------------------------------- Kaca
+
+    const NOTE_W: f32 = 240.0;
+    const NOTE_H: f32 = 200.0;
+
+    /// A plain 240 x 200 note at scale 1: no text, no ruling, no cat.
+    fn plain_scene<'a>(tones: Tones, backdrop: Option<&'a KacaBackdrop>) -> Scene<'a> {
+        let frame_accent = tones.accent;
+        Scene {
+            w: NOTE_W,
+            h: NOTE_H,
+            scale: 1.0,
+            tones,
+            rolled: false,
+            pinned: false,
+            header: 0.0,
+            hot: None,
+            plus_enabled: true,
+            date: String::new(),
+            footer: String::new(),
+            text_size: TextSize::M,
+            rolled_note: String::new(),
+            title: String::new(),
+            body: None,
+            scroll: 0.0,
+            selection: None,
+            caret_on: false,
+            guides: &[],
+            margins: margins(),
+            font: NoteFont::Vale,
+            pattern: Pattern::Polos,
+            deco: Deco::default(),
+            stamp: Stamp::default(),
+            lang: Lang::En,
+            tilt: 0.0,
+            progress: None,
+            confetti: &[],
+            cat_pose: CatPose::default(),
+            dx: 0.0,
+            chip: None,
+            highlight: 0.0,
+            drop_hover: false,
+            peek: None,
+            cat: CatLook::default(),
+            frame_accent,
+            stack: None,
+            tuck: None,
+            cue: None,
+            bar: None,
+            styles: &[],
+            dark_paper: false,
+            images: None,
+            backdrop,
+        }
+    }
+
+    /// The window of a plain scene, in px at scale 1.
+    fn note_window() -> (i32, i32) {
+        let (w, h) = window_dip(NOTE_W, NOTE_H, margins());
+        (w as i32, h as i32)
+    }
+
+    /// Smoke glass at tint 0.40.
+    fn smoke_40() -> Tones {
+        let look = KacaLook { polarity: Polarity::Smoke, tint: 0.40, worst: None };
+        kaca_tones(&look, &island(Accent::ALL[0], Surface::Espresso), Accent::ALL[0])
+    }
+
+    /// A solid opaque `rgb` backdrop over a whole `size` window.
+    fn solid_backdrop(size: (i32, i32), rgb: u32) -> KacaBackdrop {
+        let (w, h) = (size.0 as u32, size.1 as u32);
+        let px = [(rgb & 0xFF) as u8, ((rgb >> 8) & 0xFF) as u8, ((rgb >> 16) & 0xFF) as u8, 0xFF];
+        KacaBackdrop {
+            w,
+            h,
+            bgra: px.repeat((w * h) as usize),
+            dest: DipRect::new(0.0, 0.0, w as f32, h as f32),
+            generation: 1,
+        }
+    }
+
+    fn render_note(s: &Scene) -> Vec<u8> {
+        let res = Res::new(UiFont::Sans).expect("DirectWrite works without a window");
+        offscreen(&res, note_window(), |c| draw(c, &res, s))
+    }
+
+    /// The pixel at (`x`, `y`) of a `w` px wide render: (rgb, alpha), premultiplied.
+    fn px(pixels: &[u8], w: i32, x: f32, y: f32) -> (u32, u8) {
+        let i = ((y as i32 * w + x as i32) * 4) as usize;
+        let rgb = (pixels[i + 2] as u32) << 16 | (pixels[i + 1] as u32) << 8 | pixels[i] as u32;
+        (rgb, pixels[i + 3])
+    }
+
+    fn near(a: u32, b: u32, tol: i32) -> bool {
+        [16, 8, 0].iter().all(|sh| (((a >> sh) & 0xFF) as i32 - ((b >> sh) & 0xFF) as i32).abs() <= tol)
+    }
+
+    /// 3 dip left of the paper, half way down: inside the shadow band.
+    fn shadow_at() -> (f32, f32) {
+        let m = margins();
+        (m.0 - 3.0, m.1 + NOTE_H / 2.0)
+    }
+
+    /// Inside the paper's left edge, below the header: no text, no rim.
+    fn paper_at() -> (f32, f32) {
+        let m = margins();
+        (m.0 + 6.0, m.1 + NOTE_H * 0.6)
+    }
+
+    #[test]
+    fn kaca_note_has_no_shadow_and_a_see_through_paper() {
+        let pixels = render_note(&plain_scene(smoke_40(), None));
+        let w = note_window().0;
+        let (sx, sy) = shadow_at();
+        assert_eq!(px(&pixels, w, sx, sy).1, 0, "no shadow round a Kaca note");
+        let (x, y) = paper_at();
+        let a = px(&pixels, w, x, y).1 as i32;
+        assert!((a - 102).abs() <= 3, "the paper is the tint, 0.40 opaque: alpha {a}");
+    }
+
+    #[test]
+    fn kaca_backdrop_shows_through_the_tint() {
+        let t = smoke_40();
+        let g = t.glass.expect("Kaca tones carry a glass fill");
+        let back = solid_backdrop(note_window(), 0x3366CC);
+        let pixels = render_note(&plain_scene(t, Some(&back)));
+        let (x, y) = paper_at();
+        let (rgb, a) = px(&pixels, note_window().0, x, y);
+        let want = mix(0x3366CC, g.tint_rgb, 0.40);
+        assert_eq!(a, 255, "the backdrop makes the paper opaque");
+        assert!(near(rgb, want, 3), "{rgb:06X} is the tint over the backdrop, {want:06X}");
+    }
+
+    #[test]
+    fn kaca_backdrop_is_clipped_to_the_paper() {
+        let back = solid_backdrop(note_window(), 0x3366CC);
+        let pixels = render_note(&plain_scene(smoke_40(), Some(&back)));
+        let w = note_window().0;
+        let m = margins();
+        // Just outside the rounded bottom-left corner, and in the margin.
+        assert_eq!(px(&pixels, w, m.0 + 1.0, m.1 + NOTE_H - 2.0).1, 0, "outside the corner");
+        let (sx, sy) = shadow_at();
+        assert_eq!(px(&pixels, w, sx, sy).1, 0, "outside the paper");
+    }
+
+    #[test]
+    fn krem_note_unchanged() {
+        let island = island(Accent::ALL[0], Surface::Espresso);
+        let t = tones(Paper::Krem, &island, Accent::ALL[0]);
+        assert!(t.glass.is_none());
+        let plain = render_note(&plain_scene(t, None));
+        // A backdrop handed to a paper that is not glass is not drawn.
+        let back = solid_backdrop(note_window(), 0x3366CC);
+        let with = render_note(&plain_scene(t, Some(&back)));
+        let w = note_window().0;
+        let (sx, sy) = shadow_at();
+        let (x, y) = paper_at();
+        assert!(px(&plain, w, sx, sy).1 > 0, "Krem keeps its shadow");
+        assert_eq!(px(&plain, w, x, y), (t.fill, 255), "Krem paper is its opaque fill");
+        assert_eq!(px(&with, w, sx, sy), px(&plain, w, sx, sy));
+        assert_eq!(px(&with, w, x, y), px(&plain, w, x, y));
+        assert!(with == plain, "the same pixels everywhere");
     }
 }

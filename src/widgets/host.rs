@@ -2072,6 +2072,7 @@ fn draw(s: &mut State, i: usize) {
             hot: w.hot_image,
             cache: &w.img,
         }),
+        backdrop: None,
     };
     let alpha = alpha_u8(w, now);
     if let Some(canvas) = &w.canvas

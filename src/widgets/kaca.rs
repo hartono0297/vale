@@ -10,7 +10,7 @@ use crate::theme::{Accent, Palette};
 use crate::ui::glass::{self, Extremes, Polarity, TINT_CAP};
 use crate::ui::glass_policy::MIN_GAP;
 use crate::ui::mascot::mix;
-use crate::widgets::sticky::{blend, contrast, Paper, Tones, INK};
+use crate::widgets::sticky::{blend, contrast, DipRect, Paper, Tones, INK};
 use crate::widgets::sticky::{DONE_ALPHA, RULING_ALPHA, RULING_ALPHA_DARK, SECONDARY_ALPHA};
 
 /// The glass under a Kaca widget's text: the tint's colour and share and the
@@ -20,6 +20,18 @@ pub struct GlassFill {
     pub tint_rgb: u32,
     pub tint_pct: u8,
     pub rim_pct: u8,
+}
+
+/// A classic-mode backdrop already cut to one window: opaque BGRA, top-down,
+/// covering `dest` (dip, in the window's unrotated drawing space).
+/// `generation` changes whenever the pixels do, and no two backdrops shown at
+/// once share one: the painters cache the uploaded bitmap by it.
+pub struct KacaBackdrop {
+    pub w: u32,
+    pub h: u32,
+    pub bgra: Vec<u8>,
+    pub dest: DipRect,
+    pub generation: u64,
 }
 
 /// What a widget's backdrop made of its glass: smoke or frost, the tint, and
