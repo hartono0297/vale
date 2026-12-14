@@ -44,6 +44,8 @@ pub struct KacaTarget {
 pub type Grab = fn(Rect, &[HWND]) -> Option<Frozen>;
 /// The monitor (px) a window rect is on.
 pub type MonitorOf = fn(Rect) -> Rect;
+/// The shown windows above and below a window (`windows_around`).
+pub type Walk = fn(HWND) -> (Vec<(isize, Rect)>, Vec<(isize, Rect)>);
 
 /// The notch's dead-band: a re-measure redraws only past these.
 const TINT_BAND: f32 = 0.02;
@@ -70,7 +72,8 @@ struct Entry {
     fade: Option<(KacaLook, Instant)>,
     /// The windows over or under the paper at the last 1 s check.
     around: Option<Vec<(isize, Rect)>>,
-    /// They changed since the last measure.
+    /// They changed, or it was covered or the grab failed, since the last
+    /// measure: the next 1 s check measures it.
     pending: bool,
 }
 
@@ -84,6 +87,7 @@ pub struct KacaDesk {
     smoke: u32,
     grab: Grab,
     monitor_of: MonitorOf,
+    walk: Walk,
 }
 
 /// The monitor holding the middle of `r`.
@@ -97,6 +101,12 @@ fn no_grab(_: Rect, _: &[HWND]) -> Option<Frozen> {
     None
 }
 
+/// Tests see no other windows.
+#[cfg(test)]
+fn no_windows(_: HWND) -> (Vec<(isize, Rect)>, Vec<(isize, Rect)>) {
+    (Vec::new(), Vec::new())
+}
+
 impl KacaDesk {
     pub fn new() -> KacaDesk {
         #[cfg(not(test))]
@@ -107,6 +117,10 @@ impl KacaDesk {
     }
 
     pub fn with_grab(grab: Grab, monitor_of: MonitorOf) -> KacaDesk {
+        #[cfg(not(test))]
+        let walk: Walk = windows_around;
+        #[cfg(test)]
+        let walk: Walk = no_windows;
         let t = crate::theme::current();
         KacaDesk {
             entries: HashMap::new(),
@@ -116,7 +130,21 @@ impl KacaDesk {
             smoke: crate::theme::island(t.accent, t.surface).surface,
             grab,
             monitor_of,
+            walk,
         }
+    }
+
+    #[cfg(test)]
+    pub fn set_walk(&mut self, walk: Walk) {
+        self.walk = walk;
+    }
+
+    /// Whether a window above (other than the `island`) covers `paper`, and
+    /// the signature of the windows round it (`look_around`), for the widget
+    /// window `hwnd`.
+    pub fn around(&self, hwnd: HWND, island: HWND, paper: Rect) -> (bool, Vec<(isize, Rect)>) {
+        let (above, below) = (self.walk)(hwnd);
+        look_around(paper, island.0 as isize, &above, &below)
     }
 
     /// The island surface changed: every look is made again from what was
@@ -194,7 +222,12 @@ impl KacaDesk {
         let mut groups: Vec<(Rect, Vec<&KacaTarget>)> = Vec::new();
         for t in targets {
             let e = self.entries.entry(t.id.clone()).or_default();
-            if self.fallback || !kaca::measure_due(why, e.last, now, t.covered) {
+            if self.fallback {
+                continue;
+            }
+            if !kaca::measure_due(why, e.last, now, t.covered) {
+                // Covered: the 1 s check measures it once it is not.
+                e.pending |= t.covered;
                 continue;
             }
             let m = (self.monitor_of)(t.window_px);
@@ -211,10 +244,12 @@ impl KacaDesk {
             let area = Rect::new(u.x - pad, u.y - pad, u.w + 2 * pad, u.h + 2 * pad).intersect(&monitor);
             let hide: Vec<HWND> = group.iter().map(|t| t.hwnd).collect();
             let shot = if area.is_empty() { None } else { (self.grab)(area, &hide) };
+            // A failed grab stays pending: the 1 s check tries again once the
+            // gap after this try is over.
             for t in &group {
                 if let Some(e) = self.entries.get_mut(&t.id) {
                     e.last = Some(now);
-                    e.pending = false;
+                    e.pending = shot.is_none();
                 }
             }
             let Some(f) = shot else { continue };
@@ -351,17 +386,24 @@ fn cut(b: &Backdrop, win: Rect, scale: f32) -> Option<KacaBackdrop> {
 
 /// What the 1 s check makes of the windows round a paper: covered when one
 /// above overlaps it, and the signature, every overlapping window above or
-/// below with its rect (a pinned widget follows what moves under it).
-pub fn look_around(paper: Rect, above: &[(isize, Rect)], below: &[(isize, Rect)]) -> (bool, Vec<(isize, Rect)>) {
+/// below with its rect (a pinned widget follows what moves under it). The
+/// `island`'s window is left out: it is mostly transparent.
+pub fn look_around(
+    paper: Rect,
+    island: isize,
+    above: &[(isize, Rect)],
+    below: &[(isize, Rect)],
+) -> (bool, Vec<(isize, Rect)>) {
     let over = |r: &Rect| !paper.intersect(r).is_empty();
-    let rects: Vec<Rect> = above.iter().map(|(_, r)| *r).collect();
+    let rects: Vec<Rect> = above.iter().filter(|(h, _)| *h != island).map(|(_, r)| *r).collect();
     let covered = kaca::covered(paper, &rects);
-    let sig = above.iter().chain(below).filter(|(_, r)| over(r)).copied().collect();
+    let sig = above.iter().chain(below).filter(|(h, r)| *h != island && over(r)).copied().collect();
     (covered, sig)
 }
 
 /// The windows above and below `hwnd` in the z-order that show: visible, not
 /// cloaked, not minimised, with their rects (px, the visible frame).
+#[cfg_attr(test, allow(dead_code))]
 pub fn windows_around(hwnd: HWND) -> (Vec<(isize, Rect)>, Vec<(isize, Rect)>) {
     let walk = |dir| {
         let mut out = Vec::new();
@@ -380,6 +422,7 @@ pub fn windows_around(hwnd: HWND) -> (Vec<(isize, Rect)>, Vec<(isize, Rect)>) {
     (walk(GW_HWNDPREV), walk(GW_HWNDNEXT))
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn shown_rect(hwnd: HWND) -> Option<Rect> {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
@@ -788,17 +831,77 @@ mod tests {
         let over = (1, Rect::new(300, 150, 100, 100));
         let away = (2, Rect::new(800, 800, 100, 100));
         let under = (3, Rect::new(50, 50, 120, 120));
-        let (covered, sig) = look_around(paper, &[away], &[under]);
+        let (covered, sig) = look_around(paper, 0, &[away], &[under]);
         assert!(!covered, "only a window above covers");
         assert_eq!(sig, vec![under]);
-        let (covered, sig) = look_around(paper, &[over, away], &[]);
+        let (covered, sig) = look_around(paper, 0, &[over, away], &[]);
         assert!(covered);
         assert_eq!(sig, vec![over]);
         // A window below that moves changes it; one that does not overlap does not.
         let moved = (3, Rect::new(60, 50, 120, 120));
-        assert_ne!(look_around(paper, &[], &[under]).1, look_around(paper, &[], &[moved]).1);
+        assert_ne!(look_around(paper, 0, &[], &[under]).1, look_around(paper, 0, &[], &[moved]).1);
         let far = (4, Rect::new(900, 900, 50, 50));
         let farther = (4, Rect::new(950, 900, 50, 50));
-        assert_eq!(look_around(paper, &[], &[under, far]).1, look_around(paper, &[], &[under, farther]).1);
+        assert_eq!(look_around(paper, 0, &[], &[under, far]).1, look_around(paper, 0, &[], &[under, farther]).1);
+    }
+
+    #[test]
+    fn the_island_never_covers() {
+        // The island's window is mostly transparent: over the paper it
+        // neither covers it nor counts in the signature.
+        let paper = Rect::new(1024, 96, 240, 208);
+        let island = (7, Rect::new(650, 0, 620, 330));
+        let (covered, sig) = look_around(paper, 7, &[island], &[]);
+        assert!(!covered);
+        assert!(sig.is_empty());
+        let other = (8, Rect::new(650, 0, 620, 330));
+        assert!(look_around(paper, 7, &[island, other], &[]).0, "any other window still covers");
+    }
+
+    #[test]
+    fn a_widget_covered_at_its_trigger_is_measured_once_uncovered() {
+        let mut d = desk(grab_grey);
+        grey(255);
+        let now = Instant::now();
+        let sig = vec![(5, Rect::new(0, 0, 50, 50))];
+        let covered = KacaTarget { covered: true, ..target("a", 100, 100) };
+        assert!(d.measure(Why::Shown, std::slice::from_ref(&covered), now).is_empty());
+        assert_eq!(grabs(), 0);
+        // Still covered: the checks keep it pending but do not measure it.
+        for k in 1..4 {
+            let at = now + Duration::from_secs(k);
+            assert!(d.note_around("a", sig.clone()), "pending while covered");
+            d.measure(Why::WindowsChanged, std::slice::from_ref(&covered), at);
+        }
+        assert_eq!(grabs(), 0);
+        // Uncovered, the signature unchanged: the next check measures it once.
+        let at = now + Duration::from_secs(4);
+        assert!(d.note_around("a", sig.clone()));
+        assert_eq!(d.measure(Why::WindowsChanged, &[target("a", 100, 100)], at), vec!["a".to_owned()]);
+        assert_eq!(grabs(), 1);
+        for _ in 0..4 {
+            assert!(!d.note_around("a", sig.clone()), "measured: no longer pending");
+        }
+        assert_eq!(grabs(), 1);
+    }
+
+    #[test]
+    fn a_failed_grab_is_retried_by_the_next_check() {
+        let mut d = desk(grab_none);
+        let now = Instant::now();
+        let sig = Vec::new();
+        assert!(d.measure(Why::Shown, &[target("a", 100, 100)], now).is_empty());
+        assert_eq!(grabs(), 1);
+        assert!(d.note_around("a", sig.clone()), "the failed grab left it pending");
+        // The retry keeps the gap after the try that failed.
+        d.measure(Why::WindowsChanged, &[target("a", 100, 100)], now + Duration::from_secs(1));
+        assert_eq!(grabs(), 1);
+        d.grab = grab_grey;
+        grey(255);
+        assert!(d.note_around("a", sig.clone()));
+        let changed = d.measure(Why::WindowsChanged, &[target("a", 100, 100)], now + Duration::from_secs(2));
+        assert_eq!(changed, vec!["a".to_owned()]);
+        assert_eq!(grabs(), 2);
+        assert!(!d.note_around("a", sig), "measured: no longer pending");
     }
 }

@@ -15,6 +15,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use chrono::{Days, Local, NaiveDateTime, TimeDelta, Timelike};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -22,7 +23,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG,
     PostQuitMessage, RegisterClassExW, SetTimer, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -135,6 +136,7 @@ pub fn run(reset: bool) {
         });
     });
     with_demo(Demo::sync);
+    with_demo(|d| d.host.kaca_system_changed(crate::widgets::demo::kaca_fallback()));
     unsafe {
         let _ = SetTimer(Some(owner), TICK_TIMER, TICK_MS, None);
     }
@@ -178,6 +180,7 @@ impl Demo {
     fn tick(&mut self) {
         let labels: Vec<(String, Label)> = self.labels().into_iter().map(|(c, l)| (c.id, l)).collect();
         self.host.set_labels(&labels);
+        self.host.kaca_tick(Instant::now());
     }
 
     /// The cards' events and the editor's results, applied to the demo file.
@@ -275,11 +278,15 @@ unsafe extern "system" fn owner_proc(
             with_demo(Demo::tick);
             return LRESULT(0);
         }
+        WM_SETTINGCHANGE => {
+            with_demo(|d| d.host.kaca_system_changed(crate::widgets::demo::kaca_fallback()));
+        }
         WM_DISPLAYCHANGE => {
             let displays = arrange_win::displays();
             with_demo(|d| {
                 d.displays = displays;
                 d.sync();
+                d.host.kaca_display_changed();
             });
             return LRESULT(0);
         }

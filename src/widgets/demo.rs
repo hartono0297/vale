@@ -38,7 +38,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG,
     PostQuitMessage, RegisterClassExW, SetTimer, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -69,6 +69,16 @@ const SAVE_MS: u32 = 1500;
 /// The reminders' one-shot, the island's `TIMER_STICKY_REMIND` (47). The demo
 /// has no island: a fire raises the note and shakes it, and shows no notice.
 const REMIND_TIMER: usize = 47;
+/// The Kaca notes' 1 s check (the island runs it on its system tick).
+const KACA_TIMER: usize = 48;
+const KACA_MS: u32 = 1000;
+
+/// Whether Kaca falls back to a solid paper: transparency effects off or high
+/// contrast on (the demos do not read battery saver).
+pub(crate) fn kaca_fallback() -> bool {
+    use crate::sources::glass_env;
+    !glass_env::transparency_on() || glass_env::high_contrast_on()
+}
 
 struct Demo {
     owner: HWND,
@@ -455,6 +465,7 @@ fn run_scene(reset: bool, with_list: bool) {
         });
     });
     with_demo(Demo::sync);
+    with_demo(|d| d.host.kaca_system_changed(kaca_fallback()));
     with_demo(Demo::remind_fire);
     with_demo(Demo::bar_preview);
     if with_list {
@@ -462,11 +473,13 @@ fn run_scene(reset: bool, with_list: bool) {
     }
     println!("widgets-demo: notes in {}", store_path().display());
     unsafe {
+        let _ = SetTimer(Some(owner), KACA_TIMER, KACA_MS, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        let _ = KillTimer(Some(owner), KACA_TIMER);
     }
     with_demo(|d| {
         d.save();
@@ -809,11 +822,19 @@ unsafe extern "system" fn owner_proc(
             with_demo(Demo::remind_fire);
             return LRESULT(0);
         }
+        WM_TIMER if wparam.0 == KACA_TIMER => {
+            with_demo(|d| d.host.kaca_tick(Instant::now()));
+            return LRESULT(0);
+        }
+        WM_SETTINGCHANGE => {
+            with_demo(|d| d.host.kaca_system_changed(kaca_fallback()));
+        }
         WM_DISPLAYCHANGE => {
             let displays = arrange_win::displays();
             with_demo(|d| {
                 d.displays = displays;
                 d.host.displays_changed(&d.displays);
+                d.host.kaca_display_changed();
             });
             return LRESULT(0);
         }

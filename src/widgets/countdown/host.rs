@@ -353,13 +353,13 @@ impl CountdownHost {
     /// per `MIN_GAP`). With no Kaca card shown this does nothing at all.
     pub fn kaca_tick(&mut self, now: Instant) {
         let due: Vec<String> = with(|s| {
-            let State { cards, desk, .. } = s;
+            let State { cards, desk, owner, .. } = s;
             let Some(desk) = desk.as_mut() else { return Vec::new() };
             cards
                 .iter()
                 .filter(|c| measurable(c))
                 .filter_map(|c| {
-                    let (t, sig) = kaca_target(c);
+                    let (t, sig) = kaca_target(c, *owner, desk);
                     desk.note_around(&t.id, sig).then_some(t.id)
                 })
                 .collect()
@@ -686,6 +686,7 @@ fn flush_dirty(s: &mut State) {
 
 fn draw(s: &mut State, i: usize) {
     s.cards[i].dirty = false;
+    s.cards[i].kaca_fading = false;
     s.draws += 1;
     if s.cards[i].rect.w <= 0 {
         return;
@@ -750,14 +751,13 @@ fn measurable(c: &Card) -> bool {
 }
 
 /// Card `c` as a measuring target, and the windows over or under it (the
-/// 1 s check's signature).
-fn kaca_target(c: &Card) -> (KacaTarget, Vec<(isize, Rect)>) {
+/// 1 s check's signature), the `island` left out.
+fn kaca_target(c: &Card, island: HWND, desk: &KacaDesk) -> (KacaTarget, Vec<(isize, Rect)>) {
     let k = c.scale;
     let (ox, oy) = c.origin();
     let size = (((CARD_W + 2.0 * MARGIN) * k).round() as i32, ((CARD_H + 2.0 * MARGIN) * k).round() as i32);
     let window_px = Rect::new(ox, oy, size.0, size.1);
-    let (above, below) = kaca_desk::windows_around(c.hwnd);
-    let (covered, sig) = kaca_desk::look_around(c.rect, &above, &below);
+    let (covered, sig) = desk.around(c.hwnd, island, c.rect);
     let target = KacaTarget {
         id: c.c.id.clone(),
         hwnd: c.hwnd,
@@ -805,12 +805,12 @@ fn kaca_refresh() {
 /// `TIMER_FADE` until it is over.
 fn kaca_measure(why: Why, pick: impl Fn(&Card) -> bool, now: Instant) {
     let job = with(|s| {
-        let targets: Vec<KacaTarget> =
-            s.cards.iter().filter(|c| measurable(c) && pick(c)).map(|c| kaca_target(c).0).collect();
-        if targets.is_empty() {
+        let picked: Vec<&Card> = s.cards.iter().filter(|c| measurable(c) && pick(c)).collect();
+        if picked.is_empty() {
             return None;
         }
         let mut desk = s.desk.take().unwrap_or_else(KacaDesk::new);
+        let targets: Vec<KacaTarget> = picked.into_iter().map(|c| kaca_target(c, s.owner, &desk).0).collect();
         desk.set_animate(s.animate);
         Some((desk, targets))
     })
