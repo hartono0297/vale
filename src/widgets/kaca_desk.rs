@@ -176,9 +176,12 @@ impl KacaDesk {
         changed
     }
 
-    /// The windows present through composition: no backdrop is cut. Set by
-    /// the live presentation, which comes after this.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Whether Kaca draws as a solid paper now (`set_fallback`).
+    pub fn fallback(&self) -> bool {
+        self.fallback
+    }
+
+    /// The windows present through composition: no backdrop is cut.
     pub fn set_live(&mut self, live: bool) {
         self.live = live;
     }

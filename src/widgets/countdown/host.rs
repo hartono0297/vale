@@ -12,7 +12,7 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
-use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -22,14 +22,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     WM_APP, AppendMenuW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_USERDATA, GetCursorPos, GetShellWindow, GetWindowLongPtrW,
-    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, IDC_HAND, IDC_SIZEALL, KillTimer, LoadCursorW,
+    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, IDC_HAND, IDC_SIZEALL, KillTimer, LWA_ALPHA, LoadCursorW,
     MA_NOACTIVATE, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassExW, SW_HIDE,
     SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD,
+    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPOS, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED,
     WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_NULL, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
@@ -45,7 +45,8 @@ use crate::widgets::countdown::paint::{self, MARGIN};
 use crate::widgets::countdown::{CARD_H, CARD_W, MAX_COUNTDOWNS, WM_APP_COUNTDOWN};
 use crate::widgets::kaca::Why;
 use crate::widgets::kaca_desk::{self, KacaDesk, KacaTarget};
-use crate::widgets::paint::Res;
+use crate::widgets::kaca_live::{self, Presenter, Shape};
+use crate::widgets::paint::{RADIUS, Res};
 use crate::widgets::place;
 use crate::widgets::prefs::{FullscreenRule, WidgetLayer, WidgetPrefs};
 use crate::widgets::snap::{clamp_rect, snap_move_for};
@@ -136,6 +137,11 @@ struct Card {
     /// The card on the desktop (px), without the margin.
     rect: Rect,
     canvas: Option<Canvas>,
+    /// The window is `WS_EX_NOREDIRECTIONBITMAP`: a Kaca card presents
+    /// through composition (`present`), not `UpdateLayeredWindow`.
+    live: bool,
+    /// The live window's presenter, made with its first frame.
+    present: Option<Presenter>,
     shown: bool,
     /// Hidden over a fullscreen app.
     away: bool,
@@ -192,6 +198,8 @@ struct State {
     desk: Option<KacaDesk>,
     /// Kaca cards whose drag ended: measured once the handler is done.
     kaca_moved: Vec<String>,
+    /// Composition failed for a Kaca card: from then on they present classic.
+    live_failed: bool,
 }
 
 thread_local! {
@@ -256,6 +264,7 @@ impl CountdownHost {
                 draws: 0,
                 desk: None,
                 kaca_moved: Vec::new(),
+                live_failed: false,
             });
         });
         CountdownHost { _private: () }
@@ -448,7 +457,7 @@ fn sync(ctx: &Ctx) {
     let mut fresh: Vec<(String, HWND)> = Vec::new();
     for (c, _) in &wanted {
         if !have.contains(&c.id)
-            && let Some(hwnd) = create_window()
+            && let Some(hwnd) = create_window(with(|s| wants_live(s, c.paper)).unwrap_or(false))
         {
             fresh.push((c.id.clone(), hwnd));
         }
@@ -518,6 +527,8 @@ fn blank(hwnd: HWND, c: &Countdown, l: &Label) -> Card {
         scale: 1.0,
         rect: Rect::new(0, 0, 0, 0),
         canvas: None,
+        live: no_redirection(hwnd),
+        present: None,
         shown: false,
         away: false,
         lifted: false,
@@ -650,14 +661,20 @@ fn register_class() -> bool {
     true
 }
 
-fn create_window() -> Option<HWND> {
+/// A card window; `live` makes it present through composition (Kaca).
+fn create_window(live: bool) -> Option<HWND> {
     if !register_class() {
         return None;
     }
     let module = unsafe { GetModuleHandleW(None) }.ok()?;
-    unsafe {
+    let ex = if live {
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP
+    } else {
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW
+    };
+    let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+            ex,
             CLASS,
             w!("Vale countdown"),
             WS_POPUP,
@@ -671,7 +688,36 @@ fn create_window() -> Option<HWND> {
             None,
         )
     }
-    .ok()
+    .ok()?;
+    if live {
+        // Layered at one alpha, like the island's live window: the region
+        // takes the clicks. None before the first frame.
+        if unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }.is_err() {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return None;
+        }
+        kaca_live::clear_region(hwnd);
+    }
+    Some(hwnd)
+}
+
+/// Whether `hwnd` was made to present through composition.
+fn no_redirection(hwnd: HWND) -> bool {
+    let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    ex & WS_EX_NOREDIRECTIONBITMAP.0 != 0
+}
+
+/// Whether a card on `paper` presents through composition now: Kaca not in
+/// the solid fallback, nothing forcing classic, composition not failed.
+fn wants_live(s: &State, paper: Paper) -> bool {
+    let kaca = paper == Paper::Kaca && !s.desk.as_ref().is_some_and(KacaDesk::fallback);
+    let force = kaca_live::force_classic();
+    if kaca && force {
+        kaca_live::log_classic("DI_FORCE_CLASSIC=1");
+    }
+    kaca_live::present_mode(kaca, force, s.live_failed) == kaca_live::Mode::Live
 }
 
 // ------------------------------------------------------------------ drawing
@@ -694,7 +740,15 @@ fn draw(s: &mut State, i: usize) {
     if s.res.is_none() {
         s.res = Res::new(s.font).ok();
     }
-    let State { res, cards, lang, desk, .. } = s;
+    // A card whose paper, fallback or composition calls for the other mode
+    // gets its window made again once the handler is done (`kaca_swap`).
+    if wants_live(s, s.cards[i].c.paper) != s.cards[i].live {
+        unsafe {
+            let _ = PostMessageW(Some(s.cards[i].hwnd), WM_KACA, WPARAM(0), LPARAM(0));
+        }
+    }
+    let live_ok = !kaca_live::force_classic() && !s.live_failed;
+    let State { res, cards, lang, desk, live_failed, .. } = s;
     let Some(res) = res.as_ref() else { return };
     let card = &mut cards[i];
     let k = card.scale;
@@ -709,7 +763,9 @@ fn draw(s: &mut State, i: usize) {
     // Kaca: the look its backdrop gave (or a solid paper), the classic
     // backdrop, and the look it is fading from after a polarity flip.
     let kaca = card.c.paper == Paper::Kaca;
-    let desk: &KacaDesk = desk.get_or_insert_with(KacaDesk::new);
+    let desk = desk.get_or_insert_with(KacaDesk::new);
+    desk.set_live(live_ok);
+    let desk: &KacaDesk = desk;
     let t = theme::current();
     let island = theme::island(t.accent, t.surface);
     let (tones, backdrop) = if kaca {
@@ -737,10 +793,48 @@ fn draw(s: &mut State, i: usize) {
         crate::ui::glass_fade::blend_premul(&a, &b, t, &mut out);
         Some(out)
     });
-    let _ = canvas.paint_with(card.hwnd, origin, 0.0, 255, |cv| match &blended {
+    let paint_into = |cv: &Canvas| match &blended {
         Some(px) => kaca_desk::draw_pixels(cv, px),
         None => draw_in(cv, &tones),
-    });
+    };
+    if !card.live {
+        let _ = canvas.paint_with(card.hwnd, origin, 0.0, 255, paint_into);
+        return;
+    }
+    // Live: drawn into the canvas alone (there is no layered window to push
+    // to, so its present fails), then handed to composition with the glass
+    // cut to the card.
+    let _ = canvas.paint_with(HWND::default(), origin, 0.0, 255, paint_into);
+    let size = canvas.size();
+    let m = MARGIN * k;
+    let shapes = if tones.glass.is_some() {
+        vec![Shape {
+            paper_px: Rect::new(
+                m.round() as i32,
+                m.round() as i32,
+                (CARD_W * k).round() as i32,
+                (CARD_H * k).round() as i32,
+            ),
+            radius_px: RADIUS * k,
+            tilt_deg: 0.0,
+        }]
+    } else {
+        Vec::new()
+    };
+    let shown = match &mut card.present {
+        Some(p) => p.show(card.hwnd, origin, size, canvas.pixels(), 1.0, &shapes),
+        None => Presenter::new(card.hwnd, size)
+            .and_then(|p| card.present.insert(p).show(card.hwnd, origin, size, canvas.pixels(), 1.0, &shapes)),
+    };
+    if let Err(error) = shown {
+        // Every Kaca card goes classic (`kaca_swap`).
+        kaca_live::log_classic(&error.to_string());
+        *live_failed = true;
+        card.present = None;
+        unsafe {
+            let _ = PostMessageW(Some(card.hwnd), WM_KACA, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 // ------------------------------------------------------------------ Kaca
@@ -769,11 +863,68 @@ fn kaca_target(c: &Card, island: HWND, desk: &KacaDesk) -> (KacaTarget, Vec<(isi
     (target, sig)
 }
 
-/// `WM_KACA`: the cards whose drag ended are measured.
+/// `WM_KACA`: the windows to make again in the other mode, then the cards
+/// whose drag ended are measured.
 fn kaca_run() {
+    kaca_swap();
     let moved = with(|s| std::mem::take(&mut s.kaca_moved)).unwrap_or_default();
     if !moved.is_empty() {
         kaca_measure(Why::MoveEnd, |c| moved.contains(&c.c.id), Instant::now());
+    }
+}
+
+/// Makes the window of every card that should present the other way now
+/// again (its paper went to or from Kaca, the solid fallback turned,
+/// composition failed): `WS_EX_NOREDIRECTIONBITMAP` cannot change on a
+/// window. The card keeps its place and layer. A card being dragged waits
+/// for the drag to end.
+fn kaca_swap() {
+    let todo: Vec<(HWND, bool)> = with(|s| {
+        s.cards
+            .iter()
+            .filter(|c| c.drag.is_none() && wants_live(s, c.c.paper) != c.live)
+            .map(|c| (c.hwnd, !c.live))
+            .collect()
+    })
+    .unwrap_or_default();
+    let mut classic = false;
+    for (old, live) in todo {
+        let Some(new) = create_window(live) else { continue };
+        let found = with(|s| {
+            let i = idx_of(s, old)?;
+            let c = &mut s.cards[i];
+            c.hwnd = new;
+            c.live = live;
+            c.present = None;
+            c.tracking = false;
+            c.dirty = true;
+            Some((i, c.shown))
+        })
+        .flatten();
+        let Some((i, shown)) = found else {
+            unsafe {
+                let _ = DestroyWindow(new);
+            }
+            continue;
+        };
+        classic |= !live;
+        // Its layer, then right under the old window in it.
+        apply_z(i);
+        unsafe {
+            let _ = SetWindowPos(new, Some(old), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        // The first frame before it shows.
+        let _ = with(flush_dirty);
+        unsafe {
+            if shown && ON_SCREEN {
+                let _ = ShowWindow(new, SW_SHOWNA);
+            }
+            let _ = DestroyWindow(old);
+        }
+    }
+    // A classic Kaca card shows its snapshot backdrop.
+    if classic {
+        kaca_measure(Why::Settings, |c| !c.live, Instant::now());
     }
 }
 
@@ -812,6 +963,7 @@ fn kaca_measure(why: Why, pick: impl Fn(&Card) -> bool, now: Instant) {
         let mut desk = s.desk.take().unwrap_or_else(KacaDesk::new);
         let targets: Vec<KacaTarget> = picked.into_iter().map(|c| kaca_target(c, s.owner, &desk).0).collect();
         desk.set_animate(s.animate);
+        desk.set_live(!kaca_live::force_classic() && !s.live_failed);
         Some((desk, targets))
     })
     .flatten();
@@ -1141,7 +1293,13 @@ fn drag_to(s: &mut State, i: usize, cursor: (i32, i32), alt: bool) {
         && let Some(canvas) = &c.canvas
     {
         // Only the place changed: the same picture, elsewhere.
-        let _ = canvas.present(c.hwnd, c.origin(), 255);
+        let origin = c.origin();
+        match &mut c.present {
+            Some(p) if c.live => p.move_to(c.hwnd, origin, canvas.size()),
+            _ => {
+                let _ = canvas.present(c.hwnd, origin, 255);
+            }
+        }
     }
 }
 
