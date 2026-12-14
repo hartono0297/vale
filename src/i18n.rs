@@ -1496,6 +1496,7 @@ keys! {
     PaperPlum => "Plum", "Plum";
     PaperLaut => "Laut", "Sea";
     PaperGelap => "Gelap", "Dark";
+    PaperKaca => "Kaca", "Glass";
     StickyNoteTitle => "Catatan tempel", "Sticky note";
     StickyRemind => "Ingatkan aku", "Remind me";
     StickyRemind15 => "15 mnt", "15 min";

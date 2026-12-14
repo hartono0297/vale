@@ -8,6 +8,8 @@
 //! labels to the host (a card is drawn only when its label changed), runs the
 //! fullscreen check and finds the due notices. Every change is saved at once.
 
+use std::time::Instant;
+
 use chrono::{Local, NaiveDateTime};
 
 use super::App;
@@ -80,6 +82,8 @@ impl App {
         if self.countdown.host.is_none() {
             self.countdown.host = Some(CountdownHost::new(self.hwnd));
         }
+        // Kaca knows the solid fallback before the first card is measured.
+        self.countdown_kaca_system(self.widgets_kaca_fallback());
         self.countdown_sync();
         self.countdown_tick();
     }
@@ -110,6 +114,29 @@ impl App {
             font: self.config.font,
             animate,
         });
+    }
+
+    /// The 1 s system tick: Kaca cards whose surroundings changed are
+    /// measured (nothing at all without one).
+    pub(super) fn countdown_kaca_tick(&mut self, now: Instant) {
+        if let Some(host) = self.countdown.host.as_mut() {
+            host.kaca_tick(now);
+        }
+    }
+
+    /// Transparency, high contrast, battery saver or the wallpaper changed:
+    /// Kaca cards follow the solid `fallback` and are measured again.
+    pub(super) fn countdown_kaca_system(&mut self, fallback: bool) {
+        if let Some(host) = self.countdown.host.as_mut() {
+            host.kaca_system_changed(fallback);
+        }
+    }
+
+    /// A display or DPI change: Kaca cards are measured again.
+    pub(super) fn countdown_kaca_display(&mut self) {
+        if let Some(host) = self.countdown.host.as_mut() {
+            host.kaca_display_changed();
+        }
     }
 
     /// The 1 s system tick: the labels, the fullscreen check, and the

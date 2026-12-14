@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use chrono::{DateTime, Local, NaiveDate};
-use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -40,14 +40,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_USERDATA, GetCaretBlinkTime, GetCursorPos, GetForegroundWindow,
     GetShellWindow, GetWindowLongPtrW, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-    IsWindowVisible, KillTimer, LoadCursorW, MA_ACTIVATE, MA_NOACTIVATE, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
+    IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MA_ACTIVATE, MA_NOACTIVATE, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
     MF_GRAYED, MF_STRING, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPOS, WM_ACTIVATE, WM_APP,
     WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WA_INACTIVE, CS_DBLCLKS,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WA_INACTIVE, CS_DBLCLKS,
 };
 use windows::core::{PCWSTR, w};
 
@@ -72,6 +72,9 @@ use crate::widgets::richclip;
 use crate::ui::geometry::Rect as DipR;
 use crate::widgets::image_io;
 use crate::widgets::images;
+use crate::widgets::kaca::{self, Why};
+use crate::widgets::kaca_desk::{self, KacaDesk, KacaTarget};
+use crate::widgets::kaca_live::{self, Presenter, Shape};
 use crate::widgets::paint::{
     self, BarScene, BodyLayout, Btn, CatPose, Extras, GuideLine, HEADER_H, ImgCache, ImgPlan, ImgScene, Res,
     Scene, Target, shown_h, window_dip,
@@ -293,6 +296,11 @@ struct Win {
     scale: f32,
     display: usize,
     canvas: Option<Canvas>,
+    /// The window is `WS_EX_NOREDIRECTIONBITMAP`: a Kaca note presents
+    /// through composition (`present`), not `UpdateLayeredWindow`.
+    live: bool,
+    /// The live window's presenter, made with its first frame.
+    present: Option<Presenter>,
     body: Option<BodyLayout>,
     /// What the laid-out text was made from: the text, the font, the size,
     /// the width, a hash of the formatting and the image block's height. (The
@@ -401,6 +409,9 @@ struct Win {
     /// The bar is drawn without the keyboard (`DI_WIDGETS_BAR`, debug builds):
     /// a look at the drawing that takes no focus.
     preview: bool,
+    /// The last frame was a Kaca polarity crossfade: the frame clock draws
+    /// the next one (and the last, once it is over).
+    kaca_fading: bool,
 }
 
 impl Win {
@@ -607,6 +618,13 @@ fn present_alpha(s: &mut State, i: usize) {
     if a == w.alpha_shown {
         return;
     }
+    if w.live {
+        if let Some(p) = &mut w.present {
+            p.set_opacity(f32::from(a) / 255.0);
+            w.alpha_shown = a;
+        }
+        return;
+    }
     let origin = w.origin();
     if let Some(canvas) = &w.canvas
         && canvas.present(w.hwnd, origin, a).is_ok()
@@ -726,6 +744,16 @@ struct State {
     last_hl: Hl,
     /// The image imports in flight: job (`image_io::spawn_import`), note.
     in_flight: Vec<(u64, String)>,
+    /// The Kaca notes' looks and classic backdrops; taken out while it grabs
+    /// (`kaca_measure`), so no borrow is held then.
+    desk: Option<KacaDesk>,
+    /// Kaca notes whose drag, resize, roll or tuck ended: measured once the
+    /// handler is done (`WM_KACA`).
+    kaca_moved: Vec<String>,
+    /// A note was shown, hidden or switched paper: `kaca_refresh` is due.
+    kaca_refresh: bool,
+    /// Composition failed for a Kaca note: from then on they present classic.
+    live_failed: bool,
 }
 
 thread_local! {
@@ -836,6 +864,10 @@ impl WidgetHost {
                 images_dir: PathBuf::new(),
                 last_hl: Hl::Kuning,
                 in_flight: Vec::new(),
+                desk: None,
+                live_failed: false,
+                kaca_moved: Vec::new(),
+                kaca_refresh: false,
             });
         });
         WidgetHost { _private: () }
@@ -884,9 +916,14 @@ impl WidgetHost {
     }
 
     /// The theme, language or font changed (or Windows said so): every note
-    /// is drawn again.
+    /// is drawn again. A Kaca note's look is made again for the island
+    /// surface now, from what was measured (no grab).
     pub fn restyle(&mut self) {
         let _ = with(|s| {
+            if let Some(desk) = &mut s.desk {
+                let t = theme::current();
+                desk.set_smoke(theme::island(t.accent, t.surface).surface);
+            }
             for w in &mut s.wins {
                 w.body_key = None;
                 w.dirty = true;
@@ -1107,7 +1144,9 @@ impl WidgetHost {
                     // The tuck: the grace and the pop run on the frame clock.
                     || w.grace.is_some()
                     || w.pop.running(now)
-            })
+                    // A Kaca flip's crossfade, and its last frame.
+                    || w.kaca_fading
+            }) || s.desk.as_ref().is_some_and(|d| d.moving(now))
         })
         .unwrap_or(false)
     }
@@ -1158,7 +1197,7 @@ impl WidgetHost {
                     Some(_) => true,
                     None => false,
                 };
-                if fading || lit || shaking || sprinkling {
+                if fading || lit || shaking || sprinkling || w.kaca_fading {
                     w.dirty = true;
                 }
             }
@@ -1170,6 +1209,53 @@ impl WidgetHost {
             }
         });
         flush_dirty();
+    }
+
+    /// The 1 s system tick: for each shown Kaca note, the windows over or
+    /// under its paper (one pass over the z-order for all of them); a change
+    /// measures it (`Why::WindowsChanged`, at most once per `MIN_GAP`), a
+    /// covered one waits. With no Kaca note shown this does nothing at all.
+    pub fn kaca_tick(&mut self, now: Instant) {
+        let due: Vec<KacaTarget> = with(|s| {
+            let State { wins, desk, owner, .. } = s;
+            let Some(desk) = desk.as_mut() else { return Vec::new() };
+            let shown: Vec<&Win> = wins.iter().filter(|w| measurable(w)).collect();
+            if shown.is_empty() {
+                return Vec::new();
+            }
+            let order = desk.z_order();
+            shown
+                .into_iter()
+                .filter_map(|w| {
+                    let (t, sig) = kaca_target(w, *owner, &order);
+                    desk.note_around(&t.id, sig).then_some(t)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+        measure_targets(Why::WindowsChanged, due, now);
+    }
+
+    /// Transparency effects, high contrast or battery saver turned, or the
+    /// wallpaper changed: Kaca follows the solid `fallback`, and every Kaca
+    /// note is measured again (`Why::Settings`).
+    pub fn kaca_system_changed(&mut self, fallback: bool) {
+        let _ = with(|s| {
+            if s.desk.get_or_insert_with(KacaDesk::new).set_fallback(fallback) {
+                for w in &mut s.wins {
+                    if w.sticky.paper == Paper::Kaca {
+                        w.dirty = true;
+                    }
+                }
+            }
+        });
+        flush_dirty();
+        kaca_measure(Why::Settings, |_| true, Instant::now());
+    }
+
+    /// A display or DPI change: every Kaca note is measured again.
+    pub fn kaca_display_changed(&mut self) {
+        kaca_measure(Why::Display, |_| true, Instant::now());
     }
 
     /// Every window is shown again over the others it should be under
@@ -1256,12 +1342,21 @@ impl WidgetHost {
                         .any(|(d, fs)| *d == s.wins[i].display && *fs);
                 if s.wins[i].away != away {
                     s.wins[i].away = away;
+                    // Away, a live note lets go of the shared device; back,
+                    // it is drawn before it shows.
+                    if s.wins[i].live && away {
+                        s.wins[i].present = None;
+                    }
+                    if s.wins[i].live && !away && s.wins[i].shown {
+                        draw(s, i);
+                    }
                     out.push((s.wins[i].hwnd, away));
                 }
             }
             out
         })
         .unwrap_or_default();
+        let any = !changes.is_empty();
         for (hwnd, away) in changes {
             if away {
                 tooltip::hide(hwnd);
@@ -1273,6 +1368,10 @@ impl WidgetHost {
                     let _ = ShowWindow(hwnd, SW_SHOWNA);
                 }
             }
+        }
+        // A Kaca note back from behind a fullscreen app is measured.
+        if any {
+            kaca_refresh();
         }
     }
 
@@ -1387,7 +1486,9 @@ fn sync(ctx: &Ctx) {
     let mut fresh = vec![false; units.len()];
     for (ui, slot) in assigned.iter_mut().enumerate() {
         if slot.is_none() {
-            *slot = create_window();
+            let top = units[ui].sheets[units[ui].top()];
+            let paper = top.sticky.as_ref().map(|st| st.paper).unwrap_or_default();
+            *slot = create_window(with(|s| wants_live(s, paper)).unwrap_or(false));
             fresh[ui] = slot.is_some();
             if let Some(hwnd) = *slot {
                 drop::register(hwnd);
@@ -1435,6 +1536,8 @@ fn sync(ctx: &Ctx) {
         apply_visibility(i);
     }
     flush_dirty();
+    // 3. A Kaca note shown or switched to Kaca is measured.
+    kaca_refresh();
 }
 
 /// A window for a note that has none yet: nothing is placed or drawn until
@@ -1455,6 +1558,8 @@ fn blank_win(hwnd: HWND, note: &Note, tilt: bool) -> Win {
         scale: 1.0,
         display: 0,
         canvas: None,
+        live: no_redirection(hwnd),
+        present: None,
         body: None,
         body_key: None,
         scroll: 0.0,
@@ -1513,6 +1618,7 @@ fn blank_win(hwnd: HWND, note: &Note, tilt: bool) -> Win {
         img: RefCell::new(ImgCache::default()),
         dialog: false,
         preview: false,
+        kaca_fading: false,
     }
 }
 
@@ -1591,6 +1697,7 @@ fn show_sheet(s: &mut State, i: usize, to: usize) {
     let id = w.id.clone();
     push(s, WidgetEvent::StackShow { id });
     settle_alpha(s, i);
+    kaca_later(s, i, false);
 }
 
 /// Brings window `i` to `unit` as the notes are now.
@@ -1728,7 +1835,15 @@ fn apply_visibility(i: usize) {
             return None;
         }
         w.shown = show;
-        Some((w.hwnd, show))
+        // A hidden live note lets go of the shared device; shown again, it
+        // is drawn before the window shows.
+        if w.live && !show {
+            w.present = None;
+        }
+        if w.live && show {
+            draw(s, i);
+        }
+        Some((s.wins[i].hwnd, show))
     })
     .flatten();
     if let Some((hwnd, show)) = todo {
@@ -1811,14 +1926,20 @@ fn register_class() -> bool {
     true
 }
 
-fn create_window() -> Option<HWND> {
+/// A note window; `live` makes it present through composition (Kaca).
+fn create_window(live: bool) -> Option<HWND> {
     if !register_class() {
         return None;
     }
     let module = unsafe { GetModuleHandleW(None) }.ok()?;
-    unsafe {
+    let ex = if live {
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP
+    } else {
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW
+    };
+    let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+            ex,
             CLASS,
             w!("Vale sticky note"),
             WS_POPUP,
@@ -1832,7 +1953,37 @@ fn create_window() -> Option<HWND> {
             None,
         )
     }
-    .ok()
+    .ok()?;
+    if live {
+        // Layered at one alpha, like the island's live window: the region
+        // takes the clicks, the root visual the opacity. None before the
+        // first frame.
+        if unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }.is_err() {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return None;
+        }
+        kaca_live::clear_region(hwnd);
+    }
+    Some(hwnd)
+}
+
+/// Whether `hwnd` was made to present through composition.
+fn no_redirection(hwnd: HWND) -> bool {
+    let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    ex & WS_EX_NOREDIRECTIONBITMAP.0 != 0
+}
+
+/// Whether a note on `paper` presents through composition now: Kaca not in
+/// the solid fallback, nothing forcing classic, composition not failed.
+fn wants_live(s: &State, paper: Paper) -> bool {
+    let kaca = paper == Paper::Kaca && !s.desk.as_ref().is_some_and(KacaDesk::fallback);
+    let force = kaca_live::force_classic();
+    if kaca && force {
+        kaca_live::log_classic("DI_FORCE_CLASSIC=1");
+    }
+    kaca_live::present_mode(kaca, force, s.live_failed) == kaca_live::Mode::Live
 }
 
 // ------------------------------------------------------------------ drawing
@@ -1854,14 +2005,36 @@ fn canvas_px(view: &DipRect, rolled: bool, k: f32, m: (f32, f32, f32, f32)) -> (
     ((mw * k).round() as i32, (mh * k).round() as i32)
 }
 
+/// A note whose paper, fallback or composition calls for the other mode
+/// gets its window made again once the handler is done (`kaca_swap`). One
+/// being dragged waits: the drag's end asks again.
+fn swap_if_due(s: &State, i: usize) {
+    let w = &s.wins[i];
+    if w.drag.is_none() && wants_live(s, w.sticky.paper) != w.live {
+        unsafe {
+            let _ = PostMessageW(Some(w.hwnd), WM_KACA, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn draw(s: &mut State, i: usize) {
     s.wins[i].dirty = false;
+    s.wins[i].kaca_fading = false;
     if s.wins[i].note.is_empty() {
         return;
     }
     if s.res.is_none() {
         s.res = Res::new(s.font).ok();
     }
+    swap_if_due(s, i);
+    // A live note that does not show keeps no presenter, so the shared
+    // device goes with the last one shown; showing it again draws it.
+    if s.wins[i].live && (!s.wins[i].shown || s.wins[i].away) {
+        s.wins[i].present = None;
+        s.wins[i].dirty = true;
+        return;
+    }
+    let live_ok = !kaca_live::force_classic() && !s.live_failed;
     let State {
         res,
         wins,
@@ -1871,6 +2044,8 @@ fn draw(s: &mut State, i: usize) {
         peek,
         images_dir,
         last_hl,
+        desk,
+        live_failed,
         ..
     } = s;
     let Some(res) = res.as_ref() else { return };
@@ -1931,7 +2106,20 @@ fn draw(s: &mut State, i: usize) {
     }
     w.scroll = w.scroll.clamp(0.0, max_scroll);
     let island = theme::island(theme::current().accent, theme::current().surface);
-    let tones = sticky::tones(w.sticky.paper, &island, theme::current().accent);
+    // Kaca: the look its backdrop gave (or a solid paper), the classic
+    // backdrop, and the look it is fading from after a polarity flip.
+    let kaca = w.sticky.paper == Paper::Kaca;
+    let desk = desk.get_or_insert_with(KacaDesk::new);
+    desk.set_live(live_ok);
+    let desk: &KacaDesk = desk;
+    let (tones, backdrop) = if kaca {
+        desk.paint_for(&w.id, &island, theme::current().accent)
+    } else {
+        (sticky::tones(w.sticky.paper, &island, theme::current().accent), None)
+    };
+    let fade = kaca
+        .then(|| desk.fade_for(&w.id, &island, theme::current().accent, now))
+        .flatten();
     let today = Local::now().date_naive();
     let updated = DateTime::from_timestamp(w.updated, 0)
         .map(|t| t.with_timezone(&Local).naive_local())
@@ -2011,7 +2199,7 @@ fn draw(s: &mut State, i: usize) {
         tab_alpha: popped.tab,
         overdue: w.any_overdue(unix),
     });
-    let scene = Scene {
+    let mut scene = Scene {
         w: nw,
         h: nh,
         scale: k,
@@ -2065,21 +2253,355 @@ fn draw(s: &mut State, i: usize) {
         cue: w.cue,
         bar,
         styles: &w.sticky.styles,
-        dark_paper: w.sticky.paper == Paper::Gelap,
+        dark_paper: dark_paper(desk, &w.id, w.sticky.paper),
         images: (!w.sticky.rolled && !w.img_rects.is_empty()).then(|| ImgScene {
             rects: &w.img_rects,
             keys: &img_keys,
             hot: w.hot_image,
             cache: &w.img,
         }),
+        backdrop,
     };
     let alpha = alpha_u8(w, now);
-    if let Some(canvas) = &w.canvas
-        && canvas
-            .paint_with(w.hwnd, origin, 0.0, alpha, |c| paint::draw(c, res, &scene))
-            .is_ok()
-    {
-        w.alpha_shown = alpha;
+    w.kaca_fading = fade.is_some();
+    let Some(canvas) = &w.canvas else { return };
+    // A flip crossfades: the old look and the new drawn on their own and
+    // blended, as the notch does.
+    let blended = fade.and_then(|(old, dark, t)| {
+        let new = (scene.tones, scene.frame_accent, scene.dark_paper);
+        (scene.tones, scene.frame_accent, scene.dark_paper) = (old, old.accent, dark);
+        let a = kaca_desk::render(canvas, |c| paint::draw(c, res, &scene));
+        (scene.tones, scene.frame_accent, scene.dark_paper) = new;
+        let b = kaca_desk::render(canvas, |c| paint::draw(c, res, &scene))?;
+        let a = a?;
+        let mut out = vec![0u8; b.len()];
+        crate::ui::glass_fade::blend_premul(&a, &b, t, &mut out);
+        Some(out)
+    });
+    let paint_into = |c: &Canvas| match &blended {
+        Some(px) => kaca_desk::draw_pixels(c, px),
+        None => paint::draw(c, res, &scene),
+    };
+    let size = canvas.size();
+    // Where the paper is in the window: a Kaca neighbour's measuring looks
+    // past the transparent margin round it.
+    let shapes = glass_shapes(&scene);
+    kaca_desk::set_inset(w.hwnd, Some(kaca_live::inset(size, &shapes)));
+    if !w.live {
+        if canvas.paint_with(w.hwnd, origin, 0.0, alpha, paint_into).is_ok() {
+            w.alpha_shown = alpha;
+        }
+        return;
+    }
+    // Live: drawn into the canvas alone, then handed to composition with
+    // the glass cut to the paper.
+    if canvas.draw(0.0, paint_into).is_err() {
+        return;
+    }
+    let shapes = if scene.tones.glass.is_some() { shapes } else { Vec::new() };
+    let opacity = f32::from(alpha) / 255.0;
+    let shown = match &mut w.present {
+        Some(p) => p.show(w.hwnd, origin, size, canvas.pixels(), opacity, &shapes),
+        None => Presenter::new(w.hwnd, size).and_then(|p| {
+            w.present.insert(p).show(w.hwnd, origin, size, canvas.pixels(), opacity, &shapes)
+        }),
+    };
+    match shown {
+        Ok(()) => w.alpha_shown = alpha,
+        Err(error) => {
+            // Every Kaca note goes classic (`kaca_swap`).
+            kaca_live::log_classic(&error.to_string());
+            *live_failed = true;
+            w.present = None;
+            unsafe {
+                let _ = PostMessageW(Some(w.hwnd), WM_KACA, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+/// Where the live blur shows on a Kaca note's window (px), as the painter
+/// draws the glass: the paper (leaned, or scaled while it pops out of its
+/// tab) and the tab while there is one.
+fn glass_shapes(sc: &Scene) -> Vec<Shape> {
+    let (k, m) = (sc.scale, sc.margins);
+    let h = shown_h(sc.h, sc.rolled);
+    let px = |x: f32, y: f32, w: f32, hh: f32, radius: f32, tilt: f32| Shape {
+        x: x * k,
+        y: y * k,
+        w: w * k,
+        h: hh * k,
+        radius_px: radius * k,
+        tilt_deg: tilt,
+    };
+    let (ox, oy) = (m.0 + sc.dx, m.1);
+    let paper = px(ox, oy, sc.w, h, paint::RADIUS, sc.tilt);
+    // `paint::draw_tab`: it runs 12 dip on past the screen edge, radius 7.
+    let tab = |edge: Edge| {
+        let t = tuck::tab_rect(&DipRect::new(0.0, 0.0, sc.w, h), edge);
+        let (x, y) = (m.0 + t.x, m.1 + t.y);
+        let sx = if edge == Edge::Left { x - 12.0 } else { x };
+        px(sx, y, t.w + 12.0, t.h, 7.0, 0.0)
+    };
+    let Some(tk) = sc.tuck else { return vec![paper] };
+    if tk.progress <= 0.0 {
+        return vec![tab(tk.edge)];
+    }
+    let mut out = Vec::new();
+    if tk.progress < 1.0 && tk.tab_alpha > 0.0 {
+        out.push(tab(tk.edge));
+    }
+    if tk.scale != 1.0 || tk.note_alpha < 1.0 {
+        // Scaled about the tab's centre, unleaned.
+        let (tx, ty) = tuck::origin(tk.edge, sc.w, h);
+        let (cx, cy) = (ox + tx, oy + ty);
+        let s = tk.scale;
+        out.push(px(cx + (ox - cx) * s, cy + (oy - cy) * s, sc.w * s, h * s, paint::RADIUS * s, 0.0));
+    } else {
+        out.push(paper);
+    }
+    out
+}
+
+// ------------------------------------------------------------------ Kaca
+
+/// A Kaca note that can be measured: shown and placed.
+fn measurable(w: &Win) -> bool {
+    w.sticky.paper == Paper::Kaca && w.shown && !w.away && !w.note.is_empty()
+}
+
+/// Note `w` as a measuring target, and the windows over or under its paper
+/// (the 1 s check's signature), the `island` left out. A tucked note is
+/// measured over its window.
+fn kaca_target(w: &Win, island: HWND, order: &[(isize, Option<Rect>)]) -> (KacaTarget, Vec<(isize, Rect)>) {
+    let k = w.scale;
+    let (ox, oy) = w.origin();
+    let size = canvas_px(&w.view, w.sticky.rolled, k, w.margins());
+    let window_px = Rect::new(ox, oy, size.0, size.1);
+    let paper_px = if w.sticky.tuck.is_some() {
+        window_px
+    } else {
+        let h = (shown_h(w.view.h, w.sticky.rolled) * k).round() as i32;
+        Rect::new(w.note.x, w.note.y, w.note.w, h)
+    };
+    let (covered, sig) = kaca_desk::around(order, w.hwnd, island, paper_px);
+    let target = KacaTarget {
+        id: w.id.clone(),
+        hwnd: w.hwnd,
+        paper_px,
+        window_px,
+        scale: k,
+        covered,
+    };
+    (target, sig)
+}
+
+/// Queues a Kaca measure for note `i`, run once the handler is done
+/// (`WM_KACA`): `moved` for a drag, resize, roll or tuck that ended,
+/// otherwise a refresh (a note shown, hidden or switched paper).
+fn kaca_later(s: &mut State, i: usize, moved: bool) {
+    let w = &s.wins[i];
+    if moved {
+        if w.sticky.paper != Paper::Kaca {
+            return;
+        }
+        s.kaca_moved.push(w.id.clone());
+    } else {
+        s.kaca_refresh = true;
+    }
+    unsafe {
+        let _ = PostMessageW(Some(w.hwnd), WM_KACA, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// `WM_KACA`: the windows to make again in the other mode, then the
+/// measures the handlers queued.
+fn kaca_run() {
+    kaca_swap();
+    let (moved, refresh) = with(|s| (std::mem::take(&mut s.kaca_moved), std::mem::take(&mut s.kaca_refresh)))
+        .unwrap_or_default();
+    if refresh {
+        kaca_refresh();
+    }
+    if !moved.is_empty() {
+        kaca_measure(Why::MoveEnd, |w| moved.contains(&w.id), Instant::now());
+    }
+}
+
+/// Makes the window of every note that should present the other way now
+/// again (its paper went to or from Kaca, the solid fallback turned,
+/// composition failed): `WS_EX_NOREDIRECTIONBITMAP` cannot change on a
+/// window. The note keeps its place, layer, stack and tuck (all in its
+/// `Win`), and the keyboard if it had it, with its selection and the style
+/// chosen for the next letter. The colour popover opens again on the new
+/// window; the reminder popover closes with the old one. A note being
+/// dragged waits for the drag to end.
+/// A window made again is shown only outside the tests, which pretend a
+/// note shows to give it a presenter.
+const ON_SCREEN: bool = !cfg!(test);
+
+fn kaca_swap() {
+    type Editing = ((usize, usize), usize, Option<Style>);
+    let todo: Vec<(HWND, bool, Option<Editing>)> = with(|s| {
+        s.wins
+            .iter()
+            .filter(|w| w.drag.is_none() && wants_live(s, w.sticky.paper) != w.live)
+            .map(|w| (w.hwnd, !w.live, w.edit.map(|_| (w.sel, w.anchor, w.pending))))
+            .collect()
+    })
+    .unwrap_or_default();
+    let mut classic = false;
+    for (old, live, editing) in todo {
+        if editing.is_some() {
+            end_editing(old);
+        }
+        let colour = pop::is_open_for(old);
+        if colour {
+            pop::close();
+        }
+        if remind_pop::is_open_for(old) {
+            remind_pop::close();
+        }
+        let Some(new) = create_window(live) else { continue };
+        let found = with(|s| {
+            let i = idx_of(s, old)?;
+            let w = &mut s.wins[i];
+            w.hwnd = new;
+            w.live = live;
+            w.present = None;
+            w.tracking = false;
+            w.alpha_shown = 0;
+            w.dirty = true;
+            Some((i, w.shown && !w.away))
+        })
+        .flatten();
+        let Some((i, shown)) = found else {
+            unsafe {
+                let _ = DestroyWindow(new);
+            }
+            continue;
+        };
+        classic |= !live;
+        drop::register(new);
+        // Its layer, then right under the old window in it.
+        apply_z(i);
+        unsafe {
+            let _ = SetWindowPos(new, Some(old), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        // The first frame before it shows.
+        flush_dirty();
+        unsafe {
+            if shown && ON_SCREEN {
+                let _ = ShowWindow(new, SW_SHOWNA);
+            }
+            if editing.is_some() {
+                take_foreground(new);
+            }
+            let _ = DestroyWindow(old);
+        }
+        if let Some((sel, anchor, pending)) = editing {
+            // The same stretch, from the anchor's end when it is one of them.
+            let (from, active) = if anchor == sel.1 { (sel.1, sel.0) } else { sel };
+            begin_editing(new, Some(active));
+            let back = with(|s| {
+                let w = &s.wins[idx_of(s, new)?];
+                Some((w.edit?, w.text.clone()))
+            })
+            .flatten();
+            if let Some((e, text)) = back {
+                edit::set_selection(e, &text, from, active);
+                sync_from_edit(new, e);
+                let _ = with(|s| {
+                    let i = idx_of(s, new)?;
+                    s.wins[i].anchor = anchor;
+                    s.wins[i].pending = pending;
+                    Some(())
+                });
+            }
+        }
+        if colour {
+            open_popover(new);
+        }
+    }
+    // A classic Kaca note shows its snapshot backdrop.
+    if classic {
+        kaca_measure(Why::Settings, |w| !w.live, Instant::now());
+    }
+}
+
+/// The desk follows the notes: what is no longer a shown Kaca note is
+/// forgotten, and one shown (or switched to Kaca) is measured.
+fn kaca_refresh() {
+    let fresh: Vec<String> = with(|s| {
+        let State { wins, desk, .. } = s;
+        let shown: Vec<&str> = wins.iter().filter(|w| measurable(w)).map(|w| w.id.as_str()).collect();
+        if shown.is_empty() && desk.is_none() {
+            return Vec::new();
+        }
+        let desk = desk.get_or_insert_with(KacaDesk::new);
+        for id in desk.ids() {
+            if !shown.contains(&id.as_str()) {
+                desk.forget(&id);
+            }
+        }
+        shown.into_iter().filter(|id| !desk.knows(id)).map(str::to_owned).collect()
+    })
+    .unwrap_or_default();
+    if !fresh.is_empty() {
+        kaca_measure(Why::Shown, |w| fresh.contains(&w.id), Instant::now());
+    }
+}
+
+/// Measures the shown Kaca notes `pick` says yes to, for `why`.
+fn kaca_measure(why: Why, pick: impl Fn(&Win) -> bool, now: Instant) {
+    let targets = with(|s| {
+        let State { wins, desk, owner, .. } = s;
+        let picked: Vec<&Win> = wins.iter().filter(|w| measurable(w) && pick(w)).collect();
+        if picked.is_empty() {
+            return Vec::new();
+        }
+        let order = desk.get_or_insert_with(KacaDesk::new).z_order();
+        picked.into_iter().map(|w| kaca_target(w, *owner, &order).0).collect()
+    })
+    .unwrap_or_default();
+    measure_targets(why, targets, now);
+}
+
+/// Measures `targets` for `why`. The desk is out of the state while it
+/// grabs: the grab's affinity changes may send the notes messages.
+fn measure_targets(why: Why, targets: Vec<KacaTarget>, now: Instant) {
+    if targets.is_empty() {
+        return;
+    }
+    let job = with(|s| {
+        let mut desk = s.desk.take().unwrap_or_else(KacaDesk::new);
+        desk.set_animate(s.animate);
+        desk.set_live(!kaca_live::force_classic() && !s.live_failed);
+        desk
+    });
+    let Some(mut desk) = job else { return };
+    let changed = desk.measure(why, &targets, now);
+    let fading = desk.moving(now);
+    let _ = with(|s| {
+        s.desk = Some(desk);
+        for w in &mut s.wins {
+            if changed.contains(&w.id) {
+                w.dirty = true;
+            }
+        }
+        if fading {
+            push(s, WidgetEvent::NeedsClock);
+        }
+    });
+    flush_dirty();
+}
+
+/// Whether note `id` on `paper` is drawn as a dark paper (the text colours
+/// have their lighter variants there): Gelap, or Kaca as smoke.
+fn dark_paper(desk: &KacaDesk, id: &str, paper: Paper) -> bool {
+    match paper {
+        Paper::Kaca => kaca::is_dark(&desk.look(id)),
+        p => p == Paper::Gelap,
     }
 }
 
@@ -2091,6 +2613,9 @@ const SC_KEYMENU: u32 = 0xF100;
 /// Private to the note windows: leave editing (posted from inside the EDIT's
 /// own handlers, which must not destroy it themselves).
 const WM_END_EDIT: u32 = WM_APP + 1;
+/// Private to the note windows: run the Kaca measures a handler queued
+/// (`kaca_later`), outside its borrow of the state.
+const WM_KACA: u32 = WM_APP + 3;
 use crate::widgets::image_io::WM_NOTE_IMPORT;
 
 fn lo(l: LPARAM) -> i32 {
@@ -2265,10 +2790,26 @@ unsafe extern "system" fn wnd_proc(
             import_done(hwnd, lparam);
             return LRESULT(0);
         }
+        WM_KACA => {
+            kaca_run();
+            return LRESULT(0);
+        }
+        kaca_live::WM_KACA_REDRAW => {
+            // The shared device's GPU was replaced: this window's surfaces
+            // are empty.
+            let _ = with(|s| {
+                let i = idx_of(s, hwnd)?;
+                s.wins[i].dirty = true;
+                draw(s, i);
+                Some(())
+            });
+            return LRESULT(0);
+        }
         WM_DESTROY => {
             // Every way a note window goes passes here: its drop target is
             // revoked with it, and its popup goes.
             drop::revoke(hwnd);
+            kaca_desk::set_inset(hwnd, None);
             tooltip::hide(hwnd);
             if fmt_pop::is_open_for(hwnd) {
                 fmt_pop::close();
@@ -3491,7 +4032,7 @@ fn open_marker_pop(hwnd: HWND) {
             fmt_pop::MarkerState {
                 hl: st.hl,
                 fg: st.fg,
-                dark_paper: w.sticky.paper == Paper::Gelap,
+                dark_paper: dark_paper(s.desk.get_or_insert_with(KacaDesk::new), &w.id, w.sticky.paper),
             },
             s.lang,
         ))
@@ -3994,6 +4535,7 @@ fn toggle_rolled(hwnd: HWND) {
         s.wins[i].scroll = 0.0;
         relayout(s, i);
         s.wins[i].dirty = true;
+        kaca_later(s, i, true);
         let id = s.wins[i].id.clone();
         push(s, WidgetEvent::Rolled { id, on });
         touch(s, i);
@@ -4007,6 +4549,7 @@ fn set_paper(hwnd: HWND, paper: Paper) {
         let i = idx_of(s, hwnd)?;
         s.wins[i].sticky.paper = paper;
         s.wins[i].dirty = true;
+        kaca_later(s, i, false);
         let id = s.wins[i].id.clone();
         push(s, WidgetEvent::Paper { id, paper });
         touch(s, i);
@@ -4658,6 +5201,7 @@ fn set_tuck(s: &mut State, i: usize, edge: Option<Edge>) {
     }
     touch(s, i);
     tuck_settle(s, i);
+    kaca_later(s, i, true);
 }
 
 // ------------------------------------------------------------------ dragging
@@ -4675,6 +5219,7 @@ fn finish_drag(s: &mut State, i: usize, release: bool) {
     let Some(d) = s.wins[i].drag.take() else {
         return;
     };
+    swap_if_due(s, i);
     settle_alpha(s, i);
     for j in d.lit {
         if let Some(w) = s.wins.get_mut(j) {
@@ -4743,6 +5288,9 @@ fn finish_drag(s: &mut State, i: usize, release: bool) {
     let w = &mut s.wins[i];
     w.pointer_in = target_at(w, d.last.0, d.last.1) != Target::Outside;
     tuck_settle(s, i);
+    if d.moved {
+        kaca_later(s, i, true);
+    }
     flush_dirty_in(s);
 }
 
@@ -4940,7 +5488,12 @@ fn drag_move(s: &mut State, i: usize, cursor: (i32, i32), alt: bool, shift: bool
         && let Some(canvas) = &w.canvas
     {
         let origin = w.origin();
-        let _ = canvas.present(w.hwnd, origin, alpha_u8(w, Instant::now()));
+        match &mut w.present {
+            Some(p) if w.live => p.move_to(w.hwnd, origin, canvas.size()),
+            _ => {
+                let _ = canvas.present(w.hwnd, origin, alpha_u8(w, Instant::now()));
+            }
+        }
     }
     flush_dirty_in(s);
 }
@@ -5257,7 +5810,10 @@ fn move_vertical(parent: HWND, edit_hwnd: HWND, up: bool, extend: bool) {
 mod tests {
     use super::*;
     use crate::arrange::Monitor;
+    use crate::widgets::kaca_live;
     use crate::widgets::paint::margins;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow, WS_EX_NOREDIRECTIONBITMAP};
     use crate::widgets::sticky::ROLLED_H;
 
     fn display(path: &str, x: i32, primary: bool, dpi: u32) -> Display {
@@ -5315,6 +5871,417 @@ mod tests {
             updated: 1,
             sticky: Some(sticky("A", rect)),
         }
+    }
+
+    thread_local! {
+        static KACA_GRABS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn counting_grab(_: Rect, _: &[HWND]) -> Option<crate::capture::win::Frozen> {
+        KACA_GRABS.with(|c| c.set(c.get() + 1));
+        None
+    }
+
+    #[test]
+    fn kaca_tick_is_free_without_kaca() {
+        let displays = vec![display("A", 0, true, 96)];
+        let notes = vec![note("n1", DipRect::new(400.0, 200.0, 240.0, 208.0))];
+        let mut host = WidgetHost::new(HWND::default());
+        host.sync(&ctx(&notes, &displays));
+        // The window stays hidden; the note counts as shown for the check.
+        let _ = with(|s| {
+            s.desk = Some(KacaDesk::with_grab(counting_grab, |r| r));
+            s.wins[0].shown = true;
+        });
+        KACA_GRABS.with(|c| c.set(0));
+        let now = Instant::now();
+        for k in 0..5 {
+            host.kaca_tick(now + std::time::Duration::from_secs(3 * k));
+        }
+        host.kaca_display_changed();
+        assert_eq!(KACA_GRABS.with(std::cell::Cell::get), 0, "no grab without a Kaca note");
+        assert!(with(|s| !s.desk.as_ref().is_some_and(|d| d.knows("n1"))).unwrap());
+        // The same note as Kaca is grabbed: the count does see grabs.
+        let _ = with(|s| s.wins[0].sticky.paper = Paper::Kaca);
+        host.kaca_display_changed();
+        assert_eq!(KACA_GRABS.with(std::cell::Cell::get), 1, "a Kaca note is grabbed");
+        host.shutdown();
+    }
+
+    /// Composition works here (CI runners have none): the live tests skip
+    /// without it.
+    fn composition() -> bool {
+        match kaca_live::device() {
+            Ok(_) => true,
+            Err(e) => {
+                eprintln!("live kaca: skipped, no composition here: {e}");
+                false
+            }
+        }
+    }
+
+    /// Every note marked shown (the windows stay hidden) and drawn: a live
+    /// one gets its presenter.
+    fn pretend_shown() {
+        let _ = with(|s| {
+            for w in &mut s.wins {
+                w.shown = true;
+                w.dirty = true;
+            }
+        });
+        flush_dirty();
+    }
+
+    /// `a` is above `b` in the z-order.
+    fn above(a: HWND, b: HWND) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetWindow};
+        let mut at = a;
+        while let Ok(next) = unsafe { GetWindow(at, GW_HWNDNEXT) } {
+            if next == b {
+                return true;
+            }
+            at = next;
+        }
+        false
+    }
+
+    #[test]
+    fn a_swap_keeps_the_selection_and_the_next_style() {
+        let _focus = keyboard_lock();
+        if !composition() {
+            return;
+        }
+        let (mut host, hwnd, edit_hwnd) = editing("Belanja roti", |_| {});
+        select(hwnd, edit_hwnd, 9, 2);
+        let next = Some(crate::widgets::styles::Style::default().with(Attr::Bold, true));
+        let _ = with(|s| s.wins[0].pending = next);
+        let before = with(|s| (s.wins[0].sel, s.wins[0].anchor)).unwrap();
+        set_paper(hwnd, Paper::Kaca);
+        kaca_run();
+        let (new, live, edit, sel, anchor, pending) =
+            with(|s| {
+                let w = &s.wins[0];
+                (w.hwnd, w.live, w.edit, w.sel, w.anchor, w.pending)
+            })
+            .unwrap();
+        assert!(live && new != hwnd, "made again live");
+        assert!(edit.is_some(), "still editing");
+        assert_eq!((sel, anchor), before, "the selection and its anchor");
+        assert_eq!(pending, next, "the style for the next letter");
+        host.shutdown();
+    }
+
+    #[test]
+    fn hidden_kaca_notes_let_go_of_the_device() {
+        let _focus = keyboard_lock();
+        if !composition() {
+            return;
+        }
+        let displays = vec![display("A", 0, true, 96)];
+        let notes = vec![note_with("n1", "a", |st| st.paper = Paper::Kaca)];
+        let mut host = WidgetHost::new(HWND::default());
+        host.sync(&ctx(&notes, &displays));
+        assert!(with(|s| s.wins[0].live && s.wins[0].present.is_none()).unwrap(), "hidden: no presenter");
+        pretend_shown();
+        assert!(with(|s| s.wins[0].present.is_some()).unwrap(), "shown: a presenter");
+        let first = std::rc::Rc::downgrade(&kaca_live::device().unwrap());
+        // The widgets toggled off (the prefs say hidden).
+        apply_visibility(0);
+        assert!(with(|s| s.wins[0].present.is_none()).unwrap(), "hidden again: dropped");
+        assert!(first.upgrade().is_none() && !kaca_live::alive(), "the device went with it");
+        let fresh = kaca_live::device().unwrap();
+        assert!(first.upgrade().is_none() && kaca_live::alive(), "a fresh device");
+        drop(fresh);
+        // Shown again: made again.
+        pretend_shown();
+        assert!(with(|s| s.wins[0].present.is_some()).unwrap());
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_replaced_gpu_redraws_the_other_live_notes() {
+        use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW};
+        let _focus = keyboard_lock();
+        if !composition() {
+            return;
+        }
+        let displays = vec![display("A", 0, true, 96)];
+        let notes = vec![
+            note_with("n1", "a", |st| st.paper = Paper::Kaca),
+            note_with("n2", "b", |st| {
+                st.paper = Paper::Kaca;
+                st.rect = DipRect::new(800.0, 200.0, 240.0, 208.0);
+            }),
+        ];
+        let mut host = WidgetHost::new(HWND::default());
+        host.sync(&ctx(&notes, &displays));
+        pretend_shown();
+        let (a, b) = with(|s| (s.wins[0].hwnd, s.wins[1].hwnd)).unwrap();
+        assert!(with(|s| s.wins.iter().all(|w| w.present.is_some())).unwrap());
+        let redraws = |h: HWND| {
+            let mut n = 0;
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, Some(h), kaca_live::WM_KACA_REDRAW, kaca_live::WM_KACA_REDRAW, PM_REMOVE) }.as_bool() {
+                n += 1;
+            }
+            n
+        };
+        assert_eq!((redraws(a), redraws(b)), (0, 0), "the same GPU: nothing asked");
+        // Note n1 draws first after its device got a new GPU.
+        kaca_live::pretend_gpu_replaced();
+        let _ = with(|s| s.wins[0].dirty = true);
+        flush_dirty();
+        assert_eq!((redraws(a), redraws(b)), (0, 1), "the other live note is told to draw again");
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_drawn_note_says_where_its_paper_is() {
+        let displays = vec![display("A", 0, true, 96)];
+        let notes = vec![note("n1", DipRect::new(400.0, 200.0, 240.0, 208.0))];
+        let mut host = WidgetHost::new(HWND::default());
+        host.sync(&ctx(&notes, &displays));
+        let (hwnd, t) = with(|s| (s.wins[0].hwnd, kaca_target(&s.wins[0], HWND::default(), &[]).0)).unwrap();
+        assert_ne!(t.window_px, t.paper_px, "a margin round the paper");
+        assert_eq!(kaca_desk::apparent(hwnd.0 as isize, t.window_px), t.paper_px);
+        host.shutdown();
+        assert_eq!(kaca_desk::apparent(hwnd.0 as isize, t.window_px), t.window_px, "forgotten with its window");
+    }
+
+    #[test]
+    fn typing_in_a_live_kaca_note() {
+        let _focus = keyboard_lock();
+        if !composition() {
+            return;
+        }
+        let (mut host, hwnd, edit_hwnd) = editing("Belanja", |st| st.paper = Paper::Kaca);
+        pretend_shown();
+        assert!(
+            with(|s| s.wins[0].live && s.wins[0].present.is_some()).unwrap(),
+            "the Kaca note presents through composition"
+        );
+        let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        assert_ne!(ex & WS_EX_NOREDIRECTIONBITMAP.0, 0);
+        assert_eq!(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() }, edit_hwnd);
+        select(hwnd, edit_hwnd, 7, 7);
+        let _ = host.drain();
+        for ch in " roti".encode_utf16() {
+            unsafe {
+                SendMessageW(edit_hwnd, windows::Win32::UI::WindowsAndMessaging::WM_CHAR, Some(WPARAM(ch as usize)), Some(LPARAM(0)));
+            }
+        }
+        assert_eq!(with(|s| s.wins[0].text.clone()).unwrap(), "Belanja roti");
+        assert_eq!(with(|s| s.wins[0].sel).unwrap(), (12, 12), "the caret follows the typing");
+        let typed = host
+            .drain()
+            .into_iter()
+            .any(|e| matches!(e, WidgetEvent::Text { id, text } if id == "n1" && text == "Belanja roti"));
+        assert!(typed, "the typed text goes to the store");
+        assert!(with(|s| s.wins[0].edit == Some(edit_hwnd)).unwrap(), "still editing");
+        host.shutdown();
+    }
+
+    #[test]
+    fn paper_switch_keeps_place() {
+        let _focus = keyboard_lock();
+        let live_here = composition();
+        let displays = vec![display("A", 0, true, 96)];
+        let sheet = |id: &str, k: u32| Note {
+            id: id.to_owned(),
+            text: id.to_owned(),
+            updated: 1,
+            sticky: Some(Sticky {
+                stack: Some("s1".into()),
+                stack_order: k,
+                stack_top: k == 1,
+                monitor: "A".into(),
+                rect: DipRect::new(400.0, 200.0, 240.0, 208.0),
+                pinned: true,
+                ..Sticky::default()
+            }),
+        };
+        // A second pinned note, alone, to hold the order against.
+        let other = Note {
+            id: "c".to_owned(),
+            text: "c".to_owned(),
+            updated: 1,
+            sticky: Some(Sticky {
+                monitor: "A".into(),
+                rect: DipRect::new(800.0, 200.0, 240.0, 208.0),
+                pinned: true,
+                ..Sticky::default()
+            }),
+        };
+        let notes = vec![sheet("a", 0), sheet("b", 1), other];
+        // On this machine the first top-level window a thread makes was
+        // never made topmost (SetWindowPos says yes and puts it under
+        // another). A throwaway one takes that place, as the island does in
+        // the app.
+        let first = create_window(false).unwrap();
+        let mut host = WidgetHost::new(HWND::default());
+        host.sync(&ctx(&notes, &displays));
+        pretend_shown();
+        let at = |id: &str| with(|s| s.wins.iter().position(|w| w.id == id)).unwrap().unwrap();
+        let (ib, ic) = (at("b"), at("c"));
+        let c_hwnd = with(|s| s.wins[ic].hwnd).unwrap();
+        let topmost = |h: HWND| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0;
+        let place = || {
+            with(|s| {
+                let w = &s.wins[ib];
+                let mut r = RECT::default();
+                unsafe { GetWindowRect(w.hwnd, &mut r).unwrap() };
+                // The layer `apply_z` gave it (2: above windows) and its owner
+                // (none above windows, the shell's window on the desktop layer).
+                let z = unsafe { GetWindowLongPtrW(w.hwnd, GWLP_USERDATA) };
+                let owner = unsafe { GetWindowLongPtrW(w.hwnd, GWLP_HWNDPARENT) };
+                (r, z, owner, w.stack.clone().map(|st| (st.ids, st.pos)), w.id.clone())
+            })
+            .unwrap()
+        };
+        let before = place();
+        assert_eq!(before.3, Some((vec!["a".to_owned(), "b".to_owned()], 1)));
+        assert_eq!((before.1, before.2), (2, 0), "pinned: above windows");
+        let b0 = with(|s| s.wins[ib].hwnd).unwrap();
+        assert!(topmost(b0) && topmost(c_hwnd), "pinned: topmost");
+        let b_over_c = above(b0, c_hwnd);
+        assert_ne!(b_over_c, above(c_hwnd, b0), "one of them is above the other");
+        for (step, paper) in [Paper::Kaca, Paper::Krem, Paper::Kaca].into_iter().enumerate() {
+            let old = with(|s| s.wins[ib].hwnd).unwrap();
+            set_paper(old, paper);
+            // What `WM_KACA` runs once the handler is done.
+            kaca_run();
+            let (hwnd, live) = with(|s| (s.wins[ib].hwnd, s.wins[ib].live)).unwrap();
+            assert_eq!(with(|s| s.wins.len()).unwrap(), 2, "step {step}: one window for the stack");
+            assert_eq!(place(), before, "step {step}: same place, layer and stack");
+            assert!(topmost(hwnd), "step {step}: still topmost");
+            assert_eq!(above(hwnd, c_hwnd), b_over_c, "step {step}: same order against the other note");
+            if live_here {
+                assert_eq!(live, paper == Paper::Kaca, "step {step}: the mode follows the paper");
+                assert_ne!(hwnd, old, "step {step}: the window was made again");
+                assert!(!unsafe { IsWindow(Some(old)) }.as_bool(), "step {step}: the old one is gone");
+            }
+            if live_here && paper != Paper::Kaca {
+                assert!(!kaca_live::alive(), "no Kaca left: the shared device is gone");
+            }
+        }
+        if live_here {
+            assert!(kaca_live::alive(), "Kaca again: a fresh device");
+        }
+        host.shutdown();
+        assert!(!kaca_live::alive());
+        unsafe {
+            let _ = DestroyWindow(first);
+        }
+    }
+
+    thread_local! {
+        static KACA_COVERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The note windows in the fake z-order, top first.
+        static KACA_NOTES: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
+        static KACA_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The notes of `KACA_NOTES`, under one window over the whole screen
+    /// while `KACA_COVERED`. Counts its passes in `KACA_WALKS`.
+    fn fake_walk() -> kaca_desk::ZOrder {
+        KACA_WALKS.with(|c| c.set(c.get() + 1));
+        let over = KACA_COVERED.with(std::cell::Cell::get);
+        let cover = over.then_some((99, Some(Rect::new(-4000, -4000, 9000, 9000))));
+        let notes = KACA_NOTES.with(|n| n.borrow().clone());
+        cover.into_iter().chain(notes.into_iter().map(|h| (h, None))).collect()
+    }
+
+    fn grey_grab(r: Rect, _: &[HWND]) -> Option<crate::capture::win::Frozen> {
+        KACA_GRABS.with(|c| c.set(c.get() + 1));
+        Some(crate::capture::win::Frozen::new(r.w as u32, r.h as u32, (r.x, r.y), vec![128; (r.w * r.h * 4) as usize]))
+    }
+
+    #[test]
+    fn a_kaca_note_covered_when_shown_is_measured_once_uncovered() {
+        let displays = vec![display("A", 0, true, 96)];
+        let mut n = note("n1", DipRect::new(400.0, 200.0, 240.0, 208.0));
+        n.sticky.as_mut().unwrap().paper = Paper::Kaca;
+        let mut host = WidgetHost::new(HWND::default());
+        host.sync(&ctx(&[n], &displays));
+        let fresh_desk = || {
+            let _ = with(|s| {
+                let mut desk = KacaDesk::with_grab(grey_grab, |r| r);
+                desk.set_walk(fake_walk);
+                s.desk = Some(desk);
+                s.wins[0].shown = true;
+                KACA_NOTES.with(|n| *n.borrow_mut() = vec![s.wins[0].hwnd.0 as isize]);
+            });
+            KACA_GRABS.with(|c| c.set(0));
+        };
+        let grabs = || KACA_GRABS.with(std::cell::Cell::get);
+        let tick = |host: &mut WidgetHost, from: u64, to: u64| {
+            let now = Instant::now();
+            for k in from..to {
+                host.kaca_tick(now + std::time::Duration::from_secs(k));
+            }
+        };
+        // Shown while a popup is over it, the popup gone before the first
+        // check: that check measures it, once.
+        fresh_desk();
+        KACA_COVERED.with(|c| c.set(true));
+        kaca_refresh();
+        assert_eq!(grabs(), 0, "not measured while covered");
+        KACA_COVERED.with(|c| c.set(false));
+        tick(&mut host, 0, 6);
+        assert_eq!(grabs(), 1);
+        // Still covered at the checks: not measured until it is uncovered.
+        fresh_desk();
+        KACA_COVERED.with(|c| c.set(true));
+        kaca_refresh();
+        tick(&mut host, 0, 4);
+        assert_eq!(grabs(), 0, "not while it is covered");
+        KACA_COVERED.with(|c| c.set(false));
+        tick(&mut host, 4, 9);
+        assert_eq!(grabs(), 1);
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_tick_walks_the_z_order_once_for_every_kaca_note() {
+        let displays = vec![display("A", 0, true, 96)];
+        let notes: Vec<Note> = (0..3)
+            .map(|k| {
+                let mut n = note(&format!("n{k}"), DipRect::new(100.0 + 300.0 * k as f32, 200.0, 240.0, 208.0));
+                n.sticky.as_mut().unwrap().paper = Paper::Kaca;
+                n
+            })
+            .collect();
+        let mut host = WidgetHost::new(HWND::default());
+        host.sync(&ctx(&notes, &displays));
+        let _ = with(|s| {
+            let mut desk = KacaDesk::with_grab(grey_grab, |r| r);
+            desk.set_walk(fake_walk);
+            s.desk = Some(desk);
+            for w in &mut s.wins {
+                w.shown = true;
+            }
+            KACA_NOTES.with(|n| *n.borrow_mut() = s.wins.iter().map(|w| w.hwnd.0 as isize).collect());
+        });
+        KACA_COVERED.with(|c| c.set(false));
+        kaca_refresh();
+        let walks = || KACA_WALKS.with(|c| c.replace(0));
+        assert_eq!(walks(), 1, "the first measure: one pass for all three");
+        let now = Instant::now();
+        let at = |k: u64| now + std::time::Duration::from_secs(k);
+        host.kaca_tick(at(1));
+        assert_eq!(walks(), 1, "a quiet tick");
+        // A window comes over all three: they wait, pending.
+        KACA_COVERED.with(|c| c.set(true));
+        host.kaca_tick(at(2));
+        assert_eq!(walks(), 1, "a tick that measures reuses its own pass");
+        KACA_GRABS.with(|c| c.set(0));
+        KACA_COVERED.with(|c| c.set(false));
+        host.kaca_tick(at(4));
+        assert_eq!(walks(), 1);
+        // `|r| r` puts each note on a monitor of its own: a grab each.
+        assert_eq!(KACA_GRABS.with(std::cell::Cell::get), 3, "uncovered: all three measured");
+        KACA_NOTES.with(|n| n.borrow_mut().clear());
+        host.shutdown();
     }
 
     #[test]
@@ -6996,6 +7963,11 @@ mod tests {
     fn the_stack_menu_item_and_the_tuck_item_are_the_documented_commands() {
         assert_eq!((CMD_UNSTACK, CMD_TUCK), (24, 25));
         assert_eq!(CMD_ROLL, 21);
+    }
+
+    #[test]
+    fn paper_menu_ids_stay_below_pin() {
+        assert!(CMD_PAPER + Paper::ALL.len() - 1 < CMD_PIN);
     }
 
     // ------------------------------------------------ Run B finish: interplay

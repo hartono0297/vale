@@ -1,7 +1,8 @@
 //! `--demo-widgets` (debug builds): the desktop widgets on their own, with a
 //! made-up notes file in the temp folder (never `%APPDATA%`, never the real
-//! config). It seeds eighteen notes, the first time or with the argument
-//! `reset`: one per paper colour (the Gelap one pinned), a half-done checklist
+//! config). It seeds nineteen notes, the first time or with the argument
+//! `reset`: one per paper colour (the Gelap one pinned, a Kaca checklist on
+//! glass), a half-done checklist
 //! (with its progress bar), an all-done one, a rolled-up one, and the v2 things
 //! (a reminder chip, an overdue reminder with the clock cat, Tangan and Mono,
 //! each ruling, tape and a pin, the stamps, a 60 % see-through note), one as
@@ -37,7 +38,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG,
     PostQuitMessage, RegisterClassExW, SetTimer, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -68,6 +69,16 @@ const SAVE_MS: u32 = 1500;
 /// The reminders' one-shot, the island's `TIMER_STICKY_REMIND` (47). The demo
 /// has no island: a fire raises the note and shakes it, and shows no notice.
 const REMIND_TIMER: usize = 47;
+/// The Kaca notes' 1 s check (the island runs it on its system tick).
+const KACA_TIMER: usize = 48;
+const KACA_MS: u32 = 1000;
+
+/// Whether Kaca falls back to a solid paper: transparency effects off or high
+/// contrast on (the demos do not read battery saver).
+pub(crate) fn kaca_fallback() -> bool {
+    use crate::sources::glass_env;
+    !glass_env::transparency_on() || glass_env::high_contrast_on()
+}
 
 struct Demo {
     owner: HWND,
@@ -140,10 +151,10 @@ fn clip_sample_text() -> String {
 /// rolled one, a pinned Gelap one, and the v2 things: a reminder chip in the
 /// future, an overdue one (the cat holds a clock), Tangan and Mono, each ruling
 /// (Garis, Kotak, Titik), tape and a pin, every stamp but two, and a note at
-/// 60 % see-through, and the one a clipboard prefill makes.
+/// 60 % see-through, the one a clipboard prefill makes, and a Kaca checklist.
 fn seed(store: &mut NotesStore, displays: &[Display]) {
     let now = Local::now().timestamp();
-    let notes: [Seed; 11] = [
+    let notes: [Seed; 12] = [
         Seed {
             paper: Paper::Krem,
             text: "Belanja material\n- [x] Bata ekspos 2.000 bh\n- [x] Terakota lantai 30x30\n- [ ] Kaca low-e 6 mm\n- [ ] Baja ringan C75",
@@ -251,6 +262,14 @@ fn seed(store: &mut NotesStore, displays: &[Display]) {
             rolled: false,
             pinned: false,
             more: |s, _| s.pattern = Pattern::Kotak,
+        },
+        // Glass over whatever is behind it.
+        Seed {
+            paper: Paper::Kaca,
+            text: "Kaca\n- [x] Blur latar belakang\n- [ ] Ikut terang atau gelap\n- [ ] Tetap terbaca",
+            rolled: false,
+            pinned: false,
+            more: nothing,
         },
     ];
     let count = notes.len() as i64 + 1;
@@ -446,6 +465,7 @@ fn run_scene(reset: bool, with_list: bool) {
         });
     });
     with_demo(Demo::sync);
+    with_demo(|d| d.host.kaca_system_changed(kaca_fallback()));
     with_demo(Demo::remind_fire);
     with_demo(Demo::bar_preview);
     if with_list {
@@ -453,11 +473,13 @@ fn run_scene(reset: bool, with_list: bool) {
     }
     println!("widgets-demo: notes in {}", store_path().display());
     unsafe {
+        let _ = SetTimer(Some(owner), KACA_TIMER, KACA_MS, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        let _ = KillTimer(Some(owner), KACA_TIMER);
     }
     with_demo(|d| {
         d.save();
@@ -800,11 +822,19 @@ unsafe extern "system" fn owner_proc(
             with_demo(Demo::remind_fire);
             return LRESULT(0);
         }
+        WM_TIMER if wparam.0 == KACA_TIMER => {
+            with_demo(|d| d.host.kaca_tick(Instant::now()));
+            return LRESULT(0);
+        }
+        WM_SETTINGCHANGE => {
+            with_demo(|d| d.host.kaca_system_changed(kaca_fallback()));
+        }
         WM_DISPLAYCHANGE => {
             let displays = arrange_win::displays();
             with_demo(|d| {
                 d.displays = displays;
                 d.host.displays_changed(&d.displays);
+                d.host.kaca_display_changed();
             });
             return LRESULT(0);
         }
@@ -865,12 +895,16 @@ mod tests {
     }
 
     #[test]
-    fn the_demo_seeds_eighteen_notes_with_the_clip_note_a_stack_a_tuck_and_the_two_format_notes() {
+    fn the_demo_seeds_nineteen_notes_with_the_clip_note_a_stack_a_tuck_the_two_format_notes_and_kaca() {
         let dir = std::env::temp_dir().join(format!("vale-demo-seed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut store = NotesStore::open(dir.join("notes.json"));
         seed(&mut store, &[]);
-        assert_eq!(store.sticky_count(), 18, "eighteen notes");
+        assert_eq!(store.sticky_count(), 19, "nineteen notes");
+        assert!(
+            store.list().iter().any(|n| n.sticky.as_ref().is_some_and(|s| s.paper == Paper::Kaca)),
+            "a Kaca note"
+        );
         assert!(crate::widgets::sticky::can_add(store.sticky_count()), "under the cap of 20");
         let sample = clip_sample_text();
         assert_eq!(store.list().iter().filter(|n| n.text == sample).count(), 1, "the clip note");
@@ -897,7 +931,7 @@ mod tests {
         let mut ids: Vec<&str> = store.list().iter().map(|n| n.id.as_str()).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 18, "no two notes share an id");
+        assert_eq!(ids.len(), 19, "no two notes share an id");
         // The formatted note: runs inside its text, every kind of formatting.
         let formatted = store
             .list()

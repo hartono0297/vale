@@ -4,10 +4,14 @@
 //! without a window; the `draw_*` functions turn them into Direct2D calls on
 //! the note's canvas (`paint::draw` calls them, in dip).
 
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1RenderTarget,
-    ID2D1SolidColorBrush,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+    ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP,
@@ -19,7 +23,7 @@ use crate::shot_edit::gfx::color;
 use crate::ui::geometry::Rect;
 use crate::ui::icons::Icon;
 use crate::widgets::paint::{CAT_SIZE, FOOTER_H, HEADER_H, PAD_X, Res};
-use crate::widgets::sticky::{Deco, Pattern, Stamp, TextSize, Tones, blend};
+use crate::widgets::sticky::{Deco, INK, Pattern, Stamp, TextSize, Tones, blend};
 
 // ------------------------------------------------------------------ the tilt
 
@@ -640,6 +644,86 @@ pub fn draw_clock(
     }
 }
 
+// ------------------------------------------------------------------ the Kaca swatch
+
+/// Draws the Kaca paper's swatch in `r`: a glass disc, a light cool radial
+/// fill lit from the top left, a white crescent on that edge and a faint ink
+/// hairline.
+pub fn draw_kaca_swatch(rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: Rect) {
+    let rad = r.w.min(r.h) / 2.0;
+    let centre = Vector2::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    kaca_disc(rt, brush, centre, rad);
+    unsafe {
+        // The crescent: an arc along the rim from the left to the top, back
+        // on a flatter arc, so it is thickest at the top left.
+        let inner = rad - 1.5;
+        let at = |deg: f32| {
+            let a = deg.to_radians();
+            Vector2::new(centre.X + inner * a.cos(), centre.Y + inner * a.sin())
+        };
+        let (from, to) = (at(160.0), at(290.0));
+        let arc = |point: Vector2, radius: f32, clockwise: bool| D2D1_ARC_SEGMENT {
+            point,
+            size: D2D_SIZE_F { width: radius, height: radius },
+            rotationAngle: 0.0,
+            sweepDirection: if clockwise {
+                D2D1_SWEEP_DIRECTION_CLOCKWISE
+            } else {
+                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+            },
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        };
+        let crescent = rt.GetFactory().and_then(|f| f.CreatePathGeometry()).and_then(|path| {
+            let sink = path.Open()?;
+            sink.BeginFigure(from, D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddArc(&arc(to, inner, true));
+            sink.AddArc(&arc(from, inner * 1.3, false));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            Ok(path)
+        });
+        if let Ok(crescent) = crescent {
+            brush.SetColor(&color(0xFFFFFF, 0.9));
+            rt.FillGeometry(&crescent, brush, None);
+        }
+        brush.SetColor(&color(INK, 0.25));
+        let hair = D2D1_ELLIPSE { point: centre, radiusX: rad - 0.5, radiusY: rad - 0.5 };
+        rt.DrawEllipse(&hair, brush, 1.0, None);
+    }
+}
+
+/// The swatch's disc: its light cool radial fill, lit from the top left.
+fn kaca_disc(rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, centre: Vector2, rad: f32) {
+    let disc = D2D1_ELLIPSE { point: centre, radiusX: rad, radiusY: rad };
+    unsafe {
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: color(0xFFFFFF, 1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: color(0xD6E2EE, 1.0) },
+        ];
+        let fill = rt
+            .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            .and_then(|stops| {
+                rt.CreateRadialGradientBrush(
+                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: centre,
+                        gradientOriginOffset: Vector2::new(-rad * 0.4, -rad * 0.4),
+                        radiusX: rad,
+                        radiusY: rad,
+                    },
+                    None,
+                    &stops,
+                )
+            });
+        match fill {
+            Ok(fill) => rt.FillEllipse(&disc, &fill),
+            Err(_) => {
+                brush.SetColor(&color(0xEAF0F6, 1.0));
+                rt.FillEllipse(&disc, brush);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,5 +1003,40 @@ mod tests {
             assert!(cx - CLOCK_R - 6.0 >= 0.0, "{w}: inside the note's width");
         }
         let _ = (button_rect, Lang::Id);
+    }
+
+    #[test]
+    fn kaca_swatch_is_a_light_cool_disc_lit_at_the_top_left() {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+        let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        let px = crate::sign::raster::offscreen(24, 24, |rt, _, _| unsafe {
+            let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None).expect("brush");
+            draw_kaca_swatch(rt, &brush, Rect { x: 0.0, y: 0.0, w: 24.0, h: 24.0 });
+        })
+        .expect("pixels");
+        // The same disc with its gradient alone.
+        let disc = crate::sign::raster::offscreen(24, 24, |rt, _, _| unsafe {
+            let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None).expect("brush");
+            kaca_disc(rt, &brush, Vector2::new(12.0, 12.0), 12.0);
+        })
+        .expect("pixels");
+        if com {
+            unsafe { CoUninitialize() };
+        }
+        // Premultiplied BGRA, top-down.
+        let at = |x: usize, y: usize| {
+            let i = (y * 24 + x) * 4;
+            (px[i + 2], px[i + 1], px[i], px[i + 3])
+        };
+        let (r, g, b, a) = at(12, 12);
+        assert_eq!(a, 255, "the middle is opaque");
+        assert!(r >= 0xC8 && g >= 0xC8 && b >= r, "light and cool: {r:02X}{g:02X}{b:02X}");
+        assert_eq!(at(0, 0).3, 0, "outside the disc");
+        // The crescent lights the top left past the gradient: (5, 5) lies in
+        // its thickest part. The bottom right stays cool.
+        let (lit, dim) = (at(5, 5), at(18, 18));
+        let gradient = disc[(5 * 24 + 5) * 4 + 2];
+        assert!(lit.0 > gradient + 8, "{lit:?} vs the gradient's red {gradient:02X}");
+        assert!(lit.0 > dim.0 + 8, "{lit:?} vs {dim:?}");
     }
 }

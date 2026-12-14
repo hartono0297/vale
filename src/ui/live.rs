@@ -5,7 +5,8 @@
 //! what is behind the window), cut to the island's shape by a mask surface.
 //! The root visual's opacity is the island's opacity.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use windows::Foundation::{IPropertyValue, Size};
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
@@ -226,6 +227,55 @@ impl Tree {
     }
 }
 
+/// The GPU devices and the compositor a `Live` draws with. The island makes
+/// its own; the Kaca widgets share one between all their windows.
+pub struct LiveDevice {
+    graphics: CompositionGraphicsDevice,
+    compositor: Compositor,
+    gpu: RefCell<Gpu>,
+    /// Counts the GPUs made after a lost one: a `Live` whose uploads were
+    /// made on an older one makes them again.
+    generation: Cell<u64>,
+}
+
+impl LiveDevice {
+    pub fn new() -> Result<LiveDevice> {
+        let gpu = Gpu::new()?;
+        let compositor = Compositor::new()?;
+        let graphics = unsafe {
+            compositor
+                .cast::<ICompositorInterop>()?
+                .CreateGraphicsDevice(&gpu.d2d)
+        }?;
+        Ok(LiveDevice {
+            graphics,
+            compositor,
+            gpu: RefCell::new(gpu),
+            generation: Cell::new(0),
+        })
+    }
+
+    /// Moves on each time a lost GPU is replaced: every surface on the
+    /// device lost its pixels then.
+    pub fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+
+    /// New D3D/D2D devices for the same compositor. Every surface on it loses
+    /// its pixels.
+    fn recover(&self) -> Result<()> {
+        let gpu = Gpu::new()?;
+        unsafe {
+            self.graphics
+                .cast::<ICompositionGraphicsDeviceInterop>()?
+                .SetRenderingDevice(&gpu.d2d)
+        }?;
+        *self.gpu.borrow_mut() = gpu;
+        self.generation.set(self.generation.get() + 1);
+        Ok(())
+    }
+}
+
 /// The island's composition presenter: content pixels over a live, masked
 /// backdrop on one window.
 pub struct Live {
@@ -234,9 +284,9 @@ pub struct Live {
     tree: Option<Tree>,
     content_upload: ID2D1Bitmap1,
     mask_upload: ID2D1Bitmap1,
-    graphics: CompositionGraphicsDevice,
-    compositor: Compositor,
-    gpu: Gpu,
+    dev: Rc<LiveDevice>,
+    /// The device generation the uploads were made on.
+    generation: u64,
     size: SIZE,
     /// The last mask, kept to draw it again after a lost device or a rebuild.
     mask: Option<Vec<u8>>,
@@ -251,27 +301,35 @@ impl Live {
         if size.cx <= 0 || size.cy <= 0 {
             return Err(E_INVALIDARG.into());
         }
+        Live::with_device(hwnd, size, Rc::new(LiveDevice::new()?))
+    }
+
+    /// `new` on a device shared with other windows: each window keeps its own
+    /// target, visuals, surfaces and uploads.
+    pub fn with_device(hwnd: HWND, size: SIZE, dev: Rc<LiveDevice>) -> Result<Live> {
+        if size.cx <= 0 || size.cy <= 0 {
+            return Err(E_INVALIDARG.into());
+        }
         use_host_backdrop(hwnd)?;
-        let gpu = Gpu::new()?;
-        let compositor = Compositor::new()?;
-        let graphics = unsafe {
-            compositor
-                .cast::<ICompositorInterop>()?
-                .CreateGraphicsDevice(&gpu.d2d)
-        }?;
-        let tree = Tree::build(&compositor, &graphics, hwnd, size)?;
-        let (content_upload, mask_upload) = gpu.uploads(size)?;
+        let tree = Tree::build(&dev.compositor, &dev.graphics, hwnd, size)?;
+        let (content_upload, mask_upload) = dev.gpu.borrow().uploads(size)?;
         Ok(Live {
             tree: Some(tree),
             content_upload,
             mask_upload,
-            graphics,
-            compositor,
-            gpu,
+            generation: dev.generation.get(),
+            dev,
             size,
             mask: None,
             whole: true,
         })
+    }
+
+    /// The whole window's opacity, without uploading anything.
+    pub fn set_opacity(&mut self, opacity: f32) {
+        if let Ok(tree) = tree(&self.tree) {
+            let _ = tree.root.SetOpacity(opacity);
+        }
     }
 
     /// Shows `bgra` (premultiplied, top-down, `size`, stride `size.cx * 4`):
@@ -295,6 +353,11 @@ impl Live {
             }
             live.draw_content(bgra, rect)
         };
+        // Another window on the shared device replaced a lost GPU.
+        let stale = self.generation != self.dev.generation.get();
+        if stale {
+            self.catch_up()?;
+        }
         match step(self) {
             Err(e) if lost(&e) => {
                 self.recover()?;
@@ -302,6 +365,9 @@ impl Live {
                 self.redraw_mask()?;
             }
             other => other?,
+        }
+        if stale {
+            self.redraw_mask()?;
         }
         tree(&self.tree)?.root.SetOpacity(opacity)
     }
@@ -315,6 +381,9 @@ impl Live {
         };
         if bgra.len() < area(self.size) {
             return Err(E_INVALIDARG.into());
+        }
+        if self.generation != self.dev.generation.get() {
+            self.catch_up()?;
         }
         let kept = self.mask.get_or_insert_with(Vec::new);
         kept.clear();
@@ -337,8 +406,8 @@ impl Live {
         self.tree = None;
         use_host_backdrop(hwnd)?;
         self.tree = Some(Tree::build(
-            &self.compositor,
-            &self.graphics,
+            &self.dev.compositor,
+            &self.dev.graphics,
             hwnd,
             self.size,
         )?);
@@ -359,7 +428,7 @@ impl Live {
                     .Resize(size)
             }?;
         }
-        (self.content_upload, self.mask_upload) = self.gpu.uploads(size)?;
+        (self.content_upload, self.mask_upload) = self.dev.gpu.borrow().uploads(size)?;
         self.size = size;
         self.whole = true;
         // The kept mask no longer fits, so the glass hides until the caller
@@ -368,17 +437,21 @@ impl Live {
         tree(&self.tree)?.backdrop.SetIsVisible(false)
     }
 
-    /// New D3D/D2D devices for the same compositor. Every surface loses its
+    /// New D3D/D2D devices for the same compositor, unless another window
+    /// on the shared device already made them. Every surface loses its
     /// pixels, so the content is drawn whole next and the mask again.
     fn recover(&mut self) -> Result<()> {
-        let gpu = Gpu::new()?;
-        unsafe {
-            self.graphics
-                .cast::<ICompositionGraphicsDeviceInterop>()?
-                .SetRenderingDevice(&gpu.d2d)
-        }?;
-        (self.content_upload, self.mask_upload) = gpu.uploads(self.size)?;
-        self.gpu = gpu;
+        if self.generation == self.dev.generation.get() {
+            self.dev.recover()?;
+        }
+        self.catch_up()
+    }
+
+    /// Uploads made on the device's current GPU; the content is drawn whole
+    /// next.
+    fn catch_up(&mut self) -> Result<()> {
+        (self.content_upload, self.mask_upload) = self.dev.gpu.borrow().uploads(self.size)?;
+        self.generation = self.dev.generation.get();
         self.whole = true;
         Ok(())
     }

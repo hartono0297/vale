@@ -36,8 +36,8 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HDC, HGDIOBJ,
-    SelectObject,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, HDC,
+    HGDIOBJ, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -113,6 +113,8 @@ pub(crate) struct Canvas {
     dc: HDC,
     bitmap: windows::Win32::Graphics::Gdi::HBITMAP,
     previous: HGDIOBJ,
+    /// The DIB's pixels, owned by `bitmap`.
+    bits: *const u8,
     size: (i32, i32),
     bitmaps: HashMap<String, ID2D1Bitmap>,
 }
@@ -189,6 +191,7 @@ impl Canvas {
                     dc,
                     bitmap,
                     previous,
+                    bits: bits as *const u8,
                     size,
                     bitmaps: HashMap::new(),
                 }),
@@ -224,6 +227,13 @@ impl Canvas {
         opacity: u8,
         f: impl FnOnce(&Canvas),
     ) -> windows::core::Result<()> {
+        self.draw(base_alpha, f)?;
+        self.present(hwnd, origin, opacity)
+    }
+
+    /// Clears to `base_alpha` and runs `f`, without pushing it to a window:
+    /// `pixels` has the result.
+    pub(crate) fn draw(&self, base_alpha: f32, f: impl FnOnce(&Canvas)) -> windows::core::Result<()> {
         let bounds = RECT {
             left: 0,
             top: 0,
@@ -236,8 +246,7 @@ impl Canvas {
             self.rt.Clear(Some(&color(0, base_alpha)));
         }
         f(self);
-        unsafe { self.rt.EndDraw(None, None)? };
-        self.present(hwnd, origin, opacity)
+        unsafe { self.rt.EndDraw(None, None) }
     }
 
     /// Pushes what was drawn last to `hwnd` at `origin`, at `opacity`
@@ -283,6 +292,16 @@ impl Canvas {
 
     pub(crate) fn size(&self) -> (i32, i32) {
         self.size
+    }
+
+    /// What was drawn last: premultiplied BGRA, top-down, stride `size.0 * 4`.
+    pub(crate) fn pixels(&self) -> &[u8] {
+        let len = self.size.0.max(0) as usize * self.size.1.max(0) as usize * 4;
+        unsafe {
+            // Direct2D drew through GDI: its batch must reach the DIB first.
+            let _ = GdiFlush();
+            std::slice::from_raw_parts(self.bits, len)
+        }
     }
 
     pub(crate) fn fill(&self, r: Rect, radius: f32, rgb: u32, alpha: f32) {
