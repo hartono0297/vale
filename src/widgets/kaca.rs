@@ -51,34 +51,49 @@ pub fn look_from(e: Extremes, smoke: u32, held: Option<Polarity>) -> KacaLook {
 const TEXT_MIN: f64 = 4.5;
 const ACCENT_MIN: f64 = 3.0;
 
-/// `from` pulled toward `ink` in 0.01 steps until it holds `min` on `fill`.
-fn pull(from: u32, ink: u32, fill: u32, min: f64) -> u32 {
+/// `from` pulled toward `ink` in 0.01 steps until it holds `min` on every
+/// colour in `on`.
+fn pull(from: u32, ink: u32, on: &[u32], min: f64) -> u32 {
     (0..=100)
         .map(|i| blend(ink, from, i as f32 / 100.0))
-        .find(|c| contrast(*c, fill) >= min)
+        .find(|c| on.iter().all(|bg| contrast(*c, *bg) >= min))
         .unwrap_or(ink)
 }
 
+/// The ruling: `alpha` of the ink over `fill`, weakened in 0.01 steps until
+/// the ink keeps `TEXT_MIN` over it. The glass's ink is only just past it on
+/// the fill, so the ruling may fade to the fill itself.
+fn ruling(ink: u32, fill: u32, alpha: f32) -> u32 {
+    (0..=(alpha * 100.0).round() as u32)
+        .rev()
+        .map(|i| blend(ink, fill, i as f32 / 100.0))
+        .find(|l| contrast(ink, *l) >= TEXT_MIN)
+        .unwrap_or(fill)
+}
+
 /// The tones of a Kaca widget with `look`. `fill` is the opaque colour the
-/// text is judged on: the tint over the worst pixel, or over black (smoke)
-/// or white (frost) before the first measure.
+/// text is judged on: the tint over the worst pixel, or before the first
+/// measure over the pixel hardest on the ink (white under smoke, black under
+/// frost), so the text reads on any backdrop. Secondary and done read on the
+/// fill and on the ruling.
 pub fn kaca_tones(look: &KacaLook, island: &Palette, accent: Accent) -> Tones {
     let p = look.polarity;
     let (ink, tint_rgb) = (p.ink(), p.tint_rgb(island.surface));
-    let (bare, pastel_accent, ruling) = match p {
-        Polarity::Smoke => (0x000000, island.accent, RULING_ALPHA_DARK),
-        Polarity::Frost => (0xFFFFFF, blend(INK, accent.light_rgb(), 0.22), RULING_ALPHA),
+    let (bare, pastel_accent, ruling_alpha) = match p {
+        Polarity::Smoke => (0xFFFFFF, island.accent, RULING_ALPHA_DARK),
+        Polarity::Frost => (0x000000, blend(INK, accent.light_rgb(), 0.22), RULING_ALPHA),
     };
     let fill = mix(look.worst.unwrap_or(bare), tint_rgb, look.tint);
+    let line = ruling(ink, fill, ruling_alpha);
     Tones {
         fill,
         title: ink,
         body: ink,
-        secondary: pull(blend(ink, fill, SECONDARY_ALPHA), ink, fill, TEXT_MIN),
-        done: pull(blend(ink, fill, DONE_ALPHA), ink, fill, TEXT_MIN),
-        accent: pull(pastel_accent, ink, fill, ACCENT_MIN),
+        secondary: pull(blend(ink, fill, SECONDARY_ALPHA), ink, &[fill, line], TEXT_MIN),
+        done: pull(blend(ink, fill, DONE_ALPHA), ink, &[fill, line], TEXT_MIN),
+        accent: pull(pastel_accent, ink, &[fill], ACCENT_MIN),
         strip: None,
-        line: blend(ink, fill, ruling),
+        line,
         glass: Some(GlassFill {
             tint_rgb,
             tint_pct: (look.tint * 100.0).round() as u8,
@@ -167,6 +182,15 @@ mod tests {
         assert!(r >= 3.0, "accent {:06X} on {bg:06X} is {r:.2}:1 ({what})", t.accent);
     }
 
+    /// Every text tone keeps 4.5:1 over the ruling too (`Tones::line`).
+    fn assert_reads_over_ruling(t: &Tones, what: &str) {
+        let text = [("title", t.title), ("body", t.body), ("secondary", t.secondary), ("done", t.done)];
+        for (name, c) in text {
+            let r = contrast(c, t.line);
+            assert!(r >= 4.5, "{name} {c:06X} on the ruling {:06X} is {r:.2}:1 ({what})", t.line);
+        }
+    }
+
     #[test]
     fn unmeasured_is_smoke_at_cap() {
         let l = unmeasured();
@@ -181,8 +205,17 @@ mod tests {
         for s in surfaces() {
             for &accent in Accent::ALL {
                 let pal = island(accent, s);
-                let t = kaca_tones(&unmeasured(), &pal, accent);
-                assert_reads(&t, t.fill, &format!("unmeasured, {s:?}, {accent:?}"));
+                // Before the first measure the text must read on any
+                // backdrop: smoke is judged over white, frost over black.
+                let frost = KacaLook { polarity: Polarity::Frost, ..unmeasured() };
+                for (look, hardest) in [(unmeasured(), 0xFFFFFF), (frost, 0x000000)] {
+                    let t = kaca_tones(&look, &pal, accent);
+                    let what = format!("unmeasured {:?}, {s:?}, {accent:?}", look.polarity);
+                    let tint_rgb = look.polarity.tint_rgb(pal.surface);
+                    assert_eq!(t.fill, mix(hardest, tint_rgb, look.tint), "{what}");
+                    assert_reads(&t, t.fill, &what);
+                    assert_reads_over_ruling(&t, &what);
+                }
                 for e in BACKDROPS {
                     for held in [None, Some(Polarity::Smoke), Some(Polarity::Frost)] {
                         let look = look_from(e, pal.surface, held);
@@ -190,6 +223,7 @@ mod tests {
                         let g = t.glass.expect("Kaca tones carry a glass fill");
                         let what = format!("{e:X?}, held {held:?}, {s:?}, {accent:?}");
                         assert_reads(&t, t.fill, &what);
+                        assert_reads_over_ruling(&t, &what);
                         let other = match look.polarity {
                             Polarity::Smoke => e.darkest,
                             Polarity::Frost => e.lightest,
@@ -271,6 +305,8 @@ mod tests {
         for why in WHYS.into_iter().filter(|w| *w != Why::WindowsChanged) {
             assert!(measure_due(why, Some(t0), t0, false), "{why:?}");
         }
+        // A last measure later than now (a clock read out of order) waits.
+        assert!(!measure_due(Why::WindowsChanged, Some(after(1000)), t0, false));
     }
 
     #[test]
@@ -286,5 +322,13 @@ mod tests {
         assert!(covered(paper, &[Rect::new(299, 249, 10, 10)]));
         // One window that misses and one that overlaps.
         assert!(covered(paper, &[Rect::new(0, 0, 10, 10), Rect::new(150, 150, 10, 10)]));
+        // A window with no area over the paper covers nothing.
+        assert!(!covered(paper, &[Rect::new(150, 150, 0, 50)]));
+        assert!(!covered(paper, &[Rect::new(150, 150, 50, 0)]));
+        // A monitor left of and above the primary: negative coordinates.
+        let left = Rect::new(-1920, -200, 200, 150);
+        assert!(!covered(left, &[Rect::new(-1720, -200, 50, 50)]));
+        assert!(!covered(left, &[Rect::new(-1920, -50, 50, 50)]));
+        assert!(covered(left, &[Rect::new(-1721, -51, 10, 10)]));
     }
 }
