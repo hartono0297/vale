@@ -113,8 +113,8 @@ the island is always made first.
 
 ## Open
 
-- What's new at the next release. No new file, so the privacy page is
-  unchanged.
+- Shipped in 5.10.0 (2026-12-14) with its What's new points. No new file, so
+  the privacy page did not change for it.
 - Owner hand checks:
   - the live blur on the desktop and with Win+D;
   - a pinned note over a moving window;

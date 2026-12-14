@@ -61,9 +61,8 @@ Galeri ([[settings-structure]]). Spec
 
 ## Open
 
-- The privacy page (`site/privacy.html`) does not list `countdowns.json` yet;
-  add it with the release (pushing `site/` deploys). The What's new entry is
-  written at release time too.
+- Shipped in 5.10.0 (2026-12-14): the What's new entry and the
+  `countdowns.json` row on the privacy page went out with it.
 - By the spec's "a click elsewhere is Batal": a right click on a card whose
   editor is open closes the editor as Batal, so a just-made (+) card vanishes.
   The owner may want this changed.
