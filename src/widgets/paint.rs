@@ -12,13 +12,13 @@ use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_FILL_MODE_ALTERNATE};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_CAP_STYLE_FLAT,
     D2D1_DASH_STYLE_CUSTOM, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap, ID2D1Layer,
-    ID2D1RenderTarget, ID2D1StrokeStyle,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_STROKE_STYLE_PROPERTIES,
+    ID2D1Bitmap, ID2D1Geometry, ID2D1Layer, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
@@ -541,8 +541,12 @@ impl Res {
         }
         let target: IUnknown = rt.cast().ok()?;
         let mut kept = self.backdrops.borrow_mut();
-        if let Some((_, _, bmp)) = kept.iter().find(|(t, g, _)| *t == target && *g == b.generation) {
-            return Some(bmp.clone());
+        // A hit moves to the end: the least lately drawn goes first.
+        if let Some(i) = kept.iter().position(|(t, g, _)| *t == target && *g == b.generation) {
+            let hit = kept.remove(i);
+            let bmp = hit.2.clone();
+            kept.push(hit);
+            return Some(bmp);
         }
         let bmp = crate::shot_edit::gfx::bitmap(rt, b.w, b.h, &b.bgra).ok()?;
         // A target shows one backdrop, and a generation belongs to one window.
@@ -1223,10 +1227,33 @@ fn rr(x: f32, y: f32, w: f32, h: f32, r: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
-/// A Kaca paper `paper` under the current transform, with no shadow: the
-/// backdrop drawn into its `dest` under `flat` (the window's unrotated dip)
-/// and cut to the paper through a layer, so the cut leans with the paper; then
-/// the tint and the 1 dip rim.
+/// Pushes a layer cut to `mask`, in the transform in force now; the caller
+/// pops it.
+fn push_clip(rt: &ID2D1RenderTarget, mask: ID2D1Geometry) {
+    let params = D2D1_LAYER_PARAMETERS {
+        contentBounds: D2D_RECT_F {
+            left: f32::MIN,
+            top: f32::MIN,
+            right: f32::MAX,
+            bottom: f32::MAX,
+        },
+        geometricMask: ManuallyDrop::new(Some(mask)),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: Matrix3x2::identity(),
+        opacity: 1.0,
+        opacityBrush: ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS_NONE,
+    };
+    unsafe { rt.PushLayer(&params, None::<&ID2D1Layer>) };
+    // The layer keeps its own reference while pushed.
+    drop(ManuallyDrop::into_inner(params.geometricMask));
+}
+
+/// A Kaca paper `paper` under the current transform at `alpha`, with no
+/// shadow: the backdrop drawn into its `dest` under `flat` (the window's
+/// unrotated dip) and cut to the paper through a layer, so the cut leans with
+/// the paper; then the tint and the 1 dip rim.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_glass(
     rt: &ID2D1RenderTarget,
     brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
@@ -1235,32 +1262,17 @@ pub(crate) fn draw_glass(
     paper: &D2D1_ROUNDED_RECT,
     backdrop: Option<&KacaBackdrop>,
     flat: &Matrix3x2,
+    alpha: f32,
 ) {
     if let Some(b) = backdrop
         && let Some(bmp) = res.backdrop_bitmap(rt, b)
         && let Ok(mask) = unsafe { res.gfx.d2d.CreateRoundedRectangleGeometry(paper) }
     {
         let mut base = Matrix3x2::identity();
-        let params = D2D1_LAYER_PARAMETERS {
-            contentBounds: D2D_RECT_F {
-                left: f32::MIN,
-                top: f32::MIN,
-                right: f32::MAX,
-                bottom: f32::MAX,
-            },
-            geometricMask: ManuallyDrop::new(Some(mask.into())),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity: 1.0,
-            opacityBrush: ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS_NONE,
-        };
         let d = b.dest;
+        unsafe { rt.GetTransform(&mut base) };
+        push_clip(rt, mask.into());
         unsafe {
-            rt.GetTransform(&mut base);
-            rt.PushLayer(&params, None::<&ID2D1Layer>);
-            // The layer keeps its own reference while pushed.
-            drop(ManuallyDrop::into_inner(params.geometricMask));
             rt.SetTransform(flat);
             rt.DrawBitmap(
                 &bmp,
@@ -1270,7 +1282,7 @@ pub(crate) fn draw_glass(
                     right: d.x + d.w,
                     bottom: d.y + d.h,
                 }),
-                1.0,
+                alpha,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 None,
             );
@@ -1281,10 +1293,32 @@ pub(crate) fn draw_glass(
     let r = &paper.rect;
     let rim = rr(r.left + 0.5, r.top + 0.5, r.right - r.left - 1.0, r.bottom - r.top - 1.0, paper.radiusX - 0.5);
     unsafe {
-        brush.SetColor(&color(g.tint_rgb, g.tint_pct as f32 / 100.0));
+        brush.SetColor(&color(g.tint_rgb, g.tint_pct as f32 / 100.0 * alpha));
         rt.FillRoundedRectangle(paper, brush);
-        brush.SetColor(&color(0xFFFFFF, g.rim_pct as f32 / 100.0));
+        brush.SetColor(&color(0xFFFFFF, g.rim_pct as f32 / 100.0 * alpha));
         rt.DrawRoundedRectangle(&rim, brush, 1.0, None);
+    }
+}
+
+/// Everything round `paper` but not on it (within `reach` dip of it): the
+/// alternate fill rule counts the paper's inside twice, so it is left empty.
+fn outside(res: &Res, paper: &D2D1_ROUNDED_RECT, reach: f32) -> Option<ID2D1Geometry> {
+    let r = &paper.rect;
+    let around = D2D_RECT_F {
+        left: r.left - reach,
+        top: r.top - reach,
+        right: r.right + reach,
+        bottom: r.bottom + reach,
+    };
+    unsafe {
+        let around = res.gfx.d2d.CreateRectangleGeometry(&around).ok()?;
+        let paper = res.gfx.d2d.CreateRoundedRectangleGeometry(paper).ok()?;
+        let group = res
+            .gfx
+            .d2d
+            .CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(around.into()), Some(paper.into())])
+            .ok()?;
+        Some(group.into())
     }
 }
 
@@ -1325,7 +1359,7 @@ pub fn draw(c: &Canvas, res: &Res, s: &Scene) {
     // cat, the tilt and the paper are not drawn).
     if let Some(tk) = s.tuck.filter(|tk| tk.progress <= 0.0) {
         unsafe { rt.SetTransform(&straight) };
-        draw_tab(&rt, brush, s, &tk, tk.tab_alpha);
+        draw_tab(&rt, brush, res, s, &tk, tk.tab_alpha);
         unsafe { rt.SetTransform(&Matrix3x2::identity()) };
         return;
     }
@@ -1413,6 +1447,13 @@ pub fn draw(c: &Canvas, res: &Res, s: &Scene) {
     // A stack: the next sheets' edges peek out under the paper, down and to the
     // right (inside the margin), the farthest first.
     if let Some(st) = &s.stack {
+        // Glass shows what is under it: there the edges are cut to outside
+        // the paper, so only the strips they peek out by are drawn.
+        let reach = STACK_STEP * (st.edges.len() as f32 + 1.0) + 4.0;
+        let cut = t.glass.and_then(|_| outside(res, &rr(ox, oy, s.w, h, RADIUS), reach));
+        if let Some(mask) = &cut {
+            push_clip(&rt, mask.clone());
+        }
         for (k, fill) in st.edges.iter().enumerate().rev() {
             let off = STACK_STEP * (k as f32 + 1.0);
             set(0x000000, 0.07);
@@ -1427,12 +1468,15 @@ pub fn draw(c: &Canvas, res: &Res, s: &Scene) {
                 rt.FillRoundedRectangle(&rr(ox + off, oy + off, s.w, h, RADIUS), brush);
             }
         }
+        if cut.is_some() {
+            unsafe { rt.PopLayer() };
+        }
     }
 
     // A soft shadow, then the paper; glass has no shadow (it would show
     // through).
     if let Some(g) = t.glass {
-        draw_glass(&rt, brush, res, g, &rr(ox, oy, s.w, h, RADIUS), s.backdrop, &straight);
+        draw_glass(&rt, brush, res, g, &rr(ox, oy, s.w, h, RADIUS), s.backdrop, &straight, 1.0);
     } else {
         for (grow, alpha) in [(5.0, 0.035), (3.0, 0.05), (1.5, 0.07)] {
             set(0x000000, alpha);
@@ -1814,7 +1858,7 @@ pub fn draw(c: &Canvas, res: &Res, s: &Scene) {
     if let Some(tk) = s.tuck.filter(|tk| tk.progress < 1.0) {
         unsafe { rt.SetTransform(&straight) };
         if tk.tab_alpha > 0.0 {
-            draw_tab(&rt, brush, s, &tk, tk.tab_alpha);
+            draw_tab(&rt, brush, res, s, &tk, tk.tab_alpha);
         }
         if tk.progress > 0.0 {
             let out = DipRect::new(0.0, 0.0, s.w, h);
@@ -1840,6 +1884,7 @@ pub fn draw(c: &Canvas, res: &Res, s: &Scene) {
 fn draw_tab(
     rt: &ID2D1RenderTarget,
     brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    res: &Res,
     s: &Scene,
     tk: &TuckScene,
     a: f32,
@@ -1858,18 +1903,25 @@ fn draw_tab(
     };
     let sw = tab.w + ext;
     let set = |rgb: u32, alpha: f32| unsafe { brush.SetColor(&color(rgb, alpha)) };
-    for (grow, alpha) in [(5.0, 0.035), (3.0, 0.05), (1.5, 0.07)] {
-        set(0x000000, alpha * a);
-        unsafe {
-            rt.FillRoundedRectangle(
-                &rr(sx - grow, y - grow + 2.0, sw + 2.0 * grow, tab.h + 2.0 * grow, 7.0 + grow),
-                brush,
-            );
+    // Glass, like the paper: no shadow. The tab is drawn unleaned.
+    if let Some(g) = t.glass {
+        let mut flat = Matrix3x2::identity();
+        unsafe { rt.GetTransform(&mut flat) };
+        draw_glass(rt, brush, res, g, &rr(sx, y, sw, tab.h, 7.0), s.backdrop, &flat, a);
+    } else {
+        for (grow, alpha) in [(5.0, 0.035), (3.0, 0.05), (1.5, 0.07)] {
+            set(0x000000, alpha * a);
+            unsafe {
+                rt.FillRoundedRectangle(
+                    &rr(sx - grow, y - grow + 2.0, sw + 2.0 * grow, tab.h + 2.0 * grow, 7.0 + grow),
+                    brush,
+                );
+            }
         }
-    }
-    set(t.fill, a);
-    unsafe {
-        rt.FillRoundedRectangle(&rr(sx, y, sw, tab.h, 7.0), brush);
+        set(t.fill, a);
+        unsafe {
+            rt.FillRoundedRectangle(&rr(sx, y, sw, tab.h, 7.0), brush);
+        }
     }
     // The ink line on the inner side.
     let line_x = match tk.edge {
@@ -3559,5 +3611,93 @@ mod tests {
         assert_eq!(px(&with, w, sx, sy), px(&plain, w, sx, sy));
         assert_eq!(px(&with, w, x, y), px(&plain, w, x, y));
         assert!(with == plain, "the same pixels everywhere");
+    }
+
+    #[test]
+    fn kaca_stack_edges_stay_outside_the_glass() {
+        let mut s = plain_scene(smoke_40(), None);
+        s.stack = Some(StackScene { label: String::new(), edges: vec![crate::ui::glass::FROST_RGB] });
+        let pixels = render_note(&s);
+        let w = note_window().0;
+        let (x, y) = paper_at();
+        let a = px(&pixels, w, x, y).1 as i32;
+        assert!((a - 102).abs() <= 3, "the edge does not show through the tint: alpha {a}");
+        // The strip the edge peeks out by, under the paper.
+        let m = margins();
+        let strip = px(&pixels, w, m.0 + NOTE_W / 2.0, m.1 + NOTE_H + 1.0);
+        assert_eq!(strip.1, 255, "the edge strip is opaque");
+    }
+
+    #[test]
+    fn kaca_tilt_leans_the_cut_not_the_backdrop() {
+        let size = note_window();
+        let (ww, wh) = (size.0 as u32, size.1 as u32);
+        let mut bgra = Vec::with_capacity((ww * wh * 4) as usize);
+        for _ in 0..wh {
+            for x in 0..ww {
+                // Red on the left half, blue on the right.
+                bgra.extend_from_slice(if x < ww / 2 { &[0, 0, 0xFF, 0xFF] } else { &[0xFF, 0, 0, 0xFF] });
+            }
+        }
+        let back = KacaBackdrop { w: ww, h: wh, bgra, dest: DipRect::new(0.0, 0.0, ww as f32, wh as f32), generation: 1 };
+        let t = smoke_40();
+        let g = t.glass.expect("glass");
+        let mut s = plain_scene(t, Some(&back));
+        s.tilt = 3.0;
+        let pixels = render_note(&s);
+        let m = margins();
+        let mid = (ww / 2) as f32;
+        let (red, blue) = (mix(0xFF0000, g.tint_rgb, 0.40), mix(0x0000FF, g.tint_rgb, 0.40));
+        // The boundary is at the same window x at the top and the bottom.
+        for y in [m.1 + 60.0, m.1 + NOTE_H - 40.0] {
+            let (l, r) = (px(&pixels, size.0, mid - 2.0, y), px(&pixels, size.0, mid + 1.0, y));
+            assert!(l.1 == 255 && near(l.0, red, 3), "left of the middle at {y}: {:06X}", l.0);
+            assert!(r.1 == 255 && near(r.0, blue, 3), "right of the middle at {y}: {:06X}", r.0);
+        }
+        // A point 2 dip outside the leaned paper's left edge that lies inside
+        // the unleaned paper, below its rounded corner: the cut leans, so it
+        // is empty.
+        let (ox, oy) = (m.0, m.1);
+        let tf = art::tilt_transform(3.0, ox + NOTE_W / 2.0, oy + NOTE_H / 2.0, 1.0);
+        let at = |x: f32, y: f32| (x * tf.M11 + y * tf.M21 + tf.M31, x * tf.M12 + y * tf.M22 + tf.M32);
+        let (x, y) = (0..NOTE_H as i32)
+            .map(|ly| at(ox - 2.0, oy + ly as f32))
+            .find(|(x, y)| *x >= ox + 2.0 && *y > oy + 12.0 && *y < oy + NOTE_H - 12.0)
+            .expect("the lean brings the left edge in somewhere");
+        assert_eq!(px(&pixels, size.0, x, y).1, 0, "outside the leaned paper at ({x}, {y})");
+    }
+
+    #[test]
+    fn kaca_tucked_tab_is_glass_without_shadow() {
+        let mut s = plain_scene(smoke_40(), None);
+        s.tuck = Some(TuckScene { edge: Edge::Left, progress: 0.0, scale: 1.0, note_alpha: 1.0, tab_alpha: 1.0, overdue: false });
+        let pixels = render_note(&s);
+        let w = note_window().0;
+        let m = margins();
+        let tab_h = NOTE_H.min(tuck::TAB_MAX_H);
+        // Under the tab, where its shadow fell.
+        assert_eq!(px(&pixels, w, m.0 + tuck::TAB_W / 2.0, m.1 + tab_h + 3.0).1, 0, "no shadow under the tab");
+        let a = px(&pixels, w, m.0 + 2.0, m.1 + tab_h - 12.0).1 as i32;
+        assert!((a - 102).abs() <= 3, "the tab is the tint, 0.40 opaque: alpha {a}");
+    }
+
+    #[test]
+    fn the_backdrop_cache_keeps_the_ones_drawn_lately() {
+        let res = Res::new(UiFont::Sans).expect("DirectWrite works without a window");
+        let canvases: Vec<Canvas> = (0..=BACKDROPS_KEPT)
+            .map(|_| Canvas::with_gfx(res.gfx.clone(), (4, 4)).expect("a canvas"))
+            .collect();
+        let rts: Vec<ID2D1RenderTarget> = canvases.iter().map(|c| c.parts().0.cast().expect("a target")).collect();
+        let back = |g: u64| KacaBackdrop { w: 1, h: 1, bgra: vec![0, 0, 0, 255], dest: DipRect::new(0.0, 0.0, 1.0, 1.0), generation: g };
+        for (i, rt) in rts.iter().take(BACKDROPS_KEPT).enumerate() {
+            res.backdrop_bitmap(rt, &back(i as u64)).expect("uploaded");
+        }
+        // The first is drawn again, then one more window: the second goes.
+        let first = res.backdrop_bitmap(&rts[0], &back(0)).expect("kept");
+        res.backdrop_bitmap(&rts[BACKDROPS_KEPT], &back(BACKDROPS_KEPT as u64)).expect("uploaded");
+        let kept: Vec<u64> = res.backdrops.borrow().iter().map(|e| e.1).collect();
+        assert_eq!(kept.len(), BACKDROPS_KEPT);
+        assert!(kept.contains(&0) && !kept.contains(&1), "{kept:?}");
+        assert!(res.backdrop_bitmap(&rts[0], &back(0)).expect("kept") == first, "a hit is not uploaded again");
     }
 }

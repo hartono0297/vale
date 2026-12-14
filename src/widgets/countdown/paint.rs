@@ -166,7 +166,7 @@ pub fn draw(
     // A soft shadow, then the paper (a sticky note's); glass has no shadow.
     if let Some(g) = tones.glass {
         let flat = Matrix3x2::scale(scale, scale);
-        draw_glass(rt, brush, res, g, &rr(0.0, 0.0, CARD_W, CARD_H, RADIUS), backdrop, &flat);
+        draw_glass(rt, brush, res, g, &rr(0.0, 0.0, CARD_W, CARD_H, RADIUS), backdrop, &flat, 1.0);
     } else {
         for (grow, alpha) in [(5.0, 0.035), (3.0, 0.05), (1.5, 0.07)] {
             set(0x000000, alpha);
