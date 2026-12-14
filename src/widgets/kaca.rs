@@ -1,0 +1,290 @@
+//! Kaca on a sticky note or a countdown card: the look a measured backdrop
+//! gives (smoke or frost, at the least tint that reads, with the notch's
+//! `ui/glass.rs` maths), the tones drawn on it and when a widget is measured.
+//! Pure: the grab and the painting live in the hosts.
+
+use std::time::Instant;
+
+use crate::capture::Rect;
+use crate::theme::{Accent, Palette};
+use crate::ui::glass::{self, Extremes, Polarity, TINT_CAP};
+use crate::ui::glass_policy::MIN_GAP;
+use crate::ui::mascot::mix;
+use crate::widgets::sticky::{blend, contrast, Paper, Tones, INK};
+use crate::widgets::sticky::{DONE_ALPHA, RULING_ALPHA, RULING_ALPHA_DARK, SECONDARY_ALPHA};
+
+/// The glass under a Kaca widget's text: the tint's colour and share and the
+/// rim's alpha, in hundredths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlassFill {
+    pub tint_rgb: u32,
+    pub tint_pct: u8,
+    pub rim_pct: u8,
+}
+
+/// What a widget's backdrop made of its glass: smoke or frost, the tint, and
+/// the backdrop pixel hardest on the ink (`None` before the first measure).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KacaLook {
+    pub polarity: Polarity,
+    pub tint: f32,
+    pub worst: Option<u32>,
+}
+
+/// Before the first measure: smoke at the cap, as the notch's
+/// `glass::unmeasured`.
+pub fn unmeasured() -> KacaLook {
+    KacaLook { polarity: Polarity::Smoke, tint: TINT_CAP, worst: None }
+}
+
+/// The look over a backdrop with extremes `e`, smoke tinting with `smoke`.
+/// A `held` polarity stays unless the other is `FLIP_GAP` cheaper.
+pub fn look_from(e: Extremes, smoke: u32, held: Option<Polarity>) -> KacaLook {
+    let p = glass::decide(e, smoke, held);
+    KacaLook {
+        polarity: p,
+        tint: glass::tint(p, e, smoke, false, 0),
+        worst: Some(glass::worst(p, e)),
+    }
+}
+
+const TEXT_MIN: f64 = 4.5;
+const ACCENT_MIN: f64 = 3.0;
+
+/// `from` pulled toward `ink` in 0.01 steps until it holds `min` on `fill`.
+fn pull(from: u32, ink: u32, fill: u32, min: f64) -> u32 {
+    (0..=100)
+        .map(|i| blend(ink, from, i as f32 / 100.0))
+        .find(|c| contrast(*c, fill) >= min)
+        .unwrap_or(ink)
+}
+
+/// The tones of a Kaca widget with `look`. `fill` is the opaque colour the
+/// text is judged on: the tint over the worst pixel, or over black (smoke)
+/// or white (frost) before the first measure.
+pub fn kaca_tones(look: &KacaLook, island: &Palette, accent: Accent) -> Tones {
+    let p = look.polarity;
+    let (ink, tint_rgb) = (p.ink(), p.tint_rgb(island.surface));
+    let (bare, pastel_accent, ruling) = match p {
+        Polarity::Smoke => (0x000000, island.accent, RULING_ALPHA_DARK),
+        Polarity::Frost => (0xFFFFFF, blend(INK, accent.light_rgb(), 0.22), RULING_ALPHA),
+    };
+    let fill = mix(look.worst.unwrap_or(bare), tint_rgb, look.tint);
+    Tones {
+        fill,
+        title: ink,
+        body: ink,
+        secondary: pull(blend(ink, fill, SECONDARY_ALPHA), ink, fill, TEXT_MIN),
+        done: pull(blend(ink, fill, DONE_ALPHA), ink, fill, TEXT_MIN),
+        accent: pull(pastel_accent, ink, fill, ACCENT_MIN),
+        strip: None,
+        line: blend(ink, fill, ruling),
+        glass: Some(GlassFill {
+            tint_rgb,
+            tint_pct: (look.tint * 100.0).round() as u8,
+            rim_pct: (p.rim() * 100.0).round() as u8,
+        }),
+    }
+}
+
+/// Smoke glass carries light text, like a dark paper.
+pub fn is_dark(look: &KacaLook) -> bool {
+    look.polarity == Polarity::Smoke
+}
+
+/// The paper Kaca draws as under the solid fallback.
+pub fn solid_paper(p: Polarity) -> Paper {
+    match p {
+        Polarity::Frost => Paper::Krem,
+        Polarity::Smoke => Paper::Gelap,
+    }
+}
+
+/// Why a widget might be measured now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// Shown, or switched to Kaca.
+    Shown,
+    /// A drag, resize, roll or untuck ended.
+    MoveEnd,
+    /// The wallpaper changed.
+    Settings,
+    /// A display or DPI change.
+    Display,
+    /// The 1 s check saw the windows above or below it change.
+    WindowsChanged,
+}
+
+/// Whether a widget measured last at `last` is measured now. A covered one
+/// never is (the grab would see the window over it); a windows change waits
+/// `MIN_GAP` since the last measure.
+pub fn measure_due(why: Why, last: Option<Instant>, now: Instant, covered: bool) -> bool {
+    if covered {
+        return false;
+    }
+    match why {
+        Why::WindowsChanged => last.is_none_or(|t| now.saturating_duration_since(t) >= MIN_GAP),
+        _ => true,
+    }
+}
+
+/// Whether any window rect in `above` overlaps `paper` by a positive area.
+pub fn covered(paper: Rect, above: &[Rect]) -> bool {
+    above.iter().any(|r| !paper.intersect(r).is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::theme::{island, Surface};
+    use crate::ui::glass::{need, FLIP_GAP};
+
+    /// Black, white, half and half, mid grey, and saturated red with white.
+    const BACKDROPS: [Extremes; 5] = [
+        Extremes { darkest: 0x000000, lightest: 0x000000 },
+        Extremes { darkest: 0xFFFFFF, lightest: 0xFFFFFF },
+        Extremes { darkest: 0x000000, lightest: 0xFFFFFF },
+        Extremes { darkest: 0x808080, lightest: 0x808080 },
+        Extremes { darkest: 0xE03131, lightest: 0xFFFFFF },
+    ];
+
+    const WHYS: [Why; 5] =
+        [Why::Shown, Why::MoveEnd, Why::Settings, Why::Display, Why::WindowsChanged];
+
+    fn surfaces() -> impl Iterator<Item = Surface> {
+        Surface::ALL.iter().copied().filter(|s| *s != Surface::Auto)
+    }
+
+    fn assert_reads(t: &Tones, bg: u32, what: &str) {
+        let text = [("title", t.title), ("body", t.body), ("secondary", t.secondary), ("done", t.done)];
+        for (name, c) in text {
+            let r = contrast(c, bg);
+            assert!(r >= 4.5, "{name} {c:06X} on {bg:06X} is {r:.2}:1 ({what})");
+        }
+        let r = contrast(t.accent, bg);
+        assert!(r >= 3.0, "accent {:06X} on {bg:06X} is {r:.2}:1 ({what})", t.accent);
+    }
+
+    #[test]
+    fn unmeasured_is_smoke_at_cap() {
+        let l = unmeasured();
+        assert_eq!(l.polarity, Polarity::Smoke);
+        assert_eq!(l.tint, TINT_CAP);
+        assert_eq!(l.worst, None);
+        assert!(is_dark(&l));
+    }
+
+    #[test]
+    fn kaca_text_reads_on_any_backdrop() {
+        for s in surfaces() {
+            for &accent in Accent::ALL {
+                let pal = island(accent, s);
+                let t = kaca_tones(&unmeasured(), &pal, accent);
+                assert_reads(&t, t.fill, &format!("unmeasured, {s:?}, {accent:?}"));
+                for e in BACKDROPS {
+                    for held in [None, Some(Polarity::Smoke), Some(Polarity::Frost)] {
+                        let look = look_from(e, pal.surface, held);
+                        let t = kaca_tones(&look, &pal, accent);
+                        let g = t.glass.expect("Kaca tones carry a glass fill");
+                        let what = format!("{e:X?}, held {held:?}, {s:?}, {accent:?}");
+                        assert_reads(&t, t.fill, &what);
+                        let other = match look.polarity {
+                            Polarity::Smoke => e.darkest,
+                            Polarity::Frost => e.lightest,
+                        };
+                        let far = mix(other, g.tint_rgb, look.tint);
+                        assert_reads(&t, far, &format!("far extreme, {what}"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn light_backdrop_is_frost_dark_is_smoke() {
+        let smoke = island(Accent::Sage, Surface::Espresso).surface;
+        let light = Extremes { darkest: 0xF8F8F8, lightest: 0xF8F8F8 };
+        let dark = Extremes { darkest: 0x101010, lightest: 0x101010 };
+        assert_eq!(look_from(light, smoke, None).polarity, Polarity::Frost);
+        assert_eq!(look_from(dark, smoke, None).polarity, Polarity::Smoke);
+        assert!(!is_dark(&look_from(light, smoke, None)));
+        assert!(is_dark(&look_from(dark, smoke, None)));
+    }
+
+    #[test]
+    fn held_polarity_needs_flip_gap() {
+        let smoke = island(Accent::Sage, Surface::Espresso).surface;
+        let hundredths = |a: f32| (a * 100.0).round() as i32;
+        let gap = hundredths(FLIP_GAP);
+        let mut kept_some = false;
+        let mut flipped_some = false;
+        for g in 0..=255u32 {
+            let grey = g * 0x010101;
+            let e = Extremes { darkest: grey, lightest: grey };
+            let s = hundredths(need(Polarity::Smoke, e, smoke, false));
+            let f = hundredths(need(Polarity::Frost, e, smoke, false));
+            for (held, kept, other, other_p) in [
+                (Polarity::Smoke, s, f, Polarity::Frost),
+                (Polarity::Frost, f, s, Polarity::Smoke),
+            ] {
+                let cheaper_by = kept - other;
+                let got = look_from(e, smoke, Some(held)).polarity;
+                if cheaper_by > 0 && cheaper_by < gap {
+                    assert_eq!(got, held, "grey {grey:06X}: other cheaper by {cheaper_by}");
+                    kept_some = true;
+                } else if cheaper_by >= gap {
+                    assert_eq!(got, other_p, "grey {grey:06X}: other cheaper by {cheaper_by}");
+                    flipped_some = true;
+                }
+            }
+        }
+        assert!(kept_some, "some grey is a borderline backdrop");
+        assert!(flipped_some, "some grey flips a held polarity");
+    }
+
+    #[test]
+    fn solid_paper_maps() {
+        assert_eq!(solid_paper(Polarity::Frost), Paper::Krem);
+        assert_eq!(solid_paper(Polarity::Smoke), Paper::Gelap);
+    }
+
+    #[test]
+    fn covered_widget_is_never_due() {
+        let now = Instant::now();
+        for why in WHYS {
+            assert!(!measure_due(why, None, now, true), "{why:?}, never measured");
+            let long_ago = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
+            assert!(!measure_due(why, Some(long_ago), now, true), "{why:?}, a minute ago");
+        }
+    }
+
+    #[test]
+    fn windows_changed_waits_two_seconds() {
+        let t0 = Instant::now();
+        let after = |ms: u64| t0 + Duration::from_millis(ms);
+        assert!(!measure_due(Why::WindowsChanged, Some(t0), after(1900), false));
+        assert!(measure_due(Why::WindowsChanged, Some(t0), after(2000), false));
+        assert!(measure_due(Why::WindowsChanged, None, t0, false));
+        assert!(measure_due(Why::MoveEnd, Some(t0), after(100), false));
+        for why in WHYS.into_iter().filter(|w| *w != Why::WindowsChanged) {
+            assert!(measure_due(why, Some(t0), t0, false), "{why:?}");
+        }
+    }
+
+    #[test]
+    fn covered_needs_real_overlap() {
+        let paper = Rect::new(100, 100, 200, 150);
+        assert!(!covered(paper, &[]));
+        // Touching the right, left, bottom and top edges only.
+        assert!(!covered(paper, &[Rect::new(300, 100, 50, 50)]));
+        assert!(!covered(paper, &[Rect::new(50, 100, 50, 50)]));
+        assert!(!covered(paper, &[Rect::new(100, 250, 50, 50)]));
+        assert!(!covered(paper, &[Rect::new(100, 50, 50, 50)]));
+        // One pixel of overlap at the bottom-right corner.
+        assert!(covered(paper, &[Rect::new(299, 249, 10, 10)]));
+        // One window that misses and one that overlaps.
+        assert!(covered(paper, &[Rect::new(0, 0, 10, 10), Rect::new(150, 150, 10, 10)]));
+    }
+}

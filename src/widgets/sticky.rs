@@ -15,6 +15,7 @@ use crate::theme::{Accent, Palette};
 use crate::ui::glass;
 use crate::widgets::checklist;
 use crate::widgets::images;
+use crate::widgets::kaca::GlassFill;
 use crate::widgets::styles::{self, Run};
 use crate::widgets::tuck::Edge;
 
@@ -646,6 +647,9 @@ pub struct Tones {
     /// The faint ruling of Garis, Kotak and Titik: a hair off the fill, so
     /// every text tone keeps 4.5:1 over it.
     pub line: u32,
+    /// Kaca's glass under the text (`widgets::kaca`); `None` on a solid
+    /// paper and on Kaca's fixed frost tone.
+    pub glass: Option<GlassFill>,
 }
 
 /// The ink of the pastel papers.
@@ -662,12 +666,12 @@ pub fn blend(fg: u32, bg: u32, alpha: f32) -> u32 {
 }
 
 /// How much ink (or text colour on Gelap) the ruling takes.
-const RULING_ALPHA: f32 = 0.08;
-const RULING_ALPHA_DARK: f32 = 0.10;
+pub(crate) const RULING_ALPHA: f32 = 0.08;
+pub(crate) const RULING_ALPHA_DARK: f32 = 0.10;
 
 /// How much of the ink the secondary text and a done item keep.
-const SECONDARY_ALPHA: f32 = 0.82;
-const DONE_ALPHA: f32 = 0.74;
+pub(crate) const SECONDARY_ALPHA: f32 = 0.82;
+pub(crate) const DONE_ALPHA: f32 = 0.74;
 
 /// `paper`'s colours under the island palette `island` and the accent. Every
 /// text tone holds 4.5:1 on the fill (a test checks every paper on every
@@ -685,6 +689,7 @@ pub fn tones(paper: Paper, island: &Palette, accent: Accent) -> Tones {
             accent: blend(INK, accent.light_rgb(), 0.22),
             strip: None,
             line: blend(INK, fill, RULING_ALPHA),
+            glass: None,
         },
         None => Tones {
             fill: island.surface,
@@ -695,6 +700,7 @@ pub fn tones(paper: Paper, island: &Palette, accent: Accent) -> Tones {
             accent: island.accent,
             strip: Some(island.accent),
             line: blend(island.text, island.surface, RULING_ALPHA_DARK),
+            glass: None,
         },
     }
 }

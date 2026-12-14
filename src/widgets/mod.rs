@@ -9,6 +9,7 @@ pub mod checklist;
 pub mod countdown;
 pub mod cliptext;
 pub mod images;
+pub mod kaca;
 pub mod list;
 pub mod place;
 pub mod prefs;
