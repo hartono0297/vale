@@ -3,11 +3,13 @@
 //! `docs/superpowers/specs/2026-12-15-setup-awal-design.md`.
 //!
 //! - `choices`: pure rules, what a choice means for the config.
+//! - `layout`: pure screens, geometry, hits, clicks and keys of the window.
 //!
 //! The window never calls into `App`: it posts a boxed `Event` to the island
 //! with `WM_APP_SETUP`, and the island applies it as Settings actions.
 
 pub mod choices;
+pub mod layout;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
