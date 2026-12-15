@@ -90,9 +90,10 @@ is chosen (colour popover, "Kertas" menu, countdown editor). Spec
 
 `HostBackdropBrush` shows the live blur on a Progman-owned `HWND_BOTTOM` window
 (the desktop layer), and keeps it while that window is active with the
-keyboard. The spike branch was never merged. It also saw that after such a
-window took the foreground following Win+D, a second Win+D did not restore
-every window.
+keyboard. The owner saw it too. The spike branch was never merged. On its
+first run, after such a window took the foreground following Win+D, a second
+Win+D left 3 windows minimised; on a second run it restored them all, so this
+is not reliable either way.
 
 ## Gotcha
 
