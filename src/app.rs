@@ -19,7 +19,9 @@ use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, ScreenToClient,
+};
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Power::{
@@ -88,6 +90,7 @@ use crate::pointer_watch::{
 };
 use crate::pomodoro::PomoStatus;
 use crate::reminders::{self, Reminder, RemindersStore, due_now, next_due};
+use crate::setup;
 use crate::shelf_ole;
 use crate::shortcuts;
 use crate::sleep_reminder;
@@ -517,6 +520,7 @@ thread_local! {
     static DEFERRED_FRAME: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RESULTS: RefCell<Vec<EditorResult>> = const { RefCell::new(Vec::new()) };
     static DEFERRED_SETTINGS: RefCell<Vec<SettingsAction>> = const { RefCell::new(Vec::new()) };
+    static DEFERRED_SETUP: RefCell<Vec<setup::Event>> = const { RefCell::new(Vec::new()) };
     /// The screen picker answered while the app was borrowed: its pick is
     /// taken once the handler returns.
     static DEFERRED_SCREEN_PICK: Cell<bool> = const { Cell::new(false) };
@@ -562,7 +566,9 @@ pub fn run(media_log_flag: bool, start: Start) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    let config = config::load();
+    let (config, loaded) = config::load_with_kind();
+    let first_run = setup::first_run_due(config.onboarding_done, loaded);
+    let dnd_hint_due = !first_run && !config.onboarding_done;
     media_log::set_enabled(media_log::requested(media_log_flag, config.media_log));
     i18n::set_lang(config.language);
     crate::ui::tooltip::set_hotkeys(config.hotkeys);
@@ -852,6 +858,8 @@ pub fn run(media_log_flag: bool, start: Start) {
             session_locked: false,
             update: UpdateState::default(),
             transfer: Transfer::default(),
+            setup_run: None,
+            dnd_hint_due,
         });
     });
     with_app(|app| {
@@ -930,7 +938,11 @@ pub fn run(media_log_flag: bool, start: Start) {
 
     // Fails when Explorer's taskbar is not up yet; `TaskbarCreated` retries.
     let _ = tray::add_tray(hwnd);
-    request_access_then_onboard(hwnd);
+    if first_run {
+        open_setup(hwnd, true);
+    } else {
+        request_access_then_onboard(hwnd);
+    }
 
     unsafe {
         let mut msg = MSG::default();
@@ -1033,6 +1045,7 @@ fn release_graphics() {
     crate::shot_edit::clear_saved_sink();
     identify_overlay::release();
     crate::lyrics_card::release();
+    setup::close();
     crate::caption_card::release();
     crate::shot_edit::window::release();
     crate::sign::window::release();
@@ -1601,6 +1614,11 @@ struct App {
     update: UpdateState,
     /// "Ekspor / Impor pengaturan": the card's state and the file waiting to be confirmed.
     transfer: Transfer,
+    /// The open setup window's run (`setup::choices::start`), `None` when it is closed.
+    setup_run: Option<setup::choices::Run>,
+    /// The Do Not Disturb hint shows at the next `onboard_if_needed`: on a
+    /// start before onboarding finished, or right after a first-run setup.
+    dnd_hint_due: bool,
 }
 
 /// The File Explorer reader (`sources::explorer`): at most one read runs.
@@ -8674,6 +8692,85 @@ impl App {
         self.save_config();
     }
 
+    /// What the setup window opens with: the config, the run's choices at
+    /// open, placed under the notch on the notch's display.
+    fn setup_args(&self, run: &setup::choices::Run) -> setup::OpenArgs {
+        let (area, dpi) = self.setup_area();
+        let notch_bottom = self.win.as_ref().map_or(area.top, |win| {
+            let size = NotchSize::from_config(&self.config);
+            let rest = shape_sized(self.config.style, size, ShapeKind::Idle);
+            win.screen_origin().1 + ((rest.y + rest.h) * win.scale()).round() as i32
+        });
+        setup::OpenArgs {
+            island: Some(self.hwnd),
+            choices: run.base.choices.clone(),
+            lang: self.config.language,
+            first_run: run.first_run,
+            font: self.config.font,
+            accent: self.config.accent,
+            surface: self.config.surface,
+            window_theme: self.config.window_theme,
+            look: CatLook::of(&self.config),
+            area,
+            dpi,
+            notch_bottom,
+            screen: setup::layout::Screen::Welcome,
+        }
+    }
+
+    /// The notch display's work area (px) and dpi; Windows' answer for the
+    /// island's monitor when no display was listed.
+    fn setup_area(&self) -> (crate::ui::settings_window::Rc, u32) {
+        use crate::ui::settings_window::Rc;
+        if let Some(d) = self.placed.as_ref().or_else(|| self.displays.iter().find(|d| d.primary)) {
+            let w = d.monitor.work;
+            return (Rc { left: w.x, top: w.y, right: w.x + w.w, bottom: w.y + w.h }, d.monitor.dpi);
+        }
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY);
+            let _ = GetMonitorInfoW(monitor, &mut info);
+        }
+        let w = info.rcWork;
+        let dpi = self.win.as_ref().map_or(96, |win| (win.scale() * 96.0).round() as u32);
+        (Rc { left: w.left, top: w.top, right: w.right, bottom: w.bottom }, dpi)
+    }
+
+    /// A choice made in the setup window: applied as Settings actions.
+    /// Returns whether to ask for notification access now (a first run
+    /// ended; the island goes on with the onboarding).
+    fn on_setup_event(&mut self, event: setup::Event) -> bool {
+        let Some(run) = self.setup_run.as_ref() else {
+            return false;
+        };
+        let actions = match &event {
+            setup::Event::Apply(c) => setup::choices::actions_for(&self.config, &run.base, c),
+            setup::Event::Lang(l) => vec![SettingsAction::Lang(*l)],
+            setup::Event::Close => {
+                setup::choices::actions_for(&self.config, &run.base, &run.base.choices)
+            }
+            setup::Event::Finish => Vec::new(),
+        };
+        for a in actions {
+            self.on_settings_action(a);
+        }
+        if !matches!(event, setup::Event::Close | setup::Event::Finish) {
+            return false;
+        }
+        let first_run = self.setup_run.take().is_some_and(|run| run.first_run);
+        let (finish, dnd_due, ask) = end_actions(first_run);
+        if finish {
+            self.finish_onboarding();
+        }
+        if dnd_due {
+            self.dnd_hint_due = true;
+        }
+        ask
+    }
+
     /// The slot's share of the drawn compact view's width at `now` (0 with
     /// no slot, or on any other view).
     fn slot_drawn(&self, now: Instant) -> f32 {
@@ -11496,9 +11593,65 @@ fn on_access_answered() {
 
 /// Shows the Do Not Disturb hint and Settings page once, on first run.
 fn onboard_if_needed() {
-    if with_app(|app| app.config.onboarding_done) == Some(false) {
+    if with_app(|app| app.dnd_hint_due) == Some(true) {
         show_dnd_help();
-        with_app(App::finish_onboarding);
+        with_app(|app| {
+            app.dnd_hint_due = false;
+            app.finish_onboarding();
+        });
+    }
+}
+
+/// What ending a setup run does: (finish the onboarding, the Do Not Disturb
+/// hint is due, ask for notification access). Only a first run goes on with
+/// the onboarding; a run again from the tray or Settings just closes.
+fn end_actions(first_run: bool) -> (bool, bool, bool) {
+    (first_run, first_run, first_run)
+}
+
+/// Opens the setup window, or brings the open one forward (the first open's
+/// run and choices stay). Outside `with_app`: creating and focusing a window
+/// sends messages. A new first run shows in the Windows display language.
+fn open_setup(hwnd: HWND, first_run: bool) {
+    let Some(args) = with_app(|app| {
+        let fresh = app.setup_run.is_none();
+        let run = setup::choices::start(app.setup_run.take(), &app.config, first_run);
+        let lang = setup::system_lang();
+        if fresh && run.first_run && lang != app.config.language {
+            app.on_settings_action(SettingsAction::Lang(lang));
+        }
+        let args = app.setup_args(&run);
+        app.setup_run = Some(run);
+        args
+    }) else {
+        return;
+    };
+    if !setup::open(args) {
+        eprintln!("vale: cannot open the setup window");
+        // No stale snapshot; a first run shows again next start.
+        let run = with_app(|app| app.setup_run.take()).flatten();
+        if run.is_some_and(|run| run.first_run) {
+            request_access_then_onboard(hwnd);
+        }
+    }
+}
+
+/// `WM_APP_SETUP`: a choice from the setup window, now or once the handler
+/// holding the app returns. When it ended a first run, the access prompt and
+/// the Do Not Disturb hint follow, outside `with_app` (the prompt and the
+/// Settings app may pump messages).
+fn deliver_setup_event(event: setup::Event) {
+    let mut pending = Some(event);
+    let ask = with_app(|app| {
+        let event = pending.take()?;
+        app.on_setup_event(event).then_some(app.hwnd)
+    })
+    .flatten();
+    if let Some(event) = pending {
+        DEFERRED_SETUP.with_borrow_mut(|queue| queue.push(event));
+    }
+    if let Some(hwnd) = ask {
+        request_access_then_onboard(hwnd);
     }
 }
 
@@ -12084,6 +12237,9 @@ fn run_deferred() {
     }
     for action in DEFERRED_SETTINGS.take() {
         deliver_settings_action(action);
+    }
+    for event in DEFERRED_SETUP.take() {
+        deliver_setup_event(event);
     }
     // A setting just applied (the Monitor choice) asks for a move: do it now,
     // not on the next message.
@@ -12752,6 +12908,13 @@ unsafe extern "system" fn wnd_proc(
             with_app(App::on_glass_measured);
             LRESULT(0)
         }
+        setup::WM_APP_SETUP => {
+            // Each event is taken exactly once, here.
+            if let Some(event) = unsafe { setup::take_event(lparam) } {
+                deliver_setup_event(event);
+            }
+            LRESULT(0)
+        }
         WM_APP_SETTINGS_ACTION => {
             // Each action is taken exactly once, here.
             if let Some(action) = unsafe { settings::take_action(lparam) } {
@@ -12851,6 +13014,12 @@ unsafe extern "system" fn wnd_proc(
 mod tests {
     use super::*;
     use crate::ui::geometry::{LYRIC_RESIZE_MS, lyric_shape, lyric_width};
+
+    #[test]
+    fn deliver_order_for_a_first_run_finish() {
+        assert_eq!(end_actions(true), (true, true, true));
+        assert_eq!(end_actions(false), (false, false, false));
+    }
 
     #[test]
     fn a_native_menu_holds_the_open_panel_while_it_is_up() {
