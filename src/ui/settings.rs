@@ -316,6 +316,8 @@ pub enum Action {
     /// "Pintasan": the whole new tile list.
     ShortcutTiles(ShortcutTiles),
     DndHelp,
+    /// "Setup awal": opens the setup window again.
+    RunSetup,
     Pomo(PomoField, i32),
     SaveGoogle {
         id: String,
@@ -3437,6 +3439,7 @@ impl Settings {
             Hit::TileBrowse => vec![After::Browse],
             Hit::TileFormAdd => self.add_tile(),
             Hit::DndHelp => post(Action::DndHelp),
+            Hit::RunSetup => post(Action::RunSetup),
             Hit::Pomo(field, dir) => post(Action::Pomo(field, dir)),
             Hit::GoogleSave => {
                 self.set_note(true, Some((text(lang, Key::Saved).into(), Tone::Good)));
@@ -5702,7 +5705,7 @@ pub fn run_demo(args: &[String]) {
             Action::ConfigImportConfirm => m.transfer = demo_transfer("busy", m.lang),
             Action::ConfigImportCancel => m.transfer = TransferView::Idle,
             Action::ConfigExportTo(_) | Action::ConfigImportFrom(_) => {}
-            Action::DndHelp | Action::Closed => {}
+            Action::DndHelp | Action::RunSetup | Action::Closed => {}
         }
         theme::set_current(theme::Theme {
             accent: m.accent,

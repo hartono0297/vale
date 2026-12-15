@@ -8663,7 +8663,7 @@ impl App {
                 self.save_config();
             }
             // Handled outside the app borrow (`deliver_settings_action`).
-            SettingsAction::DndHelp => {}
+            SettingsAction::DndHelp | SettingsAction::RunSetup => {}
             // A window closed in the middle of a recording: the hotkeys come back.
             SettingsAction::Closed => {
                 self.resume_hotkeys();
@@ -12001,6 +12001,7 @@ fn open_menu(hwnd: HWND) {
             with_app(|app| app.update_install());
         }
         Some(MenuCmd::Settings) => open_settings(hwnd),
+        Some(MenuCmd::Setup) => open_setup(hwnd, false),
         // Whatever the hotkey is (off, taken): the menu always opens it
         // (and never closes it).
         Some(MenuCmd::Search) => {
@@ -12073,11 +12074,19 @@ fn open_settings_card(hwnd: HWND, card: CardId) {
 }
 
 /// Runs a settings action now, or once the handler holding the app returns.
-/// The Do Not Disturb help opens the Settings app, which may pump messages,
-/// so it never runs inside `with_app`.
+/// The Do Not Disturb help opens the Settings app and "Setup awal" opens a
+/// window, both of which may pump messages, so they never run inside
+/// `with_app`.
 fn deliver_settings_action(action: SettingsAction) {
     if action == SettingsAction::DndHelp {
         show_dnd_help();
+        return;
+    }
+    if action == SettingsAction::RunSetup {
+        match with_app(|app| app.hwnd) {
+            Some(hwnd) => open_setup(hwnd, false),
+            None => DEFERRED_SETTINGS.with_borrow_mut(|queue| queue.push(action)),
+        }
         return;
     }
     let mut pending = Some(action);

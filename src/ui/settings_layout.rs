@@ -673,6 +673,8 @@ pub enum Hit {
     TileFormCancel,
     TileFormAdd,
     DndHelp,
+    /// "Setup awal"'s "Jalankan": opens the setup window again.
+    RunSetup,
     Pomo(PomoField, i32),
     GoogleSave,
     GoogleConnect,
@@ -4600,13 +4602,13 @@ fn cat_motion_card(b: &mut Builder, s: &State) {
     b.divider(card, rows[4]);
 }
 
-/// Umum: "Dasar" (language, autostart) and "Peringatan" (battery, disk and
-/// RAM, and how to turn off Windows' pop-ups). The search hotkey lives in
-/// the Tombol pintas section.
+/// Umum: "Dasar" (language, autostart, the setup again) and "Peringatan"
+/// (battery, disk and RAM, and how to turn off Windows' pop-ups). The search
+/// hotkey lives in the Tombol pintas section.
 fn general(b: &mut Builder, s: &State) {
     titled(b, Key::GroupBasics);
-    let card = b.card(2.0 * ROW_H);
-    let rows = [card.y, card.y + ROW_H];
+    let card = b.card(3.0 * ROW_H);
+    let rows = [card.y, card.y + ROW_H, card.y + 2.0 * ROW_H];
     let cy = |y: f32| y + ROW_H / 2.0;
 
     let items = vec![
@@ -4622,6 +4624,14 @@ fn general(b: &mut Builder, s: &State) {
     let desc = Some((b.t(Key::AutostartDesc), Tone::Secondary));
     b.row_text(card, rows[1], b.t(Key::Autostart), desc, false, x);
     b.divider(card, rows[1]);
+
+    let label = b.t(Key::SetupRun);
+    let w = b.button_w(&[&label], ButtonKind::Secondary);
+    let item = (Hit::RunSetup, label, ButtonKind::Secondary, true, w);
+    let x = b.buttons(b.g.right, cy(rows[2]), vec![item]);
+    let desc = Some((b.t(Key::SetupRowDesc), Tone::Secondary));
+    b.row_text(card, rows[2], b.t(Key::SetupRow), desc, false, x);
+    b.divider(card, rows[2]);
 
     titled(b, Key::GroupAlerts);
     warnings_card(b, s);
@@ -7914,12 +7924,14 @@ pub(crate) mod tests {
     }
 
     /// The sections that overflow the window and so scroll, whatever the
-    /// state: Tampilan (three cards and the preview), Kucing, Panel (the two
+    /// state: Umum (the "Setup awal" row: 12 px past the margin at the
+    /// minimum size), Tampilan (three cards and the preview), Kucing, Panel (the two
     /// lists), Clipboard (history and screenshot), Tombol pintas (the header
     /// and eight rows, past the margin at the minimum size) and Fitur
     /// (five cards), and Tentang (the logo, "Tautan" and "Pindah ke PC lain":
     /// 50 px past the margin at the minimum size).
-    const SCROLLING: [Section; 7] = [
+    const SCROLLING: [Section; 8] = [
+        Section::General,
         Section::Appearance,
         Section::Cat,
         Section::Panel,
@@ -7931,7 +7943,7 @@ pub(crate) mod tests {
 
     /// Every section fits the window's height. `SCROLLING` ones scroll by
     /// exactly what they lack and then the last card meets the bottom margin;
-    /// the rest (Umum, Integrasi) never scroll.
+    /// the rest (Integrasi) never scroll.
     #[test]
     fn everything_fits_in_the_window_height() {
         for (section, lang, l) in all_layouts() {
@@ -7974,13 +7986,11 @@ pub(crate) mod tests {
                 .filter(|s| layout(*s, &state, &Estimate).viewport.is_some())
                 .collect();
             assert_eq!(scrolling, SCROLLING, "{lang:?}");
-            // Umum and Integrasi never scroll, whatever the state (Google, a
+            // Integrasi never scrolls, whatever the state (Google, a
             // recording, a refused combo, taken hotkeys).
             for s in states() {
-                for section in [Section::General, Section::Integrations] {
-                    let l = layout(section, &s, &Estimate);
-                    assert!(l.viewport.is_none(), "{section:?}");
-                }
+                let l = layout(Section::Integrations, &s, &Estimate);
+                assert!(l.viewport.is_none());
             }
         }
     }
@@ -8382,6 +8392,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn umum_has_the_setup_row() {
+        for lang in [Lang::Id, Lang::En] {
+            let state = State {
+                lang,
+                ..states()[0].clone()
+            };
+            let l = layout(Section::General, &state, &Estimate);
+            let hits = l.hits();
+            let (_, setup) = hits
+                .iter()
+                .find(|(h, _)| *h == Hit::RunSetup)
+                .expect("the setup button");
+            let (_, autostart) = hits
+                .iter()
+                .find(|(h, _)| *h == Hit::Autostart)
+                .expect("the autostart toggle");
+            let dasar = l.cards[0];
+            assert!(
+                setup.x >= dasar.x
+                    && setup.right() <= dasar.right()
+                    && setup.y >= dasar.y
+                    && setup.bottom() <= dasar.bottom(),
+                "{lang:?}: {setup:?} in {dasar:?}"
+            );
+            assert!(setup.y >= autostart.bottom(), "{lang:?}: after autostart");
+            assert!(
+                l.texts.iter().any(|t| t.text == text(lang, Key::SetupRow)),
+                "{lang:?}"
+            );
+        }
+    }
+
+    #[test]
     fn umum_has_basics_and_alerts() {
         for lang in [Lang::Id, Lang::En] {
             let base = State {
@@ -8394,9 +8437,9 @@ pub(crate) mod tests {
             let l = layout(Section::General, &base, &Estimate);
             // "Dasar" and "Peringatan", each under its title.
             assert_eq!(l.cards.len(), 2);
-            // Two rows, language and autostart: the search hotkey moved to
-            // Tombol pintas, so the card never grows.
-            assert_eq!(l.cards[0].h, 2.0 * ROW_H);
+            // Three rows, language, autostart and "Setup awal": the search
+            // hotkey moved to Tombol pintas.
+            assert_eq!(l.cards[0].h, 3.0 * ROW_H);
             assert_eq!(l.cards[1].h, 4.0 * ROW_H);
             for key in [Key::GroupBasics, Key::GroupAlerts] {
                 assert!(
