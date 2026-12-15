@@ -276,6 +276,20 @@ mod tests {
     }
 
     #[test]
+    fn search_finds_the_setup_row() {
+        for lang in [Lang::Id, Lang::En] {
+            let ix = index(lang);
+            let want = text(lang, Key::SetupRow);
+            let hits = find(&ix, "setup");
+            assert!(
+                hits.iter()
+                    .any(|&i| shown_label(&ix, i) == want && ix[i].section == Section::General),
+                "{lang:?}"
+            );
+        }
+    }
+
+    #[test]
     fn blank_or_unknown_query_finds_nothing() {
         let ix = index(Lang::Id);
         assert!(find(&ix, "").is_empty());

@@ -1,0 +1,1163 @@
+//! The setup window: a borderless Win32 window drawn with Direct2D from what
+//! `layout` returns. It only draws on input, a resize or a DPI change (no
+//! timer, no thread).
+//!
+//! State lives in this module's `thread_local!` (`WIN`). The window
+//! procedure never calls into `App`: what the user did goes to the island as
+//! `setup::Event`s (`post_event`), after the state is no longer borrowed.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use windows::Win32::Foundation::{
+    ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_FLAT, D2D1_DASH_STYLE_DASH, D2D1_ELLIPSE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_PRESENT_OPTIONS_IMMEDIATELY, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+    IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromRect, PAINTSTRUCT, ScreenToClient,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, HTCAPTION,
+    HTCLIENT, IDC_ARROW, IsIconic, LoadCursorW, LoadIconW, RegisterClassExW,
+    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
+    SetWindowTextW, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT,
+    WM_SIZE, WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+};
+use windows::core::{Error, HSTRING, PCWSTR, Result, w};
+use windows_numerics::Vector2;
+
+use super::layout::{self, Hit, Ink, Layout, Rect, Screen, State, TITLE_H, WIN_H, WIN_W};
+use super::{Event, OpenArgs, effective_dpi, place, post_event};
+use crate::config::UiFont;
+use crate::i18n::{Key, text};
+use crate::theme::{CatAccessory, Coat, Mascot, Surface, WindowPalette};
+use crate::ui::settings_controls::{mix, primary_fill, tag_colors};
+use crate::ui::settings_window::Rc;
+use crate::ui::cat_style::CatLook;
+use crate::ui::fonts::{Face, Role};
+use crate::ui::robot::{Expr, Pose, RobotPainter};
+
+const CLASS: PCWSTR = w!("ValeSetup");
+
+/// The shape pictures' wallpaper (the mockup's `--wall`).
+const WALL: u32 = 0x55606B;
+/// The text on the island-coloured tip badges (the mockup's `--isl-tx`).
+const ISLAND_TEXT: u32 = 0xF4EDE4;
+/// The close button's hover, as on Windows' own caption.
+const CLOSE_HOVER: u32 = 0xE81123;
+
+/// A weight the UI font has embedded: headings 600, other bold text 500.
+fn weight(size: f32, bold: bool) -> u16 {
+    match (bold, size >= 18.0) {
+        (false, _) => 400,
+        (true, true) => 600,
+        (true, false) => 500,
+    }
+}
+
+/// The text formats of the UI font and the widths measured with them, so
+/// `layout` measures exactly what is drawn.
+struct Fonts {
+    dwrite: IDWriteFactory,
+    face: Face,
+    formats: RefCell<HashMap<(u32, u16), IDWriteTextFormat>>,
+    widths: RefCell<HashMap<(String, u32, bool), f32>>,
+}
+
+impl Fonts {
+    fn new(ui: UiFont) -> Result<Fonts> {
+        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let face = Face::for_role_in(&dwrite, Role::Text, ui);
+        Ok(Fonts {
+            dwrite,
+            face,
+            formats: RefCell::new(HashMap::new()),
+            widths: RefCell::new(HashMap::new()),
+        })
+    }
+
+    /// One line, centred vertically in its box, cut with an ellipsis.
+    fn format(&self, size: f32, bold: bool) -> Result<IDWriteTextFormat> {
+        let key = ((size * 4.0).round() as u32, weight(size, bold));
+        if let Some(f) = self.formats.borrow().get(&key) {
+            return Ok(f.clone());
+        }
+        let format = self.face.format(&self.dwrite, DWRITE_FONT_WEIGHT(i32::from(key.1)), size)?;
+        unsafe {
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format)?;
+            let trimming = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            format.SetTrimming(&trimming, &ellipsis)?;
+        }
+        self.formats.borrow_mut().insert(key, format.clone());
+        Ok(format)
+    }
+
+    fn layout(&self, s: &str, size: f32, bold: bool, w: f32, h: f32) -> Result<IDWriteTextLayout> {
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        let format = self.format(size, bold)?;
+        unsafe { self.dwrite.CreateTextLayout(&wide, &format, w.max(0.0), h.max(0.0)) }
+    }
+
+    /// `s` on one line, in dip.
+    fn width(&self, s: &str, size: f32, bold: bool) -> f32 {
+        let key = (s.to_owned(), (size * 4.0).round() as u32, bold);
+        if let Some(w) = self.widths.borrow().get(&key) {
+            return *w;
+        }
+        let w = self
+            .layout(s, size, bold, 4096.0, 64.0)
+            .ok()
+            .and_then(|l| unsafe {
+                let mut m = DWRITE_TEXT_METRICS::default();
+                l.GetMetrics(&mut m).ok()?;
+                Some(m.widthIncludingTrailingWhitespace.ceil())
+            })
+            // Generous when DirectWrite fails, so the layout still fits.
+            .unwrap_or_else(|| s.chars().count() as f32 * size * 0.7);
+        self.widths.borrow_mut().insert(key, w);
+        w
+    }
+
+    fn lay_out(&self, s: &State) -> Layout {
+        layout::layout(s, &|t, size, bold| self.width(t, size, bold))
+    }
+}
+
+struct Target {
+    rt: ID2D1HwndRenderTarget,
+    brush: ID2D1SolidColorBrush,
+}
+
+struct Win {
+    hwnd: HWND,
+    island: Option<HWND>,
+    state: State,
+    layout: Layout,
+    dpi: u32,
+    fonts: Fonts,
+    d2d: ID2D1Factory,
+    robot: RobotPainter,
+    dash: ID2D1StrokeStyle,
+    target: Option<Target>,
+    p: WindowPalette,
+    /// The island's surface and the mascots' coats: the island's fill for
+    /// the shape pictures and the tip badges follows the mascot picked.
+    surface: Surface,
+    look: CatLook,
+    /// Frames lost in a row (`paint` retries a few times).
+    lost: u8,
+    /// `TrackMouseEvent` is armed for the next `WM_MOUSELEAVE`.
+    tracking: bool,
+}
+
+thread_local! {
+    static WIN: RefCell<Option<Win>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the open window, unless a handler up the stack holds it.
+fn with<R>(f: impl FnOnce(&mut Win) -> R) -> Option<R> {
+    WIN.with(|cell| {
+        let mut slot = cell.try_borrow_mut().ok()?;
+        slot.as_mut().map(f)
+    })
+}
+
+pub(super) fn hwnd() -> Option<HWND> {
+    WIN.with(|cell| cell.try_borrow().ok().and_then(|w| w.as_ref().map(|w| w.hwnd)))
+}
+
+fn coat_of(look: CatLook) -> Coat {
+    Coat::from_parts(look.mascot, look.color, look.falk, look.octopus, look.corgi)
+}
+
+fn register() -> bool {
+    let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
+        return false;
+    };
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        style: CS_DROPSHADOW,
+        lpfnWndProc: Some(proc),
+        hInstance: module.into(),
+        // `assets/icon.ico` (resource 1), for the taskbar and Alt+Tab.
+        hIcon: unsafe { LoadIconW(Some(module.into()), PCWSTR(1 as _)) }.unwrap_or_default(),
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
+        lpszClassName: CLASS,
+        ..Default::default()
+    };
+    unsafe {
+        if RegisterClassExW(&wc) == 0 {
+            return Error::from_thread().code() == ERROR_CLASS_ALREADY_EXISTS.to_hresult();
+        }
+    }
+    true
+}
+
+pub(super) fn open(args: OpenArgs) -> bool {
+    if let Some(hwnd) = hwnd() {
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+        return true;
+    }
+    if !register() {
+        return false;
+    }
+    let r = place(args.area, args.dpi, args.notch_bottom);
+    let title = HSTRING::from(text(args.lang, Key::SetupTitle));
+    let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
+        return false;
+    };
+    let Ok(hwnd) = (unsafe {
+        CreateWindowExW(
+            WS_EX_APPWINDOW,
+            CLASS,
+            &title,
+            WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
+            r.left,
+            r.top,
+            r.width(),
+            r.height(),
+            None,
+            None,
+            Some(module.into()),
+            None,
+        )
+    }) else {
+        return false;
+    };
+    let Some(win) = Win::new(hwnd, args) else {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return false;
+    };
+    WIN.with(|cell| *cell.borrow_mut() = Some(win));
+    unsafe {
+        let round = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const round).cast(),
+            size_of_val(&round) as u32,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+    }
+    true
+}
+
+pub(super) fn close() {
+    let Some(win) = WIN.with(|cell| cell.try_borrow_mut().ok().and_then(|mut w| w.take())) else {
+        return;
+    };
+    let hwnd = win.hwnd;
+    // The Direct2D objects go before their window.
+    drop(win);
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+/// Sends `events` to the island (the demo prints them) and closes the window
+/// after `Close` or `Finish`. Called with the state no longer borrowed.
+fn deliver(island: Option<HWND>, events: Vec<Event>) {
+    let ends = events.iter().any(|e| matches!(e, Event::Close | Event::Finish));
+    for e in events {
+        match island {
+            Some(island) => post_event(island, e),
+            #[cfg(debug_assertions)]
+            None => println!("setup-demo: {e:?}"),
+            #[cfg(not(debug_assertions))]
+            None => {}
+        }
+    }
+    if ends {
+        close();
+    }
+}
+
+fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
+    (i32::from(lparam.0 as i16), i32::from((lparam.0 >> 16) as i16))
+}
+
+impl Win {
+    fn new(hwnd: HWND, args: OpenArgs) -> Option<Win> {
+        let d2d: ID2D1Factory =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.ok()?;
+        let dash = unsafe {
+            d2d.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_FLAT,
+                    endCap: D2D1_CAP_STYLE_FLAT,
+                    dashStyle: D2D1_DASH_STYLE_DASH,
+                    miterLimit: 10.0,
+                    ..Default::default()
+                },
+                None,
+            )
+        }
+        .ok()?;
+        let fonts = Fonts::new(args.font).ok()?;
+        let p = crate::theme::window_for(
+            args.accent,
+            args.surface,
+            args.window_theme,
+            crate::theme::read_system_light(),
+        );
+        let state = State::new(args.screen, args.choices, args.pages, args.lang, args.first_run);
+        let layout = fonts.lay_out(&state);
+        Some(Win {
+            hwnd,
+            island: args.island,
+            layout,
+            state,
+            dpi: effective_dpi(args.area, args.dpi),
+            robot: RobotPainter::new(&d2d).ok()?,
+            fonts,
+            d2d,
+            dash,
+            target: None,
+            p,
+            surface: args.surface,
+            look: CatLook {
+                accessory: CatAccessory::None,
+                ..args.look
+            },
+            tracking: false,
+            lost: 0,
+        })
+    }
+
+    fn dip(&self, x: i32, y: i32) -> (f32, f32) {
+        let k = 96.0 / self.dpi as f32;
+        (x as f32 * k, y as f32 * k)
+    }
+
+    /// Takes `next` and draws again when anything shown changed.
+    fn set_state(&mut self, next: State) {
+        if next == self.state {
+            return;
+        }
+        if next.lang != self.state.lang {
+            let title = HSTRING::from(text(next.lang, Key::SetupTitle));
+            unsafe {
+                let _ = SetWindowTextW(self.hwnd, &title);
+            }
+        }
+        self.state = next;
+        self.layout = self.fonts.lay_out(&self.state);
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn pointer_move(&mut self, x: i32, y: i32) {
+        if !self.tracking {
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            self.tracking = unsafe { TrackMouseEvent(&mut t) }.is_ok();
+        }
+        let (x, y) = self.dip(x, y);
+        let hover = layout::hit_at(&self.layout, x, y);
+        self.set_state(State { hover, ..self.state.clone() });
+    }
+
+    fn pointer_leave(&mut self) {
+        self.tracking = false;
+        self.set_state(State { hover: None, ..self.state.clone() });
+    }
+
+    /// A press shows on its hit; the click comes on the release over it. A
+    /// mouse click hides the keyboard focus ring.
+    fn button_down(&mut self, x: i32, y: i32) {
+        let (x, y) = self.dip(x, y);
+        let pressed = layout::hit_at(&self.layout, x, y);
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        self.set_state(State {
+            pressed,
+            focus: None,
+            ..self.state.clone()
+        });
+    }
+
+    fn button_up(&mut self, x: i32, y: i32) -> Vec<Event> {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        let (x, y) = self.dip(x, y);
+        let over = layout::hit_at(&self.layout, x, y);
+        let pressed = self.state.pressed;
+        let mut s = State { pressed: None, ..self.state.clone() };
+        let mut events = Vec::new();
+        if let Some(hit) = pressed.filter(|h| Some(*h) == over) {
+            (s, events) = layout::click(&s, hit);
+            s.hover = layout::hit_at(&self.fonts.lay_out(&s), x, y);
+        }
+        self.set_state(s);
+        events
+    }
+
+    fn key(&mut self, vk: u16, repeat: bool) -> Vec<Event> {
+        let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+        let (s, events) = layout::key(&self.state, &self.layout, vk, shift, repeat);
+        self.set_state(s);
+        events
+    }
+
+    /// The title bar drags the window, except on its buttons.
+    fn caption_at(&self, x: i32, y: i32) -> bool {
+        let mut pt = POINT { x, y };
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+        }
+        let (x, y) = self.dip(pt.x, pt.y);
+        y < TITLE_H && layout::hit_at(&self.layout, x, y).is_none()
+    }
+
+    /// On a monitor of `dpi`: the window keeps fitting its work area (the
+    /// same cap as `place`), near where Windows suggests.
+    fn set_dpi(&mut self, dpi: u32, suggested: &RECT) {
+        let work = unsafe {
+            let monitor = MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(monitor, &mut info);
+            info.rcWork
+        };
+        let area = Rc { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
+        self.dpi = effective_dpi(area, dpi);
+        self.target = None;
+        let px = |dip: f32| (dip * self.dpi as f32 / 96.0).round() as i32;
+        let (w, h) = (px(WIN_W), px(WIN_H));
+        let left = suggested.left.min(area.right - w).max(area.left);
+        let top = suggested.top.min(area.bottom - h).max(area.top);
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, None, left, top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn resize(&self, w: u32, h: u32) {
+        if let Some(t) = &self.target {
+            unsafe {
+                let _ = t.rt.Resize(&D2D_SIZE_U { width: w, height: h });
+            }
+        }
+    }
+
+    fn ensure_target(&mut self) -> Result<()> {
+        if self.target.is_some() {
+            return Ok(());
+        }
+        let mut rc = RECT::default();
+        unsafe { GetClientRect(self.hwnd, &mut rc)? };
+        let dpi = self.dpi as f32;
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            },
+            dpiX: dpi,
+            dpiY: dpi,
+            ..Default::default()
+        };
+        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+            hwnd: self.hwnd,
+            pixelSize: D2D_SIZE_U {
+                width: (rc.right - rc.left).max(1) as u32,
+                height: (rc.bottom - rc.top).max(1) as u32,
+            },
+            presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
+        };
+        unsafe {
+            let rt = self.d2d.CreateHwndRenderTarget(&props, &hwnd_props)?;
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+            let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None)?;
+            self.target = Some(Target { rt, brush });
+        }
+        Ok(())
+    }
+
+    /// Draws one frame. A lost target is dropped and remade on the next one.
+    fn paint(&mut self) {
+        if self.ensure_target().is_err() {
+            return;
+        }
+        let t = self.target.as_ref().expect("ensured");
+        let rt: &ID2D1RenderTarget = &t.rt;
+        let painter = Painter { win: self, rt, brush: &t.brush };
+        unsafe {
+            rt.BeginDraw();
+            rt.Clear(Some(&color(self.p.card, 1.0)));
+        }
+        painter.frame();
+        if unsafe { rt.EndDraw(None, None) }.is_ok() {
+            self.lost = 0;
+            return;
+        }
+        // Made again on the next paint, a few times in a row at most.
+        self.target = None;
+        if self.lost < 3 {
+            self.lost += 1;
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+    }
+}
+
+fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
+    let c = |shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
+    D2D1_COLOR_F { r: c(16), g: c(8), b: c(0), a }
+}
+
+fn d2d(r: Rect) -> D2D_RECT_F {
+    D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }
+}
+
+fn grow(r: Rect, by: f32) -> Rect {
+    Rect { x: r.x - by, y: r.y - by, w: r.w + 2.0 * by, h: r.h + 2.0 * by }
+}
+
+/// The corner radius a hit is drawn with.
+fn radius(hit: Hit) -> f32 {
+    match hit {
+        Hit::Lang(_) | Hit::Close => 6.0,
+        Hit::Vale | Hit::Own => 12.0,
+        Hit::Shape(_) | Hit::Mascot(_) | Hit::Open(_) => 10.0,
+        Hit::Feature(_) | Hit::SkipRest | Hit::Back | Hit::Next | Hit::Change | Hit::Start => 8.0,
+    }
+}
+
+/// A primary button's fill: Settings' (`primary_fill`), a step toward the
+/// text on hover and two when pressed, so its label stays at 4.5:1.
+fn primary(p: &WindowPalette, hover: bool, pressed: bool) -> u32 {
+    let base = primary_fill(p);
+    match (hover, pressed) {
+        (true, true) => mix(base, p.text, 0.2),
+        (true, false) => mix(base, p.text, 0.1),
+        _ => base,
+    }
+}
+
+fn ink_rgb(p: &WindowPalette, ink: Ink) -> u32 {
+    match ink {
+        Ink::Text => p.text,
+        Ink::Sec => p.secondary,
+        Ink::Tag => tag_colors(p).0,
+        Ink::OnAccent => p.on_accent,
+        Ink::OnIsland => ISLAND_TEXT,
+    }
+}
+
+/// The island's fill for the mascot picked (`None`: no mascot), in its coat
+/// from `look`.
+fn island_rgb(surface: Surface, look: CatLook, mascot: Option<Mascot>) -> u32 {
+    let look = CatLook { mascot: mascot.unwrap_or(look.mascot), ..look };
+    surface.resolve(coat_of(look), mascot.is_some()).rgb()
+}
+
+struct Painter<'a> {
+    win: &'a Win,
+    rt: &'a ID2D1RenderTarget,
+    brush: &'a ID2D1SolidColorBrush,
+}
+
+impl Painter<'_> {
+    fn set(&self, rgb: u32, a: f32) {
+        unsafe { self.brush.SetColor(&color(rgb, a)) };
+    }
+
+    /// `0xRRGGBBAA`.
+    fn set_rgba(&self, rgba: u32) {
+        self.set(rgba >> 8, (rgba & 0xFF) as f32 / 255.0);
+    }
+
+    fn fill(&self, r: Rect, radius: f32, rgb: u32, a: f32) {
+        self.set(rgb, a);
+        self.fill_brush(r, radius);
+    }
+
+    fn fill_brush(&self, r: Rect, radius: f32) {
+        let radius = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+        let rr = D2D1_ROUNDED_RECT { rect: d2d(r), radiusX: radius, radiusY: radius };
+        unsafe { self.rt.FillRoundedRectangle(&rr, self.brush) };
+    }
+
+    /// A line of `width` just inside `r`, in the brush's colour.
+    fn outline(&self, r: Rect, radius: f32, width: f32) {
+        let half = width / 2.0;
+        let inner = grow(r, -half);
+        let radius = (radius - half).min(inner.w / 2.0).min(inner.h / 2.0).max(0.0);
+        let rr = D2D1_ROUNDED_RECT { rect: d2d(inner), radiusX: radius, radiusY: radius };
+        unsafe { self.rt.DrawRoundedRectangle(&rr, self.brush, width, None) };
+    }
+
+    fn circle(&self, cx: f32, cy: f32, radius: f32) -> D2D1_ELLIPSE {
+        D2D1_ELLIPSE { point: Vector2::new(cx, cy), radiusX: radius, radiusY: radius }
+    }
+
+    fn line(&self, a: (f32, f32), b: (f32, f32), width: f32) {
+        unsafe {
+            self.rt
+                .DrawLine(Vector2::new(a.0, a.1), Vector2::new(b.0, b.1), self.brush, width, None)
+        };
+    }
+
+    fn island(&self) -> u32 {
+        island_rgb(self.win.surface, self.win.look, self.win.state.choices.mascot)
+    }
+
+    fn frame(&self) {
+        let w = self.win;
+        let (p, l, s) = (&w.p, &w.layout, &w.state);
+        // The title bar's hairline.
+        self.set_rgba(p.border);
+        self.line((0.0, TITLE_H - 0.5), (WIN_W, TITLE_H - 0.5), 1.0);
+        self.fill(l.seg, 8.0, p.button, 1.0);
+        if let Some(panel) = l.panel {
+            self.fill(panel, 8.0, p.bg, 1.0);
+        }
+        for (r, on) in &l.dots {
+            self.fill(*r, r.h / 2.0, if *on { p.accent } else { p.button_hover }, 1.0);
+        }
+        for b in &l.badges {
+            self.fill(*b, 7.0, self.island(), 1.0);
+            // On a dark card the island's fill nearly vanishes: a hairline.
+            if !p.light {
+                self.set_rgba(p.border);
+                self.outline(*b, 7.0, 1.0);
+            }
+        }
+        for (hit, r) in &l.hits {
+            self.hit(*hit, *r, s);
+        }
+        for (hit, r) in &l.icons {
+            self.icon(*hit, *r, s);
+        }
+        for t in &l.texts {
+            self.text(t);
+        }
+        if s.hover == Some(Hit::SkipRest) {
+            self.underline(l, Hit::SkipRest);
+        }
+        if let Some((hit, r)) = s.focus.and_then(|f| l.hits.iter().find(|(h, _)| *h == f)) {
+            self.set(p.accent, 1.0);
+            self.outline(grow(*r, 4.0), radius(*hit) + 4.0, 2.0);
+        }
+    }
+
+    /// A hit's fill and border.
+    fn hit(&self, hit: Hit, r: Rect, s: &State) {
+        let p = &self.win.p;
+        let hover = s.hover == Some(hit);
+        let pressed = hover && s.pressed == Some(hit);
+        let selected = layout::selected(s, hit);
+        let rad = radius(hit);
+        match hit {
+            Hit::Lang(_) => {
+                if selected {
+                    self.fill(r, rad, p.card, 1.0);
+                } else if hover {
+                    self.fill(r, rad, p.button_hover, 1.0);
+                }
+            }
+            Hit::Close => {
+                if hover {
+                    self.fill(r, rad, CLOSE_HOVER, if pressed { 0.8 } else { 1.0 });
+                }
+            }
+            Hit::Vale | Hit::Own => {
+                if pressed {
+                    self.set_rgba(p.selection);
+                    self.fill_brush(r, rad);
+                } else if hover {
+                    self.fill(r, rad, p.hover, 1.0);
+                }
+                match (hit, hover) {
+                    (Hit::Vale, _) => self.set(p.accent, 1.0),
+                    (_, true) => self.set(p.accent, 0.45),
+                    _ => self.set_rgba(p.border),
+                }
+                self.outline(r, rad, 2.0);
+            }
+            Hit::Shape(_) | Hit::Mascot(_) | Hit::Open(_) => {
+                if selected {
+                    self.set_rgba(p.selection);
+                    self.fill_brush(r, rad);
+                } else if hover {
+                    self.fill(r, rad, p.hover, 1.0);
+                }
+                if selected {
+                    self.set(p.accent, 1.0);
+                } else {
+                    self.set_rgba(p.border);
+                }
+                self.outline(r, rad, 2.0);
+            }
+            Hit::Feature(_) => {
+                if hover {
+                    self.fill(r, rad, p.hover, 1.0);
+                }
+                self.set_rgba(p.border);
+                self.outline(r, rad, 1.0);
+            }
+            Hit::Next | Hit::Start => self.fill(r, rad, primary(p, hover, pressed), 1.0),
+            Hit::Back | Hit::Change => {
+                self.fill(r, rad, if hover { p.button_hover } else { p.button }, 1.0);
+            }
+            Hit::SkipRest => {}
+        }
+    }
+
+    /// What a hit draws besides its text.
+    fn icon(&self, hit: Hit, r: Rect, s: &State) {
+        let p = &self.win.p;
+        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        match hit {
+            Hit::Close => {
+                let ink = if s.hover == Some(Hit::Close) { 0xFFFFFF } else { p.secondary };
+                self.set(ink, 1.0);
+                let k = 5.0;
+                self.line((cx - k, cy - k), (cx + k, cy + k), 1.2);
+                self.line((cx - k, cy + k), (cx + k, cy - k), 1.2);
+            }
+            Hit::Shape(style) => {
+                self.fill(r, 6.0, WALL, 1.0);
+                let (w, h) = (96.0, 22.0);
+                let x = cx - w / 2.0;
+                self.set(self.island(), 1.0);
+                match style {
+                    crate::config::Style::Notch => unsafe {
+                        // Only the bottom corners round: the top ones go
+                        // above the picture and are clipped.
+                        self.rt.PushAxisAlignedClip(&d2d(r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        self.fill_brush(Rect { x, y: r.y - 9.0, w, h: h + 9.0 }, 9.0);
+                        self.rt.PopAxisAlignedClip();
+                    },
+                    crate::config::Style::Pill => {
+                        self.fill_brush(Rect { x, y: r.y + 8.0, w, h }, h / 2.0);
+                    }
+                }
+            }
+            Hit::Mascot(Some(mascot)) => {
+                let look = CatLook { mascot, ..self.win.look };
+                let fill = Surface::Auto.resolve(coat_of(look), true).rgb();
+                self.fill(r, 10.0, fill, 1.0);
+                let area = grow(r, -6.0);
+                self.win
+                    .robot
+                    .paint(self.rt, self.brush, area, Expr::Idle, Pose::default(), 1.0, look);
+            }
+            Hit::Mascot(None) => {
+                self.set(p.secondary, 1.0);
+                let e = self.circle(cx, cy, r.w / 2.0 - 7.0);
+                unsafe { self.rt.DrawEllipse(&e, self.brush, 1.5, &self.win.dash) };
+            }
+            Hit::Feature(_) => {
+                if layout::selected(s, hit) {
+                    self.fill(r, 4.0, p.accent, 1.0);
+                    self.set(p.on_accent, 1.0);
+                    self.line((r.x + 4.5, cy + 0.5), (r.x + 7.5, cy + 3.5), 2.0);
+                    self.line((r.x + 7.5, cy + 3.5), (r.x + 13.5, cy - 3.5), 2.0);
+                } else {
+                    self.set(p.secondary, 1.0);
+                    self.outline(r, 4.0, 2.0);
+                }
+            }
+            Hit::Open(_) => {
+                let rad = r.w / 2.0;
+                if layout::selected(s, hit) {
+                    self.set(p.accent, 1.0);
+                    unsafe { self.rt.FillEllipse(&self.circle(cx, cy, rad), self.brush) };
+                    self.set(p.card, 1.0);
+                    unsafe { self.rt.FillEllipse(&self.circle(cx, cy, rad - 5.0), self.brush) };
+                } else {
+                    self.set(p.secondary, 1.0);
+                    unsafe { self.rt.DrawEllipse(&self.circle(cx, cy, rad - 1.0), self.brush, 2.0, None) };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn text(&self, t: &layout::Text) {
+        let Ok(tl) = self.win.fonts.layout(&t.text, t.size, t.bold, t.rect.w, t.rect.h) else {
+            return;
+        };
+        if t.center {
+            unsafe {
+                let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+        }
+        self.set(ink_rgb(&self.win.p, t.ink), 1.0);
+        unsafe {
+            self.rt.DrawTextLayout(
+                Vector2::new(t.rect.x, t.rect.y),
+                &tl,
+                self.brush,
+                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            );
+        }
+    }
+
+    /// The link button's hover: its label underlined.
+    fn underline(&self, l: &Layout, hit: Hit) {
+        let Some((_, r)) = l.hits.iter().find(|(h, _)| *h == hit) else {
+            return;
+        };
+        let Some(t) = l.texts.iter().find(|t| r.contains(t.rect.x + 1.0, t.rect.y + 1.0)) else {
+            return;
+        };
+        let w = self.win.fonts.width(&t.text, t.size, t.bold).min(t.rect.w);
+        let x = t.rect.x + (t.rect.w - w) / 2.0;
+        let y = t.rect.y + t.rect.h / 2.0 + t.size * 0.62;
+        self.set(self.win.p.text, 1.0);
+        self.line((x, y), (x + w, y), 1.0);
+    }
+}
+
+/// Never calls into `App`.
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let island = || with(|w| w.island).flatten();
+    match msg {
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            unsafe { BeginPaint(hwnd, &mut ps) };
+            with(|w| w.paint());
+            unsafe {
+                let _ = EndPaint(hwnd, &ps);
+            }
+            return LRESULT(0);
+        }
+        WM_SIZE => {
+            let (w, h) = ((lparam.0 & 0xFFFF) as u32, ((lparam.0 >> 16) & 0xFFFF) as u32);
+            with(|win| win.resize(w, h));
+        }
+        WM_NCHITTEST => {
+            let hit = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            let (x, y) = lparam_xy(lparam);
+            if hit.0 == HTCLIENT as isize && with(|w| w.caption_at(x, y)) == Some(true) {
+                return LRESULT(HTCAPTION as isize);
+            }
+            return hit;
+        }
+        // The window does not maximize.
+        WM_NCLBUTTONDBLCLK => return LRESULT(0),
+        WM_MOUSEMOVE => {
+            let (x, y) = lparam_xy(lparam);
+            with(|w| w.pointer_move(x, y));
+            return LRESULT(0);
+        }
+        // A press cut short (Alt+Tab, the Win key) shows no longer.
+        WM_CAPTURECHANGED => {
+            with(|w| w.set_state(State { pressed: None, ..w.state.clone() }));
+            return LRESULT(0);
+        }
+        WM_MOUSELEAVE => {
+            with(|w| w.pointer_leave());
+            return LRESULT(0);
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = lparam_xy(lparam);
+            with(|w| w.button_down(x, y));
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = lparam_xy(lparam);
+            if let Some(events) = with(|w| w.button_up(x, y)) {
+                deliver(island(), events);
+            }
+            return LRESULT(0);
+        }
+        WM_KEYDOWN => {
+            // Bit 30: the key was already down (an auto-repeat).
+            let repeat = lparam.0 & (1 << 30) != 0;
+            if let Some(events) = with(|w| w.key(wparam.0 as u16, repeat)) {
+                deliver(island(), events);
+            }
+            return LRESULT(0);
+        }
+        // Alt+F4 and the taskbar's "Close window": the same as the close button.
+        WM_CLOSE => {
+            if let Some(events) = with(|w| layout::click(&w.state, Hit::Close).1) {
+                deliver(island(), events);
+            }
+            return LRESULT(0);
+        }
+        WM_DPICHANGED => {
+            let rect = unsafe { &*(lparam.0 as *const RECT) };
+            with(|w| w.set_dpi((wparam.0 & 0xFFFF) as u32, rect));
+            return LRESULT(0);
+        }
+        // `close` takes the state out before it destroys the window, so a
+        // state still here means someone else destroyed it: the island hears
+        // `Close`, as for the close button.
+        WM_DESTROY => {
+            let gone = WIN.with(|cell| {
+                let mut slot = cell.try_borrow_mut().ok()?;
+                if slot.as_ref().is_some_and(|w| w.hwnd == hwnd) { slot.take() } else { None }
+            });
+            if let Some(win) = gone {
+                let island = win.island;
+                drop(win);
+                deliver(island, vec![Event::Close]);
+            }
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Per step screen and language, with the real font: the step dots' right
+/// edge, the first footer button's left edge, the lowest edge of anything in
+/// the body, and the widest text over its box.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+fn footer_numbers(fonts: &Fonts) -> Vec<(Screen, crate::i18n::Lang, f32, f32, f32, f32)> {
+    use crate::i18n::Lang;
+    let footer = |h: Hit| matches!(h, Hit::SkipRest | Hit::Back | Hit::Next | Hit::Change | Hit::Start);
+    let mut out = Vec::new();
+    for screen in [Screen::Welcome, Screen::Shape, Screen::Mascot, Screen::Features, Screen::Open, Screen::Done] {
+        for lang in [Lang::Id, Lang::En] {
+            let s = State::new(screen, super::choices::Choices::vale(), crate::pages::PanelPages::fresh(), lang, true);
+            let l = fonts.lay_out(&s);
+            let dots = l.dots.iter().map(|(r, _)| r.right()).fold(0.0, f32::max);
+            let foot: Vec<Rect> = l.hits.iter().filter(|(h, _)| footer(*h)).map(|(_, r)| *r).collect();
+            let first = foot.iter().map(|r| r.x).fold(WIN_W, f32::min);
+            let in_foot = |r: Rect| foot.iter().any(|f| f.contains(r.x + 0.5, r.y + 0.5));
+            let body = l
+                .hits
+                .iter()
+                .filter(|(h, _)| !footer(*h))
+                .map(|(_, r)| r.bottom())
+                .chain(l.texts.iter().filter(|t| !in_foot(t.rect)).map(|t| t.rect.bottom()))
+                .fold(0.0, f32::max);
+            let over = l
+                .texts
+                .iter()
+                .map(|t| fonts.width(&t.text, t.size, t.bold) - t.rect.w)
+                .fold(f32::MIN, f32::max);
+            out.push((screen, lang, dots, first, body, over));
+        }
+    }
+    out
+}
+
+/// `--setup [light|dark] [id|en] [0-5]`: the window alone on the primary
+/// monitor (no island: the events are printed), Vale's choices, a first run.
+/// It first prints the footer numbers measured with the real font.
+#[cfg(debug_assertions)]
+pub fn run_demo(args: &[String]) {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+    };
+
+    use super::layout::FOOT_Y;
+    use crate::config::Config;
+    use crate::i18n::{self, Lang};
+    use crate::pages::PanelPages;
+    use crate::theme::WindowTheme;
+
+    let mut window_theme = WindowTheme::default();
+    let mut lang = i18n::lang();
+    let mut screen = Screen::Welcome;
+    for a in args {
+        match a.as_str() {
+            "light" => window_theme = WindowTheme::Light,
+            "dark" => window_theme = WindowTheme::Dark,
+            "0" => screen = Screen::Welcome,
+            "1" => screen = Screen::Shape,
+            "2" => screen = Screen::Mascot,
+            "3" => screen = Screen::Features,
+            "4" => screen = Screen::Open,
+            "5" => screen = Screen::Done,
+            other => lang = Lang::from_code(other).unwrap_or(lang),
+        }
+    }
+    let cfg = Config::default();
+    if let Ok(fonts) = Fonts::new(cfg.font) {
+        for (screen, lang, dots, first, body, over) in footer_numbers(&fonts) {
+            println!(
+                "setup-check: {screen:?} {lang:?}: dots end {dots:.1}, buttons start {first:.1} (gap {:.1}), body bottom {body:.1} of {FOOT_Y}, widest text over its box {over:.1}",
+                first - dots
+            );
+        }
+    }
+    let (area, dpi) = unsafe {
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(monitor, &mut info);
+        let (mut dx, mut dy) = (96, 96);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_err() {
+            dx = 96;
+        }
+        let w = info.rcWork;
+        (
+            crate::ui::settings_window::Rc { left: w.left, top: w.top, right: w.right, bottom: w.bottom },
+            dx,
+        )
+    };
+    let notch_bottom = area.top + (32.0 * dpi as f32 / 96.0).round() as i32;
+    let opened = super::open(OpenArgs {
+        island: None,
+        choices: super::choices::Choices::vale(),
+        pages: PanelPages::fresh(),
+        lang,
+        first_run: true,
+        font: cfg.font,
+        accent: cfg.accent,
+        surface: cfg.surface,
+        window_theme,
+        look: CatLook::default(),
+        area,
+        dpi,
+        notch_bottom,
+        screen,
+    });
+    if !opened {
+        eprintln!("setup-demo: the window could not be made");
+        return;
+    }
+    let mut msg = MSG::default();
+    while super::is_open() && unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::layout::FOOT_Y;
+    use crate::theme::{Accent, WindowTheme, window_for};
+    use crate::widgets::sticky::contrast;
+
+    /// `rgba` (`0xRRGGBBAA`) over the opaque `base`.
+    fn over(base: u32, rgba: u32) -> u32 {
+        mix(base, rgba >> 8, (rgba & 0xFF) as f32 / 255.0)
+    }
+
+    /// Every label on what it sits on reaches 4.5:1 for every accent, in
+    /// light, warm dark and Terminal dark: the primary buttons at rest,
+    /// hovered and pressed, the tag on the Vale card at rest, hovered and
+    /// pressed, ID | EN on the track, a tile's text on its hover and its
+    /// selection, the summary labels on their panel.
+    #[test]
+    fn setup_colours_read_in_every_window() {
+        for accent in Accent::ALL {
+            for (surface, mode) in [
+                (Surface::Espresso, WindowTheme::Light),
+                (Surface::Espresso, WindowTheme::Dark),
+                (Surface::Terminal, WindowTheme::Dark),
+            ] {
+                let p = window_for(*accent, surface, mode, false);
+                let what = format!("{accent:?} {surface:?} {mode:?}");
+                let selection = over(p.card, p.selection);
+                let pairs = [
+                    ("primary", Ink::OnAccent, primary(&p, false, false)),
+                    ("primary hover", Ink::OnAccent, primary(&p, true, false)),
+                    ("primary pressed", Ink::OnAccent, primary(&p, true, true)),
+                    ("tag", Ink::Tag, p.card),
+                    ("tag hover", Ink::Tag, p.hover),
+                    ("tag pressed", Ink::Tag, selection),
+                    ("segment", Ink::Text, p.button),
+                    ("segment hover", Ink::Text, p.button_hover),
+                    ("tile hover", Ink::Text, p.hover),
+                    ("tile chosen", Ink::Text, selection),
+                    ("body", Ink::Sec, p.card),
+                    ("summary", Ink::Sec, p.bg),
+                ];
+                for (name, ink, fill) in pairs {
+                    let r = contrast(ink_rgb(&p, ink), fill);
+                    assert!(r >= 4.5, "{what}: {name} {r:.2}");
+                }
+            }
+        }
+    }
+
+    /// The shape pictures and tip badges follow the mascot picked in the
+    /// setup, and "Tanpa maskot".
+    #[test]
+    fn the_island_colour_follows_the_chosen_mascot() {
+        let look = CatLook::default();
+        let corgi = CatLook { mascot: Mascot::Corgi, ..look };
+        assert_eq!(
+            island_rgb(Surface::Auto, look, Some(Mascot::Corgi)),
+            Surface::Auto.resolve(coat_of(corgi), true).rgb()
+        );
+        assert_eq!(
+            island_rgb(Surface::Auto, look, None),
+            Surface::Auto.resolve(coat_of(look), false).rgb()
+        );
+    }
+
+    /// The real DirectWrite font (DM Sans, or JetBrains Mono): on every step
+    /// screen the footer buttons stay clear of the step dots, nothing in the
+    /// body reaches the footer, and no line is cut.
+    #[test]
+    fn the_real_font_keeps_the_footer_clear() {
+        for ui in [UiFont::Sans, UiFont::Mono] {
+            let fonts = Fonts::new(ui).expect("DirectWrite");
+            eprintln!("{ui:?} in {}", fonts.face.family);
+            for (screen, lang, dots, first, body, over) in footer_numbers(&fonts) {
+                eprintln!(
+                    "{ui:?} {screen:?} {lang:?}: dots {dots:.1} buttons {first:.1} gap {:.1} body {body:.1} over {over:.1}",
+                    first - dots
+                );
+                assert!(first - dots >= 12.0, "{ui:?} {screen:?} {lang:?}: gap {}", first - dots);
+                assert!(body <= FOOT_Y, "{ui:?} {screen:?} {lang:?}: body {body}");
+                assert!(over <= 0.5, "{ui:?} {screen:?} {lang:?}: a line {over} too wide");
+            }
+        }
+    }
+}

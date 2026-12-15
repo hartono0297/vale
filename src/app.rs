@@ -19,7 +19,9 @@ use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, ScreenToClient,
+};
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Power::{
@@ -88,6 +90,7 @@ use crate::pointer_watch::{
 };
 use crate::pomodoro::PomoStatus;
 use crate::reminders::{self, Reminder, RemindersStore, due_now, next_due};
+use crate::setup;
 use crate::shelf_ole;
 use crate::shortcuts;
 use crate::sleep_reminder;
@@ -517,6 +520,7 @@ thread_local! {
     static DEFERRED_FRAME: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RESULTS: RefCell<Vec<EditorResult>> = const { RefCell::new(Vec::new()) };
     static DEFERRED_SETTINGS: RefCell<Vec<SettingsAction>> = const { RefCell::new(Vec::new()) };
+    static DEFERRED_SETUP: RefCell<Vec<setup::Event>> = const { RefCell::new(Vec::new()) };
     /// The screen picker answered while the app was borrowed: its pick is
     /// taken once the handler returns.
     static DEFERRED_SCREEN_PICK: Cell<bool> = const { Cell::new(false) };
@@ -562,7 +566,10 @@ pub fn run(media_log_flag: bool, start: Start) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    let config = config::load();
+    let (config, loaded) = config::load_with_kind();
+    // Before `update_start` stamps this version in `whats_new_seen`.
+    let (first_run, dnd_hint_due) =
+        start_flags(config.onboarding_done, loaded, &config.whats_new_seen);
     media_log::set_enabled(media_log::requested(media_log_flag, config.media_log));
     i18n::set_lang(config.language);
     crate::ui::tooltip::set_hotkeys(config.hotkeys);
@@ -852,6 +859,8 @@ pub fn run(media_log_flag: bool, start: Start) {
             session_locked: false,
             update: UpdateState::default(),
             transfer: Transfer::default(),
+            setup_run: None,
+            dnd_hint_due,
         });
     });
     with_app(|app| {
@@ -930,7 +939,20 @@ pub fn run(media_log_flag: bool, start: Start) {
 
     // Fails when Explorer's taskbar is not up yet; `TaskbarCreated` retries.
     let _ = tray::add_tray(hwnd);
-    request_access_then_onboard(hwnd);
+    if first_run {
+        // Only a first start: a restart mid first-run keeps the language
+        // picked before it.
+        let fresh = loaded == config::Loaded::Fresh;
+        with_app(|app| {
+            let current = app.config.language;
+            if let Some(lang) = first_run_lang(fresh, setup::system_lang(), current) {
+                app.on_settings_action(SettingsAction::Lang(lang));
+            }
+        });
+        open_setup(hwnd, true);
+    } else {
+        request_access_then_onboard(hwnd);
+    }
 
     unsafe {
         let mut msg = MSG::default();
@@ -1033,6 +1055,7 @@ fn release_graphics() {
     crate::shot_edit::clear_saved_sink();
     identify_overlay::release();
     crate::lyrics_card::release();
+    setup::close();
     crate::caption_card::release();
     crate::shot_edit::window::release();
     crate::sign::window::release();
@@ -1601,6 +1624,11 @@ struct App {
     update: UpdateState,
     /// "Ekspor / Impor pengaturan": the card's state and the file waiting to be confirmed.
     transfer: Transfer,
+    /// The open setup window's run (`setup::choices::start`), `None` when it is closed.
+    setup_run: Option<setup::choices::Run>,
+    /// The Do Not Disturb hint shows at the next `onboard_if_needed`: on a
+    /// start before onboarding finished, or right after a first-run setup.
+    dnd_hint_due: bool,
 }
 
 /// The File Explorer reader (`sources::explorer`): at most one read runs.
@@ -8637,7 +8665,7 @@ impl App {
                 self.save_config();
             }
             // Handled outside the app borrow (`deliver_settings_action`).
-            SettingsAction::DndHelp => {}
+            SettingsAction::DndHelp | SettingsAction::RunSetup => {}
             // A window closed in the middle of a recording: the hotkeys come back.
             SettingsAction::Closed => {
                 self.resume_hotkeys();
@@ -8672,6 +8700,90 @@ impl App {
     fn finish_onboarding(&mut self) {
         self.config.onboarding_done = true;
         self.save_config();
+    }
+
+    /// What the setup window opens with: the config, the run's choices at
+    /// open, placed under the notch on the notch's display.
+    fn setup_args(&self, run: &setup::choices::Run) -> setup::OpenArgs {
+        let (area, dpi) = self.setup_area();
+        let notch_bottom = self.win.as_ref().map_or(area.top, |win| {
+            let size = NotchSize::from_config(&self.config);
+            let rest = shape_sized(self.config.style, size, ShapeKind::Idle);
+            notch_bottom(win.screen_origin().1, rest, win.scale())
+        });
+        setup::OpenArgs {
+            island: Some(self.hwnd),
+            choices: run.base.choices.clone(),
+            pages: run.base.pages.clone(),
+            lang: self.config.language,
+            first_run: run.first_run,
+            font: self.config.font,
+            accent: self.config.accent,
+            surface: self.config.surface,
+            window_theme: self.config.window_theme,
+            look: CatLook::of(&self.config),
+            area,
+            dpi,
+            notch_bottom,
+            screen: setup::layout::Screen::Welcome,
+        }
+    }
+
+    /// The notch display's work area (px) and dpi; Windows' answer for the
+    /// island's monitor when no display was listed.
+    fn setup_area(&self) -> (crate::ui::settings_window::Rc, u32) {
+        use crate::ui::settings_window::Rc;
+        if let Some(d) = self.placed.as_ref().or_else(|| self.displays.iter().find(|d| d.primary)) {
+            let w = d.monitor.work;
+            return (Rc { left: w.x, top: w.y, right: w.x + w.w, bottom: w.y + w.h }, d.monitor.dpi);
+        }
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY);
+            let _ = GetMonitorInfoW(monitor, &mut info);
+        }
+        let w = info.rcWork;
+        let dpi = self.win.as_ref().map_or(96, |win| (win.scale() * 96.0).round() as u32);
+        (Rc { left: w.left, top: w.top, right: w.right, bottom: w.bottom }, dpi)
+    }
+
+    /// A choice made in the setup window: applied as Settings actions.
+    /// Returns whether to ask for notification access now (a first run
+    /// ended; the island goes on with the onboarding).
+    fn on_setup_event(&mut self, event: setup::Event) -> bool {
+        let Some(run) = self.setup_run.as_ref() else {
+            return false;
+        };
+        let (actions, ends) = setup_event_actions(&self.config, run, &event);
+        for a in actions {
+            self.on_settings_action(a);
+        }
+        if !ends {
+            return false;
+        }
+        // A first run ends: onboarding is done, the hint follows the access
+        // prompt.
+        let first_run = self.setup_run.take().is_some_and(|run| run.first_run);
+        if first_run {
+            self.finish_onboarding();
+            self.dnd_hint_due = true;
+        }
+        first_run
+    }
+
+    /// Vale quits: a run again still open goes back to its base
+    /// (`setup_quit_actions`) and ends.
+    fn setup_quit(&mut self) {
+        let actions = setup_quit_actions(&self.config, self.setup_run.as_ref());
+        if self.setup_run.as_ref().is_some_and(|run| !run.first_run) {
+            self.setup_run = None;
+        }
+        for a in actions {
+            self.on_settings_action(a);
+        }
     }
 
     /// The slot's share of the drawn compact view's width at `now` (0 with
@@ -11496,9 +11608,120 @@ fn on_access_answered() {
 
 /// Shows the Do Not Disturb hint and Settings page once, on first run.
 fn onboard_if_needed() {
-    if with_app(|app| app.config.onboarding_done) == Some(false) {
+    if with_app(|app| app.dnd_hint_due) == Some(true) {
         show_dnd_help();
-        with_app(App::finish_onboarding);
+        with_app(|app| {
+            app.dnd_hint_due = false;
+            if !app.config.onboarding_done {
+                app.finish_onboarding();
+            }
+        });
+    }
+}
+
+/// At start: (the first-run setup shows, the Do Not Disturb hint is due).
+/// A corrupt file, or an update for a user who never finished onboarding,
+/// gets no setup but the hint, as before the setup existed. `seen`:
+/// `whats_new_seen` as loaded.
+fn start_flags(onboarding_done: bool, loaded: config::Loaded, seen: &str) -> (bool, bool) {
+    let first_run = setup::first_run_due(onboarding_done, loaded, seen, crate::update::CURRENT);
+    (first_run, !first_run && !onboarding_done)
+}
+
+/// The language a first run switches to: the Windows one, only on a first
+/// start (`fresh`, no file yet) and when it differs from `current`.
+fn first_run_lang(fresh: bool, system: i18n::Lang, current: i18n::Lang) -> Option<i18n::Lang> {
+    (fresh && system != current).then_some(system)
+}
+
+/// The run for an open. A new first run starts from `Config::fresh()`, so
+/// closing it goes back to Vale's fresh layout even after a restart with
+/// half-made picks on disk; a run again starts from `config`. An open run is
+/// kept.
+fn setup_run_for(
+    existing: Option<setup::choices::Run>,
+    config: &Config,
+    first_run: bool,
+) -> setup::choices::Run {
+    if first_run {
+        setup::choices::start(existing, &Config::fresh(), true)
+    } else {
+        setup::choices::start(existing, config, false)
+    }
+}
+
+/// The Settings actions a setup event asks for, and whether it ends the run.
+/// Close brings back the run's base; Finish keeps everything.
+fn setup_event_actions(
+    config: &Config,
+    run: &setup::choices::Run,
+    event: &setup::Event,
+) -> (Vec<SettingsAction>, bool) {
+    use setup::choices::actions_for;
+    match event {
+        setup::Event::Apply(c) => (actions_for(config, &run.base, c), false),
+        setup::Event::Lang(l) => (vec![SettingsAction::Lang(*l)], false),
+        setup::Event::Close => (actions_for(config, &run.base, &run.base.choices), true),
+        setup::Event::Finish => (Vec::new(), true),
+    }
+}
+
+/// The Settings actions that end a run still open when Vale quits: a run
+/// again goes back to its base, as with the close button; a first run stays
+/// as it is (it shows again next start).
+fn setup_quit_actions(config: &Config, run: Option<&setup::choices::Run>) -> Vec<SettingsAction> {
+    match run {
+        Some(run) if !run.first_run => {
+            setup::choices::actions_for(config, &run.base, &run.base.choices)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The notch's bottom edge, px: the window's top plus the resting shape's
+/// bottom at `scale`.
+fn notch_bottom(origin_y: i32, rest: ShapeRect, scale: f32) -> i32 {
+    origin_y + ((rest.y + rest.h) * scale).round() as i32
+}
+
+/// Opens the setup window, or brings the open one forward (the first open's
+/// run and choices stay). Outside `with_app`: creating and focusing a window
+/// sends messages.
+fn open_setup(hwnd: HWND, first_run: bool) {
+    let Some(args) = with_app(|app| {
+        let run = setup_run_for(app.setup_run.take(), &app.config, first_run);
+        let args = app.setup_args(&run);
+        app.setup_run = Some(run);
+        args
+    }) else {
+        return;
+    };
+    if !setup::open(args) {
+        eprintln!("vale: cannot open the setup window");
+        // No stale snapshot; a first run shows again next start.
+        let run = with_app(|app| app.setup_run.take()).flatten();
+        if run.is_some_and(|run| run.first_run) {
+            request_access_then_onboard(hwnd);
+        }
+    }
+}
+
+/// `WM_APP_SETUP`: a choice from the setup window, now or once the handler
+/// holding the app returns. When it ended a first run, the access prompt and
+/// the Do Not Disturb hint follow, outside `with_app` (the prompt and the
+/// Settings app may pump messages).
+fn deliver_setup_event(event: setup::Event) {
+    let mut pending = Some(event);
+    let ask = with_app(|app| {
+        let event = pending.take()?;
+        app.on_setup_event(event).then_some(app.hwnd)
+    })
+    .flatten();
+    if let Some(event) = pending {
+        DEFERRED_SETUP.with_borrow_mut(|queue| queue.push(event));
+    }
+    if let Some(hwnd) = ask {
+        request_access_then_onboard(hwnd);
     }
 }
 
@@ -11802,6 +12025,7 @@ fn open_menu(hwnd: HWND) {
             with_app(|app| app.update_install());
         }
         Some(MenuCmd::Settings) => open_settings(hwnd),
+        Some(MenuCmd::Setup) => open_setup(hwnd, false),
         // Whatever the hotkey is (off, taken): the menu always opens it
         // (and never closes it).
         Some(MenuCmd::Search) => {
@@ -11874,11 +12098,19 @@ fn open_settings_card(hwnd: HWND, card: CardId) {
 }
 
 /// Runs a settings action now, or once the handler holding the app returns.
-/// The Do Not Disturb help opens the Settings app, which may pump messages,
-/// so it never runs inside `with_app`.
+/// The Do Not Disturb help opens the Settings app and "Setup awal" opens a
+/// window, both of which may pump messages, so they never run inside
+/// `with_app`.
 fn deliver_settings_action(action: SettingsAction) {
     if action == SettingsAction::DndHelp {
         show_dnd_help();
+        return;
+    }
+    if action == SettingsAction::RunSetup {
+        match with_app(|app| app.hwnd) {
+            Some(hwnd) => open_setup(hwnd, false),
+            None => DEFERRED_SETTINGS.with_borrow_mut(|queue| queue.push(action)),
+        }
         return;
     }
     let mut pending = Some(action);
@@ -11907,6 +12139,7 @@ fn deliver_screen_pick() {
 /// Closes the island. An open editor is closed first and its last result
 /// (an edited note) handled here: once the island is gone, nobody reads it.
 fn shutdown(hwnd: HWND) {
+    with_app(App::setup_quit);
     shelf_ole::revoke(hwnd);
     settings::close();
     crate::transcript_win::close_all();
@@ -12084,6 +12317,9 @@ fn run_deferred() {
     }
     for action in DEFERRED_SETTINGS.take() {
         deliver_settings_action(action);
+    }
+    for event in DEFERRED_SETUP.take() {
+        deliver_setup_event(event);
     }
     // A setting just applied (the Monitor choice) asks for a move: do it now,
     // not on the next message.
@@ -12752,6 +12988,13 @@ unsafe extern "system" fn wnd_proc(
             with_app(App::on_glass_measured);
             LRESULT(0)
         }
+        setup::WM_APP_SETUP => {
+            // Each event is taken exactly once, here.
+            if let Some(event) = unsafe { setup::take_event(lparam) } {
+                deliver_setup_event(event);
+            }
+            LRESULT(0)
+        }
         WM_APP_SETTINGS_ACTION => {
             // Each action is taken exactly once, here.
             if let Some(action) = unsafe { settings::take_action(lparam) } {
@@ -12773,6 +13016,7 @@ unsafe extern "system" fn wnd_proc(
         // Logoff or shutdown: the process may end right after this returns.
         WM_ENDSESSION => {
             if wparam.0 != 0 {
+                with_app(App::setup_quit);
                 flush_editor();
                 // A history change still waiting for its save is written now.
                 with_app(App::clip_shutdown);
@@ -12851,6 +13095,104 @@ unsafe extern "system" fn wnd_proc(
 mod tests {
     use super::*;
     use crate::ui::geometry::{LYRIC_RESIZE_MS, lyric_shape, lyric_width};
+
+    #[test]
+    fn start_flags_cases() {
+        use crate::config::Loaded;
+        let now = crate::update::CURRENT;
+        assert_eq!(start_flags(false, Loaded::Fresh, ""), (true, false));
+        // Quit or crash mid first-run: the setup again.
+        assert_eq!(start_flags(false, Loaded::File, now), (true, false));
+        // A corrupt file: no setup, the old hint.
+        assert_eq!(start_flags(false, Loaded::Corrupt, now), (false, true));
+        // An older user who never answered the access prompt, updated: no
+        // setup, the old hint.
+        assert_eq!(start_flags(false, Loaded::File, "0.1.0"), (false, true));
+        assert_eq!(start_flags(true, Loaded::File, now), (false, false));
+        assert_eq!(start_flags(true, Loaded::Corrupt, now), (false, false));
+    }
+
+    /// Quitting Vale during a run again ends it as the close button would;
+    /// a first run stays as it is (it shows again next start).
+    #[test]
+    fn quitting_mid_run_again_restores_the_base() {
+        use crate::config::OpenMode;
+        let config = Config::fresh();
+        let mut half = config.clone();
+        half.style = if config.style == Style::Notch { Style::Pill } else { Style::Notch };
+        half.open_mode = OpenMode::Click;
+        let again = setup_run_for(None, &config, false);
+        let actions = setup_quit_actions(&half, Some(&again));
+        assert_eq!(
+            actions,
+            setup::choices::actions_for(&half, &again.base, &again.base.choices)
+        );
+        assert!(actions.contains(&SettingsAction::Style(config.style)), "{actions:?}");
+        let first = setup_run_for(None, &config, true);
+        assert!(setup_quit_actions(&half, Some(&first)).is_empty());
+        assert!(setup_quit_actions(&half, None).is_empty());
+    }
+
+    #[test]
+    fn first_run_lang_only_on_a_fresh_first_run() {
+        use crate::i18n::Lang;
+        assert_eq!(first_run_lang(true, Lang::En, Lang::Id), Some(Lang::En));
+        assert_eq!(first_run_lang(true, Lang::Id, Lang::Id), None);
+        // A restart mid first-run keeps the language picked before it.
+        assert_eq!(first_run_lang(false, Lang::En, Lang::Id), None);
+    }
+
+    /// A first run restarted with half-made picks on disk: closing goes back
+    /// to the fresh layout, not to those picks. A run again goes back to
+    /// the config at open.
+    #[test]
+    fn setup_close_on_a_first_run_restores_the_fresh_layout() {
+        use crate::config::OpenMode;
+        let fresh = Config::fresh();
+        let mut half = Config::fresh();
+        half.style = if fresh.style == Style::Notch { Style::Pill } else { Style::Notch };
+        half.open_mode = OpenMode::Click;
+        let run = setup_run_for(None, &half, true);
+        let (actions, ends) = setup_event_actions(&half, &run, &setup::Event::Close);
+        assert!(ends);
+        let base = setup::choices::Base::of(&fresh);
+        assert_eq!(actions, setup::choices::actions_for(&half, &base, &base.choices));
+        assert!(actions.contains(&SettingsAction::Style(fresh.style)), "{actions:?}");
+        assert!(actions.contains(&SettingsAction::OpenMode(fresh.open_mode)), "{actions:?}");
+
+        let again = setup_run_for(None, &half, false);
+        assert_eq!(setup_event_actions(&half, &again, &setup::Event::Close), (vec![], true));
+        // An open run keeps its first snapshot.
+        let kept = setup_run_for(Some(again), &fresh, true);
+        assert!(!kept.first_run);
+    }
+
+    #[test]
+    fn setup_events_turn_into_settings_actions() {
+        use crate::i18n::Lang;
+        let config = Config::fresh();
+        let run = setup_run_for(None, &config, true);
+        assert_eq!(
+            setup_event_actions(&config, &run, &setup::Event::Lang(Lang::En)),
+            (vec![SettingsAction::Lang(Lang::En)], false)
+        );
+        assert_eq!(setup_event_actions(&config, &run, &setup::Event::Finish), (vec![], true));
+        let mut picks = setup::choices::Choices::vale();
+        picks.mascot = None;
+        let (actions, ends) = setup_event_actions(&config, &run, &setup::Event::Apply(picks));
+        assert!(!ends);
+        assert!(!actions.is_empty());
+        assert!(!actions.iter().any(|a| matches!(a, SettingsAction::Lang(_))), "{actions:?}");
+    }
+
+    #[test]
+    fn notch_bottom_is_the_rest_shape_bottom_in_px() {
+        let rest = ShapeRect { x: 0.0, y: 0.0, w: 190.0, h: 34.0, radius: 0.0 };
+        assert_eq!(notch_bottom(0, rest, 1.0), 34);
+        assert_eq!(notch_bottom(-1080, rest, 1.5), -1029);
+        let low = ShapeRect { y: 4.0, ..rest };
+        assert_eq!(notch_bottom(100, low, 1.25), 100 + 48);
+    }
 
     #[test]
     fn a_native_menu_holds_the_open_panel_while_it_is_up() {

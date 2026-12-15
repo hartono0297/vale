@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vale: setup pertama kali (mockup)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&display=swap" rel="stylesheet">
+<style>
+  /* Vale's own Settings palette (light window, Terracotta accent, Espresso island), from src/theme.rs */
+  :root {
+    --bg: #F4EEE6; --card: #FFFBF5; --text: #221A14; --sec: #786A5C;
+    --line: rgba(34,26,20,.10); --btn: #EFE6DA; --btn-h: #EADFD1;
+    --acc: #C9542B; --on-acc: #FFFBF5; --acc-soft: rgba(201,84,43,.12);
+    --isl: #17120F; --isl-tx: #F4EDE4; --isl-sec: #A89A8B; --isl-acc: #E2683C;
+    --wall: #55606B;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "DM Sans", system-ui, sans-serif; }
+  header, main, footer { max-width: 1080px; margin: 0 auto; padding: 0 16px; }
+  header { padding-top: 28px; }
+  h1 { font-size: 30px; line-height: 1.15; margin: 0 0 6px; letter-spacing: -.01em; }
+  .lead { color: var(--sec); margin: 0 0 16px; max-width: 70ch; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+  /* jump list for reviewers */
+  .jump { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 16px; }
+  .jump span { color: var(--sec); font-size: 14px; margin-right: 4px; }
+  .jump button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 6px 12px; min-height: 36px; font-size: 14px; }
+  .jump button:hover { background: var(--btn); }
+  .jump button[aria-current="step"] { border-color: var(--acc); color: var(--acc); font-weight: 500; }
+
+  /* the desktop: wallpaper, the live notch at the top, the setup window */
+  .desk { background: var(--wall); border-radius: 14px; padding: 0 16px 36px; position: relative; overflow: hidden; }
+  .notch-row { height: 74px; display: flex; justify-content: center; }
+  .isl { background: var(--isl); color: var(--isl-tx); display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 14px; width: 210px; height: 36px; transition: border-radius .2s, margin .2s; }
+  .isl.notch { border-radius: 0 0 14px 14px; margin-top: 0; }
+  .isl.pill { border-radius: 99px; margin-top: 10px; }
+  .isl .clk { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .isl .m { width: 22px; height: 22px; }
+  .isl .m:empty { width: 0; }
+  .notch-cap { position: absolute; top: 46px; left: 0; right: 0; text-align: center; color: #F4EDE4; font-size: 12px; opacity: .85; }
+
+  .win { background: var(--card); border-radius: 10px; max-width: 600px; margin: 0 auto; box-shadow: 0 18px 40px rgba(0,0,0,.28); /* the only raised surface: a real window over the desktop */ }
+  .bar { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--line); }
+  .bar b { font-size: 13px; font-weight: 500; }
+  .bar-r { display: flex; gap: 8px; align-items: center; }
+  .seg { display: inline-flex; background: var(--btn); border-radius: 8px; padding: 2px; }
+  .seg button { border: 0; background: transparent; border-radius: 6px; padding: 4px 10px; min-height: 32px; font-size: 13px; color: var(--sec); }
+  .seg button[aria-pressed="true"] { background: var(--card); color: var(--text); font-weight: 500; }
+  .x { border: 0; background: transparent; width: 40px; height: 36px; border-radius: 6px; font-size: 18px; color: var(--sec); }
+  .x:hover { background: #E81123; color: #fff; }
+
+  .body { padding: 24px 28px 8px; min-height: 380px; }
+  .step-no { color: var(--sec); font-size: 13px; margin: 0 0 4px; }
+  h2 { font-size: 24px; line-height: 1.2; margin: 0 0 6px; }
+  .sub { color: var(--sec); margin: 0 0 18px; max-width: 52ch; }
+  .foot { display: flex; justify-content: space-between; align-items: center; padding: 14px 28px 20px; gap: 12px; }
+  .dots { display: flex; gap: 6px; }
+  .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--btn-h); }
+  .dots i.on { background: var(--acc); width: 18px; border-radius: 4px; }
+  .btn { border: 0; border-radius: 8px; padding: 10px 18px; min-height: 44px; font-weight: 500; }
+  .btn.pri { background: var(--acc); color: var(--on-acc); }
+  .btn.pri:hover { background: #B54A25; }
+  .btn.pri:active { background: #9E3F1F; }
+  .btn.ghost { background: var(--btn); }
+  .btn.ghost:hover { background: var(--btn-h); }
+  .btn.link { background: transparent; color: var(--sec); padding: 10px 8px; }
+  .btn.link:hover { color: var(--text); text-decoration: underline; }
+
+  /* welcome: the two big choices */
+  .hello { font-size: 30px; line-height: 1.15; margin: 4px 0 6px; }
+  .choices { display: grid; gap: 12px; margin-top: 8px; }
+  .choice { text-align: left; border: 2px solid var(--line); background: var(--card); border-radius: 12px; padding: 16px 18px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; min-height: 44px; }
+  .choice:hover { border-color: rgba(201,84,43,.45); background: #FFF7EE; }
+  .choice:active { background: var(--acc-soft); }
+  .choice strong { font-size: 18px; }
+  .choice .d { color: var(--sec); grid-column: 1; }
+  .choice .go { grid-row: 1 / span 2; grid-column: 2; align-self: center; color: var(--sec); font-size: 20px; }
+  .choice.rec { border-color: var(--acc); }
+  .tag { display: inline-block; margin-left: 8px; font-size: 12px; font-weight: 500; color: var(--acc); vertical-align: 2px; }
+
+  /* option tiles (shape, mascot, open mode) */
+  .opts { display: grid; gap: 10px; }
+  .opts.two { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .opts.five { grid-template-columns: repeat(5, minmax(0,1fr)); }
+  .opt { border: 2px solid var(--line); background: var(--card); border-radius: 10px; padding: 12px; text-align: left; display: flex; flex-direction: column; gap: 8px; min-height: 44px; }
+  .opt:hover { background: #FFF7EE; }
+  .opt[aria-checked="true"] { border-color: var(--acc); background: var(--acc-soft); }
+  .opt .n { font-weight: 500; }
+  .opt .d { color: var(--sec); font-size: 13px; }
+  .opts.five .opt { align-items: center; text-align: center; padding: 12px 6px; }
+  .pic { background: var(--wall); border-radius: 6px; height: 70px; display: flex; justify-content: center; }
+  .pic .mini { background: var(--isl); width: 96px; height: 22px; }
+  .pic .mini.notch { border-radius: 0 0 9px 9px; }
+  .pic .mini.pill { border-radius: 99px; margin-top: 8px; }
+  .mface { width: 44px; height: 44px; border-radius: 10px; background: var(--isl); display: grid; place-items: center; }
+  .mface svg { width: 30px; height: 30px; }
+  .row-opt { flex-direction: row; align-items: center; gap: 12px; }
+  .radio { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--sec); flex: none; }
+  .opt[aria-checked="true"] .radio { border: 5px solid var(--acc); }
+
+  /* features */
+  .grp { font-size: 13px; color: var(--sec); margin: 4px 0 6px; font-weight: 500; }
+  .feats { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px 10px; margin-bottom: 12px; }
+  .feat { display: flex; gap: 10px; align-items: flex-start; border-radius: 8px; padding: 8px 10px; border: 1px solid var(--line); background: var(--card); text-align: left; min-height: 44px; }
+  .feat:hover { background: #FFF7EE; }
+  .box { width: 18px; height: 18px; border-radius: 4px; border: 2px solid var(--sec); flex: none; margin-top: 2px; display: grid; place-items: center; color: var(--on-acc); font-size: 12px; line-height: 1; }
+  .feat[aria-checked="true"] .box { background: var(--acc); border-color: var(--acc); }
+  .feat[aria-checked="true"] .box::after { content: "✓"; }
+  .feat .n { font-weight: 500; display: block; }
+  .feat .d { color: var(--sec); font-size: 13px; display: block; }
+  .feat.locked { background: var(--bg); cursor: default; }
+  .feat.locked .box { background: var(--sec); border-color: var(--sec); }
+  .feat.locked .box::after { content: "✓"; }
+  .note { color: var(--sec); font-size: 13px; margin: 0; }
+
+  /* done */
+  .sum { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 18px; padding: 12px 14px; background: var(--bg); border-radius: 8px; }
+  .sum dt { color: var(--sec); }
+  .sum dd { margin: 0; font-weight: 500; }
+  .tips { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+  .tips li { display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: start; }
+  .tips .ic { width: 28px; height: 28px; border-radius: 7px; background: var(--isl); color: var(--isl-tx); display: grid; place-items: center; font-size: 13px; }
+
+  /* the rules beside the prototype */
+  .rules { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px 28px; margin: 24px 0 8px; }
+  .rules h3 { font-size: 15px; margin: 0 0 2px; }
+  .rules p { margin: 0; color: var(--sec); }
+  .toast { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: var(--isl); color: var(--isl-tx); font-size: 13px; padding: 8px 14px; border-radius: 8px; max-width: calc(100% - 32px); text-align: center; }
+  .toast[hidden] { display: none; }
+  footer { color: var(--sec); font-size: 13px; padding: 16px 16px 40px; }
+
+  @media (max-width: 640px) {
+    .body { padding: 20px 16px 8px; }
+    .foot { padding: 12px 16px 16px; }
+    .opts.five { grid-template-columns: repeat(3, minmax(0,1fr)); }
+    .feats, .rules { grid-template-columns: minmax(0,1fr); }
+    .hello { font-size: 26px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .isl { transition: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Setup pertama kali</h1>
+  <p class="lead">Mockup yang bisa diklik. Jendela ini muncul sekali, saat Vale baru di-install. Notch di bagian atas langsung berubah mengikuti pilihan. Warna, font dan label diambil dari jendela Settings Vale.</p>
+  <nav class="jump" aria-label="Lompat ke layar">
+    <span>Lompat ke layar:</span>
+    <button data-go="0">Sambutan</button>
+    <button data-go="1">Bentuk</button>
+    <button data-go="2">Maskot</button>
+    <button data-go="3">Fitur</button>
+    <button data-go="4">Cara buka</button>
+    <button data-go="5">Siap</button>
+  </nav>
+</header>
+
+<main>
+  <div class="desk">
+    <div class="notch-row"><div id="isl" class="isl notch" aria-label="Pratinjau notch"><span class="m" id="islM"></span><span class="clk">09.41</span></div></div>
+    <p class="notch-cap" id="notchCap"></p>
+
+    <section class="win" aria-labelledby="winTitle">
+      <div class="bar">
+        <b id="winTitle" data-t="win">Setup Vale</b>
+        <div class="bar-r">
+          <div class="seg" role="group" aria-label="Bahasa">
+            <button data-lang="id" aria-pressed="true">ID</button>
+            <button data-lang="en" aria-pressed="false">EN</button>
+          </div>
+          <button class="x" id="close" aria-label="Tutup">✕</button>
+        </div>
+      </div>
+      <div id="screen"></div>
+    </section>
+    <p class="toast" id="toast" hidden></p>
+  </div>
+
+  <div class="rules">
+    <div><h3>Kapan muncul</h3><p>Hanya di install baru: belum ada config.json dan Vale belum pernah selesai setup. Pengguna lama yang update tidak pernah melihatnya.</p></div>
+    <div><h3>Ditutup dengan ✕</h3><p>Pilihan kembali seperti saat setup dibuka: di install baru itu berarti setelan Vale. Setup dianggap selesai, tidak muncul lagi.</p></div>
+    <div><h3>Mengulang setup</h3><p>Menu tray "Setup ulang…" dan tombol "Jalankan setup" di Settings → Umum. Pilihan awalnya diisi dengan setelan yang sedang dipakai.</p></div>
+    <div><h3>Izin notifikasi Windows</h3><p>Ditanya setelah tombol "Mulai pakai Vale", bukan sebelum setup.</p></div>
+  </div>
+</main>
+
+<footer>Gambar maskot di sini hanya sketsa. Di Vale yang asli, setup memakai gambar maskot yang sama dengan Settings → Maskot.</footer>
+
+<script>
+const T = {
+  id: {
+    win: "Setup Vale", hello: "Halo, ini Vale.", helloSub: "Vale tinggal di atas layar. Mau langsung pakai, atau atur dulu?",
+    defT: "Pakai setelan Vale", rec: "Disarankan", defD: "Notch, maskot kucing, panel terbuka saat kursor lewat. Bisa diubah kapan saja di Settings.",
+    ownT: "Atur sendiri", ownD: "Pilih bentuk, maskot, fitur dan cara buka. 4 langkah singkat.",
+    stepOf: "Langkah {n} dari 4", back: "Kembali", next: "Lanjut", skip: "Pakai setelan Vale untuk sisanya",
+    shapeT: "Bentuk notch", shapeS: "Notch menempel di tepi atas layar. Pill melayang sedikit di bawahnya.",
+    notch: "Notch", notchD: "Menempel di atas", pill: "Pill", pillD: "Melayang",
+    mascT: "Teman di notch", mascS: "Maskot menemani di notch: berkedip, tidur, dan menyapa. Warna dan aksesorinya bisa diatur nanti.",
+    cat: "Kucing", falk: "Falk", oct: "Gurita", corgi: "Corgi", none: "Tanpa maskot",
+    featT: "Fitur yang dipakai", featS: "Yang dicentang tampil di panel. Yang lain tetap ada, bisa dinyalakan nanti di Settings → Panel.",
+    always: "Selalu ada", often: "Sering dipakai", more: "Lainnya",
+    openT: "Cara membuka panel", openS: "Panel berisi fitur yang kamu pilih. Pilih cara membukanya.",
+    hover: "Hover", hoverD: "Terbuka saat kursor di atas notch, tertutup saat kursor pergi.",
+    stay: "Hover & tetap", stayD: "Terbuka saat kursor lewat, tetap terbuka sampai kamu klik di luar.",
+    click: "Klik", clickD: "Terbuka saat notch diklik, tertutup saat klik di luar.",
+    doneT: "Vale siap dipakai", doneS: "Ini setelanmu. Semuanya bisa diubah lagi kapan saja.",
+    sShape: "Bentuk", sMasc: "Maskot", sFeat: "Fitur", sOpen: "Cara buka", sLang: "Bahasa", feats: "{n} fitur di panel",
+    tip1hover: "Arahkan kursor ke notch di atas layar untuk membuka panel.",
+    tip1click: "Klik notch di atas layar untuk membuka panel.",
+    tip2: "Klik kanan ikon Vale di tray untuk membuka Settings.",
+    tip3: "Mau ubah lagi? Pilih \"Setup ulang\" di menu tray, atau Settings → Umum.",
+    tip4: "Setelah ini Windows meminta izin notifikasi. Izinkan supaya notifikasi muncul di notch.",
+    start: "Mulai pakai Vale", change: "Ubah pilihan",
+    cap: "Notch kamu nanti", closed: "Ditutup: Vale memakai setelannya sendiri.", started: "Selesai. Setup tidak muncul lagi.",
+    langName: "Indonesia",
+    F: { pintasan: ["Pintasan", "Tombol cepat ke semua fitur"],
+      kalender: ["Kalender", "Jadwal hari ini dan minggu ini"], pengingat: ["Pengingat", "Muncul di notch saat waktunya"],
+      catatan: ["Catatan", "Tulis cepat, bisa ditempel di desktop"], pomodoro: ["Pomodoro", "Timer fokus dan istirahat"],
+      musik: ["Musik", "Lagu yang diputar, dengan lirik"], clipboard: ["Clipboard", "Riwayat yang kamu salin"],
+      notifikasi: ["Notifikasi", "Riwayat notifikasi Windows"], rak: ["Rak berkas", "Tempat menaruh file sebentar"],
+      rekam: ["Rekam", "Rekam rapat dan layar"], mixer: ["Mixer", "Volume tiap aplikasi"],
+      sistem: ["Sistem", "CPU, RAM dan disk"], perangkat: ["Perangkat", "Flashdisk dan disk eksternal"],
+      cli: ["CLI", "Terminal kecil di notch"], susun: ["Susun", "Atur posisi jendela"] }
+  },
+  en: {
+    win: "Vale setup", hello: "Hi, this is Vale.", helloSub: "Vale lives at the top of your screen. Start right away, or set it up first?",
+    defT: "Use Vale's setup", rec: "Recommended", defD: "A notch, the cat mascot, the panel opens when the pointer passes. Change anything later in Settings.",
+    ownT: "Set it up myself", ownD: "Pick the shape, mascot, features and how it opens. 4 short steps.",
+    stepOf: "Step {n} of 4", back: "Back", next: "Next", skip: "Use Vale's setup for the rest",
+    shapeT: "Notch shape", shapeS: "A notch hangs from the top edge. A pill floats just below it.",
+    notch: "Notch", notchD: "Hangs from the top", pill: "Pill", pillD: "Floats",
+    mascT: "A friend in the notch", mascS: "The mascot keeps you company: it blinks, sleeps and greets you. Colours and accessories can be set later.",
+    cat: "Cat", falk: "Cockatiel", oct: "Octopus", corgi: "Corgi", none: "No mascot",
+    featT: "Features you use", featS: "Ticked ones show on the panel. The rest stay available: turn them on later in Settings → Panel.",
+    always: "Always there", often: "Most used", more: "More",
+    openT: "How the panel opens", openS: "The panel holds the features you picked. Choose how it opens.",
+    hover: "Hover", hoverD: "Opens while the pointer is on the notch, closes when it leaves.",
+    stay: "Hover & stay", stayD: "Opens when the pointer passes, stays until you click outside.",
+    click: "Click", clickD: "Opens when you click the notch, closes on a click outside.",
+    doneT: "Vale is ready", doneS: "Here is your setup. You can change all of it any time.",
+    sShape: "Shape", sMasc: "Mascot", sFeat: "Features", sOpen: "Opens by", sLang: "Language", feats: "{n} features on the panel",
+    tip1hover: "Move the pointer to the notch at the top of the screen to open the panel.",
+    tip1click: "Click the notch at the top of the screen to open the panel.",
+    tip2: "Right-click Vale's tray icon to open Settings.",
+    tip3: "Want to change it? Pick \"Run setup again\" in the tray menu, or Settings → General.",
+    tip4: "Next, Windows asks for access to notifications. Allow it so they show in the notch.",
+    start: "Start using Vale", change: "Change choices",
+    cap: "Your notch", closed: "Closed: Vale uses its own setup.", started: "Done. Setup won't show again.",
+    langName: "English",
+    F: { pintasan: ["Shortcuts", "Quick buttons to every feature"],
+      kalender: ["Calendar", "Today's and this week's events"], pengingat: ["Reminders", "Show in the notch when due"],
+      catatan: ["Notes", "Quick notes, can stick to the desktop"], pomodoro: ["Pomodoro", "Focus and break timer"],
+      musik: ["Music", "What's playing, with lyrics"], clipboard: ["Clipboard", "History of what you copy"],
+      notifikasi: ["Notifications", "History of Windows notifications"], rak: ["File shelf", "A place to park files"],
+      rekam: ["Record", "Record meetings and the screen"], mixer: ["Mixer", "Volume per app"],
+      sistem: ["System", "CPU, RAM and disk"], perangkat: ["Devices", "Flash drives and external disks"],
+      cli: ["CLI", "A small terminal in the notch"], susun: ["Arrange", "Arrange your windows"] }
+  }
+};
+// Config::fresh(): 8 shown besides Pintasan, 6 hidden
+const OFTEN = ["kalender","pengingat","catatan","pomodoro","musik","clipboard","notifikasi","rak"];
+const MORE = ["rekam","mixer","sistem","perangkat","cli","susun"];
+const VALE = () => ({ shape: "notch", mascot: "cat", feats: new Set(OFTEN), open: "hover" });
+
+let lang = "id", step = 0, s = VALE();
+const t = k => T[lang][k];
+
+// sketch glyphs, not the real mascots
+const FACE = {
+  cat: '<svg viewBox="0 0 30 30" aria-hidden="true"><path d="M6 11 L8 3 L13 8 L17 8 L22 3 L24 11 Q26 24 15 25 Q4 24 6 11Z" fill="#E2683C"/><circle cx="11" cy="15" r="1.8" fill="#17120F"/><circle cx="19" cy="15" r="1.8" fill="#17120F"/></svg>',
+  falk: '<svg viewBox="0 0 30 30" aria-hidden="true"><path d="M15 2 Q19 6 17 10" stroke="#F2C94C" stroke-width="2.5" fill="none" stroke-linecap="round"/><circle cx="15" cy="17" r="9" fill="#F2C94C"/><circle cx="10" cy="19" r="2.5" fill="#E2683C"/><circle cx="20" cy="19" r="2.5" fill="#E2683C"/><circle cx="12" cy="15" r="1.5" fill="#17120F"/><circle cx="18" cy="15" r="1.5" fill="#17120F"/></svg>',
+  octopus: '<svg viewBox="0 0 30 30" aria-hidden="true"><path d="M5 17 Q5 4 15 4 Q25 4 25 17 L25 24 Q22 21 20 24 Q17 21 15 24 Q13 21 10 24 Q8 21 5 24Z" fill="#E88A7A"/><circle cx="11" cy="14" r="1.8" fill="#17120F"/><circle cx="19" cy="14" r="1.8" fill="#17120F"/></svg>',
+  corgi: '<svg viewBox="0 0 30 30" aria-hidden="true"><path d="M5 4 L11 10 L19 10 L25 4 L24 16 Q22 25 15 25 Q8 25 6 16Z" fill="#E39B4A"/><path d="M12 18 Q15 22 18 18 L18 25 L12 25Z" fill="#FFFBF5"/><circle cx="11" cy="15" r="1.6" fill="#17120F"/><circle cx="19" cy="15" r="1.6" fill="#17120F"/></svg>',
+  none: '<svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="8" fill="none" stroke="#A89A8B" stroke-width="2" stroke-dasharray="3 3"/></svg>'
+};
+const MASCOTS = [["cat","cat"],["falk","falk"],["octopus","oct"],["corgi","corgi"],["none","none"]];
+
+function foot(nextLabel, canNext = true) {
+  return `<div class="foot">
+    <div class="dots" aria-hidden="true">${[1,2,3,4].map(i => `<i class="${i===step?'on':''}"></i>`).join("")}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+      <button class="btn link" data-act="skip">${t("skip")}</button>
+      <button class="btn ghost" data-act="back">${t("back")}</button>
+      <button class="btn pri" data-act="next" ${canNext?"":"disabled"}>${nextLabel || t("next")}</button>
+    </div></div>`;
+}
+const head = (title, sub) => `<p class="step-no">${t("stepOf").replace("{n}", step)}</p><h2>${t(title)}</h2><p class="sub">${t(sub)}</p>`;
+
+function render() {
+  const el = document.getElementById("screen");
+  const F = T[lang].F;
+  let h = "";
+  if (step === 0) {
+    h = `<div class="body"><h2 class="hello">${t("hello")}</h2><p class="sub">${t("helloSub")}</p>
+      <div class="choices">
+        <button class="choice rec" data-act="vale"><strong>${t("defT")}<span class="tag">${t("rec")}</span></strong><span class="d">${t("defD")}</span><span class="go" aria-hidden="true">›</span></button>
+        <button class="choice" data-act="own"><strong>${t("ownT")}</strong><span class="d">${t("ownD")}</span><span class="go" aria-hidden="true">›</span></button>
+      </div></div>`;
+  } else if (step === 1) {
+    h = `<div class="body">${head("shapeT","shapeS")}<div class="opts two" role="radiogroup" aria-label="${t("shapeT")}">
+      ${["notch","pill"].map(k => `<button class="opt" role="radio" aria-checked="${s.shape===k}" data-shape="${k}">
+        <span class="pic"><span class="mini ${k}"></span></span><span class="n">${t(k)}</span><span class="d">${t(k+"D")}</span></button>`).join("")}
+      </div></div>${foot()}`;
+  } else if (step === 2) {
+    h = `<div class="body">${head("mascT","mascS")}<div class="opts five" role="radiogroup" aria-label="${t("mascT")}">
+      ${MASCOTS.map(([k,l]) => `<button class="opt" role="radio" aria-checked="${s.mascot===k}" data-mascot="${k}">
+        <span class="mface">${FACE[k]}</span><span class="n">${t(l)}</span></button>`).join("")}
+      </div></div>${foot()}`;
+  } else if (step === 3) {
+    const item = k => `<button class="feat" role="checkbox" aria-checked="${s.feats.has(k)}" data-feat="${k}"><span class="box" aria-hidden="true"></span><span><span class="n">${F[k][0]}</span><span class="d">${F[k][1]}</span></span></button>`;
+    h = `<div class="body">${head("featT","featS")}
+      <p class="grp">${t("always")}</p>
+      <div class="feats"><div class="feat locked" aria-disabled="true"><span class="box" aria-hidden="true"></span><span><span class="n">${F.pintasan[0]}</span><span class="d">${F.pintasan[1]}</span></span></div></div>
+      <p class="grp">${t("often")}</p><div class="feats">${OFTEN.map(item).join("")}</div>
+      <p class="grp">${t("more")}</p><div class="feats">${MORE.map(item).join("")}</div>
+      </div>${foot()}`;
+  } else if (step === 4) {
+    h = `<div class="body">${head("openT","openS")}<div class="opts" role="radiogroup" aria-label="${t("openT")}">
+      ${[["hover","hover"],["stay","stay"],["click","click"]].map(([k,l]) => `<button class="opt row-opt" role="radio" aria-checked="${s.open===k}" data-open="${k}">
+        <span class="radio" aria-hidden="true"></span><span><span class="n" style="display:block">${t(l)}</span><span class="d">${t(l+"D")}</span></span></button>`).join("")}
+      </div></div>${foot()}`;
+  } else {
+    const mName = t(MASCOTS.find(m => m[0]===s.mascot)[1]);
+    h = `<div class="body"><h2>${t("doneT")}</h2><p class="sub">${t("doneS")}</p>
+      <dl class="sum">
+        <dt>${t("sShape")}</dt><dd>${t(s.shape)}</dd>
+        <dt>${t("sMasc")}</dt><dd>${mName}</dd>
+        <dt>${t("sFeat")}</dt><dd>${t("feats").replace("{n}", s.feats.size + 1)}</dd>
+        <dt>${t("sOpen")}</dt><dd>${t(s.open)}</dd>
+        <dt>${t("sLang")}</dt><dd>${t("langName")}</dd>
+      </dl>
+      <ul class="tips">
+        <li><span class="ic" aria-hidden="true">1</span><span>${s.open==="click"?t("tip1click"):t("tip1hover")}</span></li>
+        <li><span class="ic" aria-hidden="true">2</span><span>${t("tip2")}</span></li>
+        <li><span class="ic" aria-hidden="true">3</span><span>${t("tip3")}</span></li>
+        <li><span class="ic" aria-hidden="true">4</span><span>${t("tip4")}</span></li>
+      </ul></div>
+      <div class="foot"><span></span><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="btn ghost" data-act="change">${t("change")}</button>
+        <button class="btn pri" data-act="start">${t("start")}</button></div></div>`;
+  }
+  el.innerHTML = h;
+  // live notch
+  const isl = document.getElementById("isl");
+  isl.className = "isl " + s.shape;
+  document.getElementById("islM").innerHTML = s.mascot === "none" ? "" : FACE[s.mascot];
+  document.getElementById("notchCap").textContent = t("cap");
+  document.querySelectorAll("[data-t]").forEach(n => n.textContent = t(n.dataset.t));
+  document.querySelectorAll(".jump button").forEach(b => b.setAttribute("aria-current", +b.dataset.go === step ? "step" : "false"));
+  document.documentElement.lang = lang;
+}
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg; el.hidden = false;
+  clearTimeout(toast.h); toast.h = setTimeout(() => el.hidden = true, 2600);
+}
+
+function focusScreen() { const f = document.querySelector("#screen button:not([disabled])"); if (f) f.focus(); }
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const d = b.dataset;
+  if (d.lang) { lang = d.lang; document.querySelectorAll("[data-lang]").forEach(x => x.setAttribute("aria-pressed", x.dataset.lang === lang)); render(); return; }
+  if (d.go) { step = +d.go; render(); return; }
+  if (b.id === "close") { s = VALE(); step = 0; render(); toast(t("closed")); return; }
+  if (d.shape) s.shape = d.shape;
+  if (d.mascot) s.mascot = d.mascot;
+  if (d.open) s.open = d.open;
+  if (d.feat) { s.feats.has(d.feat) ? s.feats.delete(d.feat) : s.feats.add(d.feat); }
+  switch (d.act) {
+    case "vale": s = VALE(); step = 5; break;
+    case "own": step = 1; break;
+    case "next": step++; break;
+    case "back": step--; break;
+    case "skip": step = 5; break;
+    case "change": step = 1; break;
+    case "start": toast(t("started")); step = 0; s = VALE(); break;
+  }
+  const keep = d.shape || d.mascot || d.open || d.feat;
+  render();
+  if (keep) document.querySelector(`[data-${Object.keys(d)[0]}="${Object.values(d)[0]}"]`)?.focus();
+  else if (d.act) focusScreen();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") document.getElementById("close").click();
+});
+// setup-awal.html#3 opens a screen directly
+if (/^#[0-5]$/.test(location.hash)) step = +location.hash.slice(1);
+render();
+</script>
+</body>
+</html>

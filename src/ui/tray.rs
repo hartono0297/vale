@@ -70,6 +70,8 @@ static PLAY_ITEM: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuCmd {
     Settings,
+    /// "Setup ulang…": opens the setup window again.
+    Setup,
     Search,
     /// "Catatan tempel baru": one empty sticky note on the desktop.
     StickyNote,
@@ -99,8 +101,9 @@ pub enum MenuCmd {
     Exit,
 }
 
-const COMMANDS: [MenuCmd; 15] = [
+const COMMANDS: [MenuCmd; 16] = [
     MenuCmd::Settings,
+    MenuCmd::Setup,
     MenuCmd::Search,
     MenuCmd::StickyNote,
     MenuCmd::StickyList,
@@ -136,7 +139,7 @@ pub enum MenuChoice {
     Monitor(NotchMonitor),
 }
 
-/// The Monitor submenu's ids start here, clear of `MenuCmd::id` (1..=15):
+/// The Monitor submenu's ids start here, clear of `MenuCmd::id` (1..=16):
 /// 100 is "Monitor utama", 101 + i the display at place i of the list the menu
 /// was built from.
 const MONITOR_ID_PRIMARY: usize = 100;
@@ -330,6 +333,7 @@ fn menu_items_with(
     };
     let mut items = vec![
         entry(MenuCmd::Settings, Key::MenuSettings, false),
+        entry(MenuCmd::Setup, Key::MenuSetup, false),
         entry(MenuCmd::Search, Key::MenuSearch, false),
         sticky,
         entry(MenuCmd::StickyList, Key::StickyList, false),
@@ -927,6 +931,7 @@ mod tests {
             labels(&menu_items(&Config::default(), None, &[])),
             vec![
                 "Pengaturan…",
+                "Setup ulang…",
                 "Cari…",
                 "Catatan tempel baru",
                 "Daftar catatan tempel",
@@ -951,12 +956,12 @@ mod tests {
         let cfg = Config::default();
         let few = menu_items_with(&cfg, None, &[], 19, false, false, false, false, false);
         assert!(matches!(
-            &few[2],
+            &few[3],
             MenuItem::Entry { cmd: MenuCmd::StickyNote, label, .. } if label == "Catatan tempel baru"
         ));
         let full = menu_items_with(&cfg, None, &[], 20, false, false, false, false, false);
         assert!(matches!(
-            &full[2],
+            &full[3],
             MenuItem::Disabled { cmd: MenuCmd::StickyNote, label }
                 if label == "Catatan tempel baru (maksimal 20)"
         ));
@@ -965,7 +970,7 @@ mod tests {
             ..Config::default()
         };
         assert_eq!(
-            labels(&menu_items_with(&en, None, &[], 20, false, false, false, false, false))[2],
+            labels(&menu_items_with(&en, None, &[], 20, false, false, false, false, false))[3],
             "New sticky note (at most 20)"
         );
     }
@@ -984,9 +989,9 @@ mod tests {
             for n in [0, 5, 19, 20] {
                 let items = menu_items_with(&cfg, None, &[], n, false, false, false, false, false);
                 assert!(
-                    matches!(&items[3], MenuItem::Entry { cmd: MenuCmd::StickyList, label, checked: false } if label == want),
+                    matches!(&items[4], MenuItem::Entry { cmd: MenuCmd::StickyList, label, checked: false } if label == want),
                     "{lang:?} with {n}: {:?}",
-                    items[3]
+                    items[4]
                 );
             }
         }
@@ -1004,9 +1009,9 @@ mod tests {
             for (recording, want) in [(false, start), (true, stop)] {
                 let items = menu_items_with(&cfg, None, &[], 0, recording, false, false, false, false);
                 assert!(
-                    matches!(&items[4], MenuItem::Entry { cmd: MenuCmd::Record, label, checked: false } if label == want),
+                    matches!(&items[5], MenuItem::Entry { cmd: MenuCmd::Record, label, checked: false } if label == want),
                     "{lang:?} {recording}: {:?}",
-                    items[4]
+                    items[5]
                 );
             }
         }
@@ -1033,26 +1038,26 @@ mod tests {
             for (muted, want) in [(false, mute), (true, unmute)] {
                 let items = menu_items_with(&cfg, None, &[], 0, true, muted, false, false, false);
                 assert!(
-                    matches!(&items[4], MenuItem::Entry { cmd: MenuCmd::Record, .. }),
+                    matches!(&items[5], MenuItem::Entry { cmd: MenuCmd::Record, .. }),
                     "{:?}",
-                    items[4]
-                );
-                assert!(
-                    matches!(&items[5], MenuItem::Entry { cmd: MenuCmd::RecordMute, label, checked: false } if label == want),
-                    "{lang:?} muted={muted}: {:?}",
                     items[5]
                 );
                 assert!(
-                    matches!(&items[6], MenuItem::Entry { cmd: MenuCmd::RecordScreen, .. }),
-                    "{:?}",
+                    matches!(&items[6], MenuItem::Entry { cmd: MenuCmd::RecordMute, label, checked: false } if label == want),
+                    "{lang:?} muted={muted}: {:?}",
                     items[6]
                 );
                 assert!(
-                    matches!(&items[7], MenuItem::Entry { cmd: MenuCmd::Captions, .. }),
+                    matches!(&items[7], MenuItem::Entry { cmd: MenuCmd::RecordScreen, .. }),
                     "{:?}",
                     items[7]
                 );
-                assert!(matches!(items[8], MenuItem::Separator), "{:?}", items[8]);
+                assert!(
+                    matches!(&items[8], MenuItem::Entry { cmd: MenuCmd::Captions, .. }),
+                    "{:?}",
+                    items[8]
+                );
+                assert!(matches!(items[9], MenuItem::Separator), "{:?}", items[9]);
             }
         }
     }
@@ -1082,27 +1087,27 @@ mod tests {
             let cfg = Config { language: lang, ..Config::default() };
             // Idle: right after the audio entry, no mic entry.
             let idle = menu_items_with(&cfg, None, &[], 0, false, false, false, false, false);
-            assert_eq!(labels(&idle)[4..6], [audio, start], "{lang:?}");
-            assert_eq!(labels(&idle)[7], "-", "{lang:?}");
-            assert_eq!(commands(&idle)[4..6], [MenuCmd::Record, MenuCmd::RecordScreen]);
+            assert_eq!(labels(&idle)[5..7], [audio, start], "{lang:?}");
+            assert_eq!(labels(&idle)[8], "-", "{lang:?}");
+            assert_eq!(commands(&idle)[5..7], [MenuCmd::Record, MenuCmd::RecordScreen]);
             // A screen recording: its entry stops it, the mic entry shows and
             // the audio entry still offers to start.
             let on = menu_items_with(&cfg, None, &[], 0, false, false, true, false, false);
-            assert_eq!(labels(&on)[4..7], [audio, mute, stop], "{lang:?}");
-            assert_eq!(labels(&on)[8], "-", "{lang:?}");
+            assert_eq!(labels(&on)[5..8], [audio, mute, stop], "{lang:?}");
+            assert_eq!(labels(&on)[9], "-", "{lang:?}");
             assert_eq!(
-                commands(&on)[4..7],
+                commands(&on)[5..8],
                 [MenuCmd::Record, MenuCmd::RecordMute, MenuCmd::RecordScreen]
             );
             // An audio recording: the screen entry still offers to start,
             // after the mic entry.
             let audio_on = menu_items_with(&cfg, None, &[], 0, true, false, false, false, false);
-            assert_eq!(labels(&audio_on)[4..7], [audio_stop, mute, start], "{lang:?}");
-            assert_eq!(labels(&audio_on)[8], "-", "{lang:?}");
+            assert_eq!(labels(&audio_on)[5..8], [audio_stop, mute, start], "{lang:?}");
+            assert_eq!(labels(&audio_on)[9], "-", "{lang:?}");
         }
         // The mic entry says "unmute" for a muted screen recording too.
         let muted = menu_items_with(&Config::default(), None, &[], 0, false, true, true, false, false);
-        assert_eq!(labels(&muted)[5], "Nyalakan mic");
+        assert_eq!(labels(&muted)[6], "Nyalakan mic");
     }
 
     #[test]
@@ -1117,9 +1122,9 @@ mod tests {
             for (captions, want) in [(false, on_label), (true, off_label)] {
                 let items = menu_items_with(&cfg, None, &[], 0, false, false, false, captions, false);
                 assert!(
-                    matches!(&items[6], MenuItem::Entry { cmd: MenuCmd::Captions, label, checked: false } if label == want),
+                    matches!(&items[7], MenuItem::Entry { cmd: MenuCmd::Captions, label, checked: false } if label == want),
                     "{lang:?} captions={captions}: {:?}",
-                    items[6]
+                    items[7]
                 );
             }
         }
@@ -1138,7 +1143,7 @@ mod tests {
         let id = labels(&menu_items(&Config::default(), Some("3.11.0"), &[])).join("|");
         assert_eq!(
             id,
-            "Pengaturan…|Cari…|Catatan tempel baru|Daftar catatan tempel|Mulai rekam|Rekam layar|Nyalakan caption|-|Gaya: Pill|Gaya: Notch|Monitor|-|Jalan saat Windows mulai|-|Update ke 3.11.0|Keluar"
+            "Pengaturan…|Setup ulang…|Cari…|Catatan tempel baru|Daftar catatan tempel|Mulai rekam|Rekam layar|Nyalakan caption|-|Gaya: Pill|Gaya: Notch|Monitor|-|Jalan saat Windows mulai|-|Update ke 3.11.0|Keluar"
         );
         let en = Config {
             language: Lang::En,
@@ -1147,7 +1152,7 @@ mod tests {
         let en = labels(&menu_items(&en, Some("3.11.0"), &[])).join("|");
         assert_eq!(
             en,
-            "Settings…|Search…|New sticky note|Sticky note list|Start recording|Record the screen|Turn on captions|-|Style: Pill|Style: Notch|Monitor|-|Start with Windows|-|Update to 3.11.0|Quit"
+            "Settings…|Run setup again…|Search…|New sticky note|Sticky note list|Start recording|Record the screen|Turn on captions|-|Style: Pill|Style: Notch|Monitor|-|Start with Windows|-|Update to 3.11.0|Quit"
         );
         let with = commands(&menu_items(&Config::default(), Some("3.11.0"), &[]));
         assert!(with.contains(&MenuCmd::InstallUpdate));
@@ -1167,6 +1172,7 @@ mod tests {
             labels(&menu_items(&en, None, &[])),
             vec![
                 "Settings…",
+                "Run setup again…",
                 "Search…",
                 "New sticky note",
                 "Sticky note list",
@@ -1184,6 +1190,24 @@ mod tests {
                 "Quit"
             ]
         );
+    }
+
+    #[test]
+    fn setup_item_follows_settings() {
+        assert_eq!(COMMANDS[1], MenuCmd::Setup);
+        for lang in [Lang::Id, Lang::En] {
+            let cfg = Config {
+                language: lang,
+                ..Config::default()
+            };
+            let items = menu_items(&cfg, None, &[]);
+            let want = text(lang, Key::MenuSetup);
+            assert!(
+                matches!(&items[1], MenuItem::Entry { cmd: MenuCmd::Setup, label, checked: false } if label == want),
+                "{lang:?}: {:?}",
+                items[1]
+            );
+        }
     }
 
     #[test]
