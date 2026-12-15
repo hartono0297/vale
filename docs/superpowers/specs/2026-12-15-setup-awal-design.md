@@ -197,3 +197,9 @@ Unchanged: a fresh install stays silent (`whats_new::start_action` with
 A real first run on a clean profile (`%APPDATA%\Vale` absent), the real notch
 changing while choosing, the notification prompt after "Mulai pakai Vale", and
 the window on a second monitor and at 150 % DPI.
+
+Also: the island panel (topmost, about 290 dip tall) can sit over the setup
+window's title once the user picks "Hover and stay" or "Click"; a language
+changed in Settings while the setup is open does not reach the setup window;
+the setup window, opened at a first start or from the background, comes to the
+front and not behind other windows.

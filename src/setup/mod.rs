@@ -94,10 +94,6 @@ pub fn close() {
     window::close();
 }
 
-pub fn hwnd() -> Option<HWND> {
-    window::hwnd()
-}
-
 pub fn is_open() -> bool {
     window::hwnd().is_some()
 }

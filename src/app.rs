@@ -567,8 +567,7 @@ pub fn run(media_log_flag: bool, start: Start) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let (config, loaded) = config::load_with_kind();
-    let first_run = setup::first_run_due(config.onboarding_done, loaded);
-    let dnd_hint_due = !first_run && !config.onboarding_done;
+    let (first_run, dnd_hint_due) = start_flags(config.onboarding_done, loaded);
     media_log::set_enabled(media_log::requested(media_log_flag, config.media_log));
     i18n::set_lang(config.language);
     crate::ui::tooltip::set_hotkeys(config.hotkeys);
@@ -939,6 +938,15 @@ pub fn run(media_log_flag: bool, start: Start) {
     // Fails when Explorer's taskbar is not up yet; `TaskbarCreated` retries.
     let _ = tray::add_tray(hwnd);
     if first_run {
+        // Only a first start: a restart mid first-run keeps the language
+        // picked before it.
+        let fresh = loaded == config::Loaded::Fresh;
+        with_app(|app| {
+            let current = app.config.language;
+            if let Some(lang) = first_run_lang(fresh, true, setup::system_lang(), current) {
+                app.on_settings_action(SettingsAction::Lang(lang));
+            }
+        });
         open_setup(hwnd, true);
     } else {
         request_access_then_onboard(hwnd);
@@ -8699,7 +8707,7 @@ impl App {
         let notch_bottom = self.win.as_ref().map_or(area.top, |win| {
             let size = NotchSize::from_config(&self.config);
             let rest = shape_sized(self.config.style, size, ShapeKind::Idle);
-            win.screen_origin().1 + ((rest.y + rest.h) * win.scale()).round() as i32
+            notch_bottom(win.screen_origin().1, rest, win.scale())
         });
         setup::OpenArgs {
             island: Some(self.hwnd),
@@ -8746,29 +8754,21 @@ impl App {
         let Some(run) = self.setup_run.as_ref() else {
             return false;
         };
-        let actions = match &event {
-            setup::Event::Apply(c) => setup::choices::actions_for(&self.config, &run.base, c),
-            setup::Event::Lang(l) => vec![SettingsAction::Lang(*l)],
-            setup::Event::Close => {
-                setup::choices::actions_for(&self.config, &run.base, &run.base.choices)
-            }
-            setup::Event::Finish => Vec::new(),
-        };
+        let (actions, ends) = setup_event_actions(&self.config, run, &event);
         for a in actions {
             self.on_settings_action(a);
         }
-        if !matches!(event, setup::Event::Close | setup::Event::Finish) {
+        if !ends {
             return false;
         }
+        // A first run ends: onboarding is done, the hint follows the access
+        // prompt.
         let first_run = self.setup_run.take().is_some_and(|run| run.first_run);
-        let (finish, dnd_due, ask) = end_actions(first_run);
-        if finish {
+        if first_run {
             self.finish_onboarding();
-        }
-        if dnd_due {
             self.dnd_hint_due = true;
         }
-        ask
+        first_run
     }
 
     /// The slot's share of the drawn compact view's width at `now` (0 with
@@ -11597,29 +11597,75 @@ fn onboard_if_needed() {
         show_dnd_help();
         with_app(|app| {
             app.dnd_hint_due = false;
-            app.finish_onboarding();
+            if !app.config.onboarding_done {
+                app.finish_onboarding();
+            }
         });
     }
 }
 
-/// What ending a setup run does: (finish the onboarding, the Do Not Disturb
-/// hint is due, ask for notification access). Only a first run goes on with
-/// the onboarding; a run again from the tray or Settings just closes.
-fn end_actions(first_run: bool) -> (bool, bool, bool) {
-    (first_run, first_run, first_run)
+/// At start: (the first-run setup shows, the Do Not Disturb hint is due).
+/// A corrupt file gets no setup but the hint, as before the setup existed.
+fn start_flags(onboarding_done: bool, loaded: config::Loaded) -> (bool, bool) {
+    let first_run = setup::first_run_due(onboarding_done, loaded);
+    (first_run, !first_run && !onboarding_done)
+}
+
+/// The language a first run switches to: the Windows one, only on a first
+/// start (`fresh`, no file yet) and when it differs from `current`.
+fn first_run_lang(
+    fresh: bool,
+    first_run: bool,
+    system: i18n::Lang,
+    current: i18n::Lang,
+) -> Option<i18n::Lang> {
+    (fresh && first_run && system != current).then_some(system)
+}
+
+/// The run for an open. A new first run starts from `Config::fresh()`, so
+/// closing it goes back to Vale's fresh layout even after a restart with
+/// half-made picks on disk; a run again starts from `config`. An open run is
+/// kept.
+fn setup_run_for(
+    existing: Option<setup::choices::Run>,
+    config: &Config,
+    first_run: bool,
+) -> setup::choices::Run {
+    if first_run {
+        setup::choices::start(existing, &Config::fresh(), true)
+    } else {
+        setup::choices::start(existing, config, false)
+    }
+}
+
+/// The Settings actions a setup event asks for, and whether it ends the run.
+/// Close brings back the run's base; Finish keeps everything.
+fn setup_event_actions(
+    config: &Config,
+    run: &setup::choices::Run,
+    event: &setup::Event,
+) -> (Vec<SettingsAction>, bool) {
+    use setup::choices::actions_for;
+    match event {
+        setup::Event::Apply(c) => (actions_for(config, &run.base, c), false),
+        setup::Event::Lang(l) => (vec![SettingsAction::Lang(*l)], false),
+        setup::Event::Close => (actions_for(config, &run.base, &run.base.choices), true),
+        setup::Event::Finish => (Vec::new(), true),
+    }
+}
+
+/// The notch's bottom edge, px: the window's top plus the resting shape's
+/// bottom at `scale`.
+fn notch_bottom(origin_y: i32, rest: ShapeRect, scale: f32) -> i32 {
+    origin_y + ((rest.y + rest.h) * scale).round() as i32
 }
 
 /// Opens the setup window, or brings the open one forward (the first open's
 /// run and choices stay). Outside `with_app`: creating and focusing a window
-/// sends messages. A new first run shows in the Windows display language.
+/// sends messages.
 fn open_setup(hwnd: HWND, first_run: bool) {
     let Some(args) = with_app(|app| {
-        let fresh = app.setup_run.is_none();
-        let run = setup::choices::start(app.setup_run.take(), &app.config, first_run);
-        let lang = setup::system_lang();
-        if fresh && run.first_run && lang != app.config.language {
-            app.on_settings_action(SettingsAction::Lang(lang));
-        }
+        let run = setup_run_for(app.setup_run.take(), &app.config, first_run);
         let args = app.setup_args(&run);
         app.setup_run = Some(run);
         args
@@ -13016,9 +13062,77 @@ mod tests {
     use crate::ui::geometry::{LYRIC_RESIZE_MS, lyric_shape, lyric_width};
 
     #[test]
-    fn deliver_order_for_a_first_run_finish() {
-        assert_eq!(end_actions(true), (true, true, true));
-        assert_eq!(end_actions(false), (false, false, false));
+    fn start_flags_cases() {
+        use crate::config::Loaded;
+        assert_eq!(start_flags(false, Loaded::Fresh), (true, false));
+        // Quit or crash mid first-run: the setup again.
+        assert_eq!(start_flags(false, Loaded::File), (true, false));
+        // A corrupt file: no setup, the old hint.
+        assert_eq!(start_flags(false, Loaded::Corrupt), (false, true));
+        assert_eq!(start_flags(true, Loaded::File), (false, false));
+        assert_eq!(start_flags(true, Loaded::Corrupt), (false, false));
+    }
+
+    #[test]
+    fn first_run_lang_only_on_a_fresh_first_run() {
+        use crate::i18n::Lang;
+        assert_eq!(first_run_lang(true, true, Lang::En, Lang::Id), Some(Lang::En));
+        assert_eq!(first_run_lang(true, true, Lang::Id, Lang::Id), None);
+        // A restart mid first-run keeps the language picked before it.
+        assert_eq!(first_run_lang(false, true, Lang::En, Lang::Id), None);
+        assert_eq!(first_run_lang(true, false, Lang::En, Lang::Id), None);
+    }
+
+    /// A first run restarted with half-made picks on disk: closing goes back
+    /// to the fresh layout, not to those picks. A run again goes back to
+    /// the config at open.
+    #[test]
+    fn setup_close_on_a_first_run_restores_the_fresh_layout() {
+        use crate::config::OpenMode;
+        let fresh = Config::fresh();
+        let mut half = Config::fresh();
+        half.style = if fresh.style == Style::Notch { Style::Pill } else { Style::Notch };
+        half.open_mode = OpenMode::Click;
+        let run = setup_run_for(None, &half, true);
+        let (actions, ends) = setup_event_actions(&half, &run, &setup::Event::Close);
+        assert!(ends);
+        let base = setup::choices::Base::of(&fresh);
+        assert_eq!(actions, setup::choices::actions_for(&half, &base, &base.choices));
+        assert!(actions.contains(&SettingsAction::Style(fresh.style)), "{actions:?}");
+        assert!(actions.contains(&SettingsAction::OpenMode(fresh.open_mode)), "{actions:?}");
+
+        let again = setup_run_for(None, &half, false);
+        assert_eq!(setup_event_actions(&half, &again, &setup::Event::Close), (vec![], true));
+        // An open run keeps its first snapshot.
+        let kept = setup_run_for(Some(again), &fresh, true);
+        assert!(!kept.first_run);
+    }
+
+    #[test]
+    fn setup_events_turn_into_settings_actions() {
+        use crate::i18n::Lang;
+        let config = Config::fresh();
+        let run = setup_run_for(None, &config, true);
+        assert_eq!(
+            setup_event_actions(&config, &run, &setup::Event::Lang(Lang::En)),
+            (vec![SettingsAction::Lang(Lang::En)], false)
+        );
+        assert_eq!(setup_event_actions(&config, &run, &setup::Event::Finish), (vec![], true));
+        let mut picks = setup::choices::Choices::vale();
+        picks.mascot = None;
+        let (actions, ends) = setup_event_actions(&config, &run, &setup::Event::Apply(picks));
+        assert!(!ends);
+        assert!(!actions.is_empty());
+        assert!(!actions.iter().any(|a| matches!(a, SettingsAction::Lang(_))), "{actions:?}");
+    }
+
+    #[test]
+    fn notch_bottom_is_the_rest_shape_bottom_in_px() {
+        let rest = ShapeRect { x: 0.0, y: 0.0, w: 190.0, h: 34.0, radius: 0.0 };
+        assert_eq!(notch_bottom(0, rest, 1.0), 34);
+        assert_eq!(notch_bottom(-1080, rest, 1.5), -1029);
+        let low = ShapeRect { y: 4.0, ..rest };
+        assert_eq!(notch_bottom(100, low, 1.25), 100 + 48);
     }
 
     #[test]
