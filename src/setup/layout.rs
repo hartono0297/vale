@@ -202,7 +202,7 @@ fn step_of(screen: Screen) -> Option<Step> {
 }
 
 struct Builder<'a> {
-    measure: &'a dyn Fn(&str, f32) -> f32,
+    measure: &'a dyn Fn(&str, f32, bool) -> f32,
     lang: Lang,
     l: Layout,
 }
@@ -214,12 +214,12 @@ impl Builder<'_> {
 
     /// `s` split into lines no wider than `w` (a word wider than `w` gets a
     /// line of its own).
-    fn wrap(&self, s: &str, size: f32, w: f32) -> Vec<String> {
+    fn wrap(&self, s: &str, size: f32, bold: bool, w: f32) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
         let mut cur = String::new();
         for word in s.split_whitespace() {
             let next = if cur.is_empty() { word.to_owned() } else { format!("{cur} {word}") };
-            if !cur.is_empty() && (self.measure)(&next, size) > w {
+            if !cur.is_empty() && (self.measure)(&next, size, bold) > w {
                 lines.push(std::mem::replace(&mut cur, word.to_owned()));
             } else {
                 cur = next;
@@ -246,7 +246,7 @@ impl Builder<'_> {
     fn para(&mut self, x: f32, y: f32, w: f32, s: &str, size: f32, bold: bool, ink: Ink, center: bool) -> f32 {
         let h = line_h(size);
         let mut y = y;
-        for line in self.wrap(s, size, w) {
+        for line in self.wrap(s, size, bold, w) {
             self.line(Rect { x, y, w, h }, &line, size, bold, ink, center);
             y += h;
         }
@@ -254,8 +254,8 @@ impl Builder<'_> {
     }
 
     /// The height `s` takes wrapped into `w`.
-    fn para_h(&self, s: &str, size: f32, w: f32) -> f32 {
-        self.wrap(s, size, w).len() as f32 * line_h(size)
+    fn para_h(&self, s: &str, size: f32, bold: bool, w: f32) -> f32 {
+        self.wrap(s, size, bold, w).len() as f32 * line_h(size)
     }
 
     fn hit(&mut self, hit: Hit, r: Rect) {
@@ -267,7 +267,7 @@ impl Builder<'_> {
         let h = line_h(13.0);
         self.line(Rect { x: 16.0, y: (TITLE_H - h) / 2.0, w: 200.0, h }, name, 13.0, true, Ink::Text, false);
         let close = Rect { x: WIN_W - 8.0 - 40.0, y: 4.0, w: 40.0, h: 36.0 };
-        let seg_w = ["ID", "EN"].iter().map(|t| (self.measure)(t, 13.0)).fold(0.0, f32::max) + 20.0;
+        let seg_w = ["ID", "EN"].iter().map(|t| (self.measure)(t, 13.0, true)).fold(0.0, f32::max) + 20.0;
         let seg = Rect { x: close.x - 8.0 - (2.0 * seg_w + 4.0), y: 4.0, w: 2.0 * seg_w + 4.0, h: 36.0 };
         self.l.seg = seg;
         for (i, (lang, label)) in [(Lang::Id, "ID"), (Lang::En, "EN")].into_iter().enumerate() {
@@ -300,7 +300,7 @@ impl Builder<'_> {
         for (hit, key) in buttons.iter().rev() {
             let label = self.tr(*key);
             let pad = if *hit == Hit::SkipRest { 8.0 } else { 18.0 };
-            let w = ((self.measure)(label, 14.0) + 2.0 * pad).max(64.0);
+            let w = ((self.measure)(label, 14.0, true) + 2.0 * pad).max(64.0);
             let r = Rect { x: right - w, y, w, h: BUTTON_H };
             rects.push((*hit, r, label));
             right = r.x - 8.0;
@@ -344,15 +344,15 @@ impl Builder<'_> {
         for (hit, title, desc) in cards {
             let (x, text_w) = (PAD + 18.0, CONTENT_W - 36.0 - 30.0);
             let title_h = line_h(18.0);
-            let h = 16.0 + title_h + 2.0 + self.para_h(self.tr(desc), 14.0, text_w) + 16.0;
+            let h = 16.0 + title_h + 2.0 + self.para_h(self.tr(desc), 14.0, false, text_w) + 16.0;
             let card = Rect { x: PAD, y, w: CONTENT_W, h };
             let title = self.tr(title);
             self.line(Rect { x, y: y + 16.0, w: text_w, h: title_h }, title, 18.0, true, Ink::Text, false);
             if hit == Hit::Vale {
                 let tag = self.tr(Key::SetupRecommended);
-                let tx = x + (self.measure)(title, 18.0) + 8.0;
+                let tx = x + (self.measure)(title, 18.0, true) + 8.0;
                 let th = line_h(12.0);
-                let tw = (self.measure)(tag, 12.0);
+                let tw = (self.measure)(tag, 12.0, true);
                 self.line(Rect { x: tx, y: y + 16.0 + (title_h - th) / 2.0, w: tw, h: th }, tag, 12.0, true, Ink::Accent, false);
             }
             self.para(x, y + 16.0 + title_h + 2.0, text_w, self.tr(desc), 14.0, false, Ink::Sec, false);
@@ -369,7 +369,7 @@ impl Builder<'_> {
         let tiles = [(Style::Notch, Key::SetupNotchDesc), (Style::Pill, Key::SetupPillDesc)];
         let desc_h = tiles
             .iter()
-            .map(|(_, d)| self.para_h(self.tr(*d), 13.0, w - 24.0))
+            .map(|(_, d)| self.para_h(self.tr(*d), 13.0, false, w - 24.0))
             .fold(0.0, f32::max);
         let h = 12.0 + 70.0 + 8.0 + line_h(15.0) + 2.0 + desc_h + 12.0;
         for (i, (style, desc)) in tiles.into_iter().enumerate() {
@@ -390,7 +390,7 @@ impl Builder<'_> {
         let w = (CONTENT_W - 4.0 * 10.0) / 5.0;
         let name_h = MASCOTS
             .iter()
-            .map(|m| self.para_h(self.tr(mascot_key(*m)), 14.0, w - 12.0))
+            .map(|m| self.para_h(self.tr(mascot_key(*m)), 14.0, true, w - 12.0))
             .fold(0.0, f32::max);
         let h = 12.0 + 44.0 + 8.0 + name_h + 12.0;
         for (i, m) in MASCOTS.into_iter().enumerate() {
@@ -437,7 +437,7 @@ impl Builder<'_> {
         let text_w = WIN_W - PAD - 14.0 - text_x;
         for o in OPENS {
             let (name, desc) = open_keys(o);
-            let h = 12.0 + line_h(15.0) + self.para_h(self.tr(desc), 13.0, text_w) + 12.0;
+            let h = 12.0 + line_h(15.0) + self.para_h(self.tr(desc), 13.0, false, text_w) + 12.0;
             let r = Rect { x: PAD, y, w: CONTENT_W, h };
             self.l.icons.push((Hit::Open(o), Rect { x: PAD + 14.0, y: y + (h - 18.0) / 2.0, w: 18.0, h: 18.0 }));
             self.line(Rect { x: text_x, y: y + 12.0, w: text_w, h: line_h(15.0) }, self.tr(name), 15.0, true, Ink::Text, false);
@@ -463,7 +463,7 @@ impl Builder<'_> {
         ];
         let label_w = rows
             .iter()
-            .map(|(k, _)| (self.measure)(self.tr(*k), 14.0))
+            .map(|(k, _)| (self.measure)(self.tr(*k), 14.0, false))
             .fold(0.0, f32::max);
         let rh = line_h(14.0);
         let panel = Rect { x: PAD, y, w: CONTENT_W, h: 12.0 + 5.0 * rh + 4.0 * 4.0 + 12.0 };
@@ -491,8 +491,9 @@ impl Builder<'_> {
 }
 
 /// Everything on `s.screen`: hits in Tab order, wrapped text and what the
-/// painter draws around them. `measure` is a string's width at a font size.
-pub fn layout(s: &State, measure: &dyn Fn(&str, f32) -> f32) -> Layout {
+/// painter draws around them. `measure(text, size, bold)` is a string's
+/// width in dip at a font size and weight.
+pub fn layout(s: &State, measure: &dyn Fn(&str, f32, bool) -> f32) -> Layout {
     let mut b = Builder {
         measure,
         lang: s.lang,
@@ -533,8 +534,10 @@ pub fn click(s: &State, hit: Hit) -> (State, Vec<Event>) {
     let apply = |n: &mut State, events: &mut Vec<Event>| events.push(Event::Apply(n.choices.clone()));
     match hit {
         Hit::Lang(l) => {
-            n.lang = l;
-            events.push(Event::Lang(l));
+            if l != s.lang {
+                n.lang = l;
+                events.push(Event::Lang(l));
+            }
         }
         Hit::Close => events.push(Event::Close),
         Hit::Start => events.push(Event::Finish),
@@ -673,8 +676,9 @@ mod tests {
     use crate::theme::Mascot;
     use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_TAB};
 
-    fn measure(t: &str, size: f32) -> f32 {
-        t.chars().count() as f32 * size * 0.55
+    /// About DM Sans: bold is 6% wider.
+    fn measure(t: &str, size: f32, bold: bool) -> f32 {
+        t.chars().count() as f32 * size * 0.55 * if bold { 1.06 } else { 1.0 }
     }
 
     fn state(screen: Screen) -> State {
@@ -782,18 +786,65 @@ mod tests {
                         assert!(apart, "{screen:?} {lang:?} {a:?} overlaps {b:?}");
                     }
                 }
-                // Body text never runs into the footer.
                 for t in &l.texts {
-                    let r = t.rect;
-                    assert!(
-                        r.bottom() <= FOOT_Y || r.y >= FOOT_Y,
-                        "{screen:?} {lang:?} {:?} {r:?}",
-                        t.text
-                    );
-                    assert!(r.x >= 0.0 && r.right() <= WIN_W, "{:?} {r:?}", t.text);
+                    assert!(t.rect.x >= 0.0 && t.rect.right() <= WIN_W, "{:?} {:?}", t.text, t.rect);
                 }
+                body_fits(&l, &format!("{screen:?} {lang:?}"));
             }
         }
+    }
+
+    fn is_footer(hit: Hit) -> bool {
+        matches!(hit, Hit::SkipRest | Hit::Back | Hit::Next | Hit::Change | Hit::Start)
+    }
+
+    /// Every hit and text outside the footer buttons ends above the footer.
+    fn body_fits(l: &Layout, what: &str) {
+        let footer: Vec<Rect> = l.hits.iter().filter(|(h, _)| is_footer(*h)).map(|(_, r)| *r).collect();
+        let inside = |r: Rect, f: &Rect| r.x >= f.x && r.y >= f.y && r.right() <= f.right() && r.bottom() <= f.bottom();
+        for (hit, r) in l.hits.iter().filter(|(h, _)| !is_footer(*h)) {
+            assert!(r.bottom() <= FOOT_Y, "{what} {hit:?} {r:?}");
+        }
+        for t in &l.texts {
+            if !footer.iter().any(|f| inside(t.rect, f)) {
+                assert!(t.rect.bottom() <= FOOT_Y, "{what} {:?} {:?}", t.text, t.rect);
+            }
+        }
+    }
+
+    #[test]
+    fn every_screen_fits_a_wider_font() {
+        let wide = |t: &str, size: f32, bold: bool| measure(t, size, bold) / 0.55 * 0.7;
+        for screen in SCREENS {
+            for lang in [Lang::Id, Lang::En] {
+                let s = State { lang, ..state(screen) };
+                body_fits(&layout(&s, &wide), &format!("{screen:?} {lang:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_recommended_tag_clears_its_bold_title() {
+        for lang in [Lang::Id, Lang::En] {
+            let l = lay(&State { lang, ..state(Screen::Welcome) });
+            let find = |key: Key| l.texts.iter().find(|t| t.text == text(lang, key)).expect("drawn");
+            let (title, tag) = (find(Key::SetupValeTitle), find(Key::SetupRecommended));
+            assert!(title.bold);
+            let title_end = title.rect.x + measure(&title.text, title.size, true);
+            assert!(tag.rect.x >= title_end + 8.0 - 0.01, "{lang:?} {} vs {title_end}", tag.rect.x);
+            assert!(tag.rect.x + measure(&tag.text, tag.size, tag.bold) <= rect(&l, Hit::Vale).right());
+        }
+    }
+
+    #[test]
+    fn the_active_language_is_not_sent_again() {
+        let s = state(Screen::Welcome);
+        let (same, events) = click(&s, Hit::Lang(Lang::Id));
+        assert_eq!(same, s);
+        assert!(events.is_empty());
+        let (en, events) = click(&s, Hit::Lang(Lang::En));
+        assert_eq!(en.lang, Lang::En);
+        assert_eq!(events, vec![Event::Lang(Lang::En)]);
     }
 
     #[test]
