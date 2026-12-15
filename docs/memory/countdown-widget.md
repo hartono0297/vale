@@ -1,6 +1,6 @@
 ---
 tags: [feature, widgets, countdown, win32, decision, gotcha]
-date: 2026-12-13
+date: 2026-12-15
 ---
 
 # Countdown widget ("Hitung mundur")
@@ -34,6 +34,10 @@ Galeri ([[settings-structure]]). Spec
   countdown settings page yet.
 - **Snapping is one-way:** cards snap to notes and other cards, notes do not
   snap to cards.
+- **No card menu while its editor is open:** a right click or "···" on the
+  card whose editor is open does nothing (the menu would take the foreground
+  and close the editor as Batal, losing a (+) card). On another card it is
+  still Batal.
 
 ## Gotchas found in review
 
@@ -63,9 +67,6 @@ Galeri ([[settings-structure]]). Spec
 
 - Shipped in 5.10.0 (2026-12-14): the What's new entry and the
   `countdowns.json` row on the privacy page went out with it.
-- By the spec's "a click elsewhere is Batal": a right click on a card whose
-  editor is open closes the editor as Batal, so a just-made (+) card vanishes.
-  The owner may want this changed.
 - Hand checks not done: drag and snap with a real mouse, the editor with a real
   keyboard, IME and touchpad, Win+D, a fullscreen app over a pinned card, a
   notice at a real target time, a restart across a target, unplugging a

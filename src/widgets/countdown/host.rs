@@ -1404,14 +1404,19 @@ fn left_up(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
+/// `(lang, pinned, armed)` for the menu of card `hwnd`; none when it is not a
+/// card or its editor is open (`lifted`).
+fn menu_state(s: &State, hwnd: HWND) -> Option<(Lang, bool, bool)> {
+    let c = &s.cards[idx_of(s, hwnd)?];
+    (!c.lifted).then_some((s.lang, c.c.pinned, c.armed))
+}
+
 /// The "···" menu (also the right click) at `at`: Ubah..., Sematkan di
 /// atas jendela (checked when pinned), Hapus (armed: "Klik lagi untuk hapus").
+/// Not on a card whose editor is open: the menu takes the foreground, which
+/// would close the editor as Batal.
 fn menu(hwnd: HWND, at: POINT) {
-    let Some((lang, pinned, armed)) = with(|s| {
-        let c = &s.cards[idx_of(s, hwnd)?];
-        Some((s.lang, c.c.pinned, c.armed))
-    })
-    .flatten() else {
+    let Some((lang, pinned, armed)) = with(|s| menu_state(s, hwnd)).flatten() else {
         return;
     };
     let h = |k: Key| HSTRING::from(text(lang, k));
@@ -1711,6 +1716,21 @@ mod tests {
         assert_eq!(host.drain(), vec![CountdownEvent::Delete { id: "c1".into() }]);
         menu_command(hwnd, CMD_EDIT);
         assert_eq!(host.drain(), vec![CountdownEvent::Edit { id: "c1".into() }]);
+        host.shutdown();
+    }
+
+    #[test]
+    fn no_menu_on_the_card_whose_editor_is_open() {
+        let displays = vec![display("A", 0, true, 96)];
+        let cards = vec![(card("c1", "A", 24.0, 48.0), label("12"))];
+        let mut host = CountdownHost::new(HWND::default());
+        host.sync(&ctx(&cards, &displays));
+        let hwnd = with(|s| s.cards[0].hwnd).unwrap();
+        assert!(with(|s| menu_state(s, hwnd)).flatten().is_some());
+        host.lift("c1", true);
+        assert!(with(|s| menu_state(s, hwnd)).flatten().is_none(), "editor open: no menu");
+        host.lift("c1", false);
+        assert!(with(|s| menu_state(s, hwnd)).flatten().is_some(), "editor closed: menu again");
         host.shutdown();
     }
 

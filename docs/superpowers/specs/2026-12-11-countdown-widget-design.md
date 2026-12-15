@@ -128,8 +128,9 @@ dark surface:
   steps) under it. Off is the default.
 - **Warna**: six round swatches.
 - **Batal** and **Simpan**. Enter is Simpan, Esc and a click elsewhere are
-  Batal. Simpan is always enabled: a past date is allowed (the card then says
-  "N hari lewat").
+  Batal (a right click or ··· on the card being edited does nothing, see
+  `2026-12-15-countdown-rclick-while-editing-design.md`). Simpan is always
+  enabled: a past date is allowed (the card then says "N hari lewat").
 - An empty title saves as "Hitung mundur".
 
 ### Making a countdown
