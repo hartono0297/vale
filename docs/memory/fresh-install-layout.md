@@ -34,7 +34,9 @@ would hand a broken-file user a new layout, so the new layout is a separate
 whitespace-only or BOM-only `config.json` gives `Config::fresh()`; a corrupt or
 unreadable file still gives `Config::default()`.
 There is no "first run" flag: once saved, it is an ordinary config. [[whats-new]]
-stays silent on a fresh install.
+stays silent on a fresh install. Since 2026-12-15 `config::load_with_kind`
+also tells a missing file from a saved or corrupt one, and a first run opens the
+setup window ([[first-run-setup]]); its "Vale's setup" is this fresh layout.
 
 ## The startup page
 

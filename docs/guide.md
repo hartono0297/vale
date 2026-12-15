@@ -25,7 +25,7 @@ The script downloads the latest [release](https://github.com/hartono0297/vale/re
   This removes the island's Claude Code hooks, autostart, shortcut and program folder. Your data stays; run `$env:DI_PURGE = '1'` first to delete it too.
 - **SmartScreen:** the exe is not code-signed. If Windows warns about a downloaded exe, choose *More info → Run anyway*.
 
-On first run, Windows asks for access to your notifications: allow it.
+On first run, a short *Setup Vale* window opens: take Vale's setup in one click, or pick the shape, mascot, features and how the panel opens in four steps (each shows live on the notch; the close button puts it back as it was). Run it again from the tray (*Run setup again…*) or Settings → General → *First-run setup*. Then Windows asks for access to your notifications: allow it.
 
 ## Features
 

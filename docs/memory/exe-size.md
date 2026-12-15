@@ -567,3 +567,16 @@ No new crate or `windows` feature.
 | bb2fe29 (after the merge) | 6,721,536 (+73,216, +71.5 KiB, +1.10 %) |
 
 No new crate or `windows` feature.
+
+## First-run setup (2026-12-15)
+
+`cargo build --release --locked` by the final reviewer on the branch at f1aaccf
+(before the last small fixes), [[first-run-setup]]; main was not rebuilt, so the
+base is the Kaca entry above:
+
+| Build | Bytes |
+|---|---|
+| bb2fe29 (Kaca merge) | 6,721,536 |
+| f1aaccf (setup branch) | 6,779,392 (+57,856, +56.5 KiB, +0.86 %) |
+
+No new crate or `windows` feature.

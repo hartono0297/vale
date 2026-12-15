@@ -17,7 +17,7 @@ integrasi, about / tentang. The window opens on Umum.
 
 | Section | Cards (eyebrow titles) |
 |---|---|
-| Umum | **Dasar**: Bahasa, Jalan saat Windows mulai (2 rows since the search hotkey moved to Tombol pintas). **Peringatan**: Baterai (off on a PC without one), Disk, RAM, Popup Windows with "Buka petunjuk" |
+| Umum | **Dasar**: Bahasa, Jalan saat Windows mulai (2 rows since the search hotkey moved to Tombol pintas), Setup awal with a **Jalankan** button (2026-12-15, [[first-run-setup]]). **Peringatan**: Baterai (off on a PC without one), Disk, RAM, Popup Windows with "Buka petunjuk" |
 | Tampilan | the preview; **Island**: Gaya island, Warna aksen, Warna dasar (swatches), Font (DM Sans or JetBrains Mono, [[ui-font-option]]), Jam saat kosong, Equalizer ikut irama ([[eq-follow-audio]]). **Notch**: Monitor (the first row: "Tandai" button, a map of the screens, a radio list, [[notch-monitor]]), Lebar, Tinggi, Ukuran bawaan, Isi notch (Solid / Tembus), Opasitas. **Jendela**: Mode jendela |
 | Maskot (was Kucing, 2026-11-13) | the preview (the chosen mascot about 64 px on the resolved surface, the idle notch at real size with the clock, chips Diam / Senang / Kedip / Tidur / Menyapa); **Maskot**: Maskot di notch, the three mascot tiles (Kucing, Falk, Gurita), Warna (the chosen mascot's coats), "Latar: <name>" with "Ubah", Aksesori tiles (ten, rows of at most five when they do not fit; [[maskot-falk-gurita]]); **Gerak**: Animasi, Tidur setelah, Ikuti kursor, Joget ikut musik ([[cat-dances-to-music]]), Mengecil jadi mata; **Sapaan**: the toggle (one key, `CatGreeting`, with `MorningGreetingDesc` under it) and one read-only line of the five periods, built from `greeting.rs` (`DayPeriod::ALL`, `hours()`) and `i18n::greeting_title` by `i18n::greeting_periods_line`, so the hours cannot drift from `period_at` ([[greeting-periods]]) |
 | Panel | **Perilaku**: Mode buka, Di belakang jendela. **Halaman panel**, **Pintasan**, **Tersedia** (the lists and the own-tile form, [[panel-pages]], [[shortcut-tiles]]) |
@@ -76,7 +76,8 @@ needs no viewport at all (`scroll_max` is 0 and the scrollbar goes).
 Only a section that overflows gets a viewport. Tampilan, Kucing, Panel,
 Clipboard, Tombol pintas and Fitur always do, and Tentang too since the
 "Pindah ke PC lain" card (2026-11-13, about 50 px past the margin at 720x520);
-Umum and Integrasi never. Umum used to fit the 520 px window to the pixel and trim its gaps when
+Integrasi never. Umum scrolls since the Setup awal row (2026-12-15): 12 px
+past the margin at 720x520, so `SCROLLING` has eight sections. Umum used to fit the 520 px window to the pixel and trim its gaps when
 the search-hotkey label wrapped (`UMUM_TRIM_*`, `LABEL_LINE_H`); with that row
 gone to Tombol pintas it is 2 + 4 rows and never wraps, so all that logic was
 deleted. Tombol pintas is one card of a 48 px header and seven rows (the lyrics card row and the sticky note row, 2026-11-04): 10 px past the margin at 720x520, so it scrolls there since the seventh row (and not in a taller window).

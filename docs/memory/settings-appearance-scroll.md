@@ -52,7 +52,8 @@ cat moved to its own page (Kucing), the lists and Mode buka to Panel, and
 Tampilan is the preview plus three titled cards (Island, Notch, Jendela); it
 still scrolls (the preview, 4 + 5 + 1 rows, three eyebrows). The sections that
 scroll are now Tampilan, Kucing, Panel, Clipboard and Fitur; Umum fits to the
-pixel (one extra line when its search-hotkey label wraps) and Integrasi and
+pixel (one extra line when its search-hotkey label wraps; it scrolls 12 px
+since the Setup awal row, 2026-12-15, [[first-run-setup]]) and Integrasi and
 Tentang never scroll. The rest of this note describes how the first scrolling
 section worked; the section list, "Bata's four rows" (now the Kucing page's
 Gerak card, Animasi / Tidur setelah / Ikuti kursor / Mengecil jadi mata) and
