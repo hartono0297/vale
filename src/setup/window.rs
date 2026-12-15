@@ -33,10 +33,12 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromRect, PAINTSTRUCT, ScreenToClient,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
     VK_SHIFT,
@@ -45,18 +47,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, HTCAPTION,
     HTCLIENT, IDC_ARROW, IsIconic, LoadCursorW, LoadIconW, RegisterClassExW,
     SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW, ShowWindow, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    SetWindowTextW, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT,
     WM_SIZE, WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
 };
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
-use super::layout::{self, FOOT_Y, Hit, Ink, Layout, Rect, Screen, State, TITLE_H, WIN_W};
-use super::{Event, OpenArgs, place, post_event};
+use super::layout::{self, FOOT_Y, Hit, Ink, Layout, Rect, Screen, State, TITLE_H, WIN_H, WIN_W};
+use super::{Event, OpenArgs, effective_dpi, place, post_event};
 use crate::config::UiFont;
 use crate::i18n::{Key, text};
-use crate::theme::{CatAccessory, Coat, Surface, WindowPalette};
+use crate::theme::{CatAccessory, Coat, Mascot, Surface, WindowPalette};
+use crate::ui::settings_controls::{mix, primary_fill, tag_colors};
+use crate::ui::settings_window::Rc;
 use crate::ui::cat_style::CatLook;
 use crate::ui::fonts::{Face, Role};
 use crate::ui::robot::{Expr, Pose, RobotPainter};
@@ -170,9 +174,12 @@ struct Win {
     dash: ID2D1StrokeStyle,
     target: Option<Target>,
     p: WindowPalette,
-    /// The island's fill: the shape pictures and the tip badges.
-    island_rgb: u32,
+    /// The island's surface and the mascots' coats: the island's fill for
+    /// the shape pictures and the tip badges follows the mascot picked.
+    surface: Surface,
     look: CatLook,
+    /// Frames lost in a row (`paint` retries a few times).
+    lost: u8,
     /// `TrackMouseEvent` is armed for the next `WM_MOUSELEAVE`.
     tracking: bool,
 }
@@ -339,19 +346,20 @@ impl Win {
             island: args.island,
             layout,
             state,
-            dpi: unsafe { GetDpiForWindow(hwnd) }.max(96),
+            dpi: effective_dpi(args.area, args.dpi),
             robot: RobotPainter::new(&d2d).ok()?,
             fonts,
             d2d,
             dash,
             target: None,
             p,
-            island_rgb: args.surface.resolve(coat_of(args.look), true).rgb(),
+            surface: args.surface,
             look: CatLook {
                 accessory: CatAccessory::None,
                 ..args.look
             },
             tracking: false,
+            lost: 0,
         })
     }
 
@@ -447,19 +455,24 @@ impl Win {
         y < TITLE_H && layout::hit_at(&self.layout, x, y).is_none()
     }
 
+    /// On a monitor of `dpi`: the window keeps fitting its work area (the
+    /// same cap as `place`), near where Windows suggests.
     fn set_dpi(&mut self, dpi: u32, suggested: &RECT) {
-        self.dpi = dpi.max(96);
+        let work = unsafe {
+            let monitor = MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(monitor, &mut info);
+            info.rcWork
+        };
+        let area = Rc { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
+        self.dpi = effective_dpi(area, dpi);
         self.target = None;
+        let px = |dip: f32| (dip * self.dpi as f32 / 96.0).round() as i32;
+        let (w, h) = (px(WIN_W), px(WIN_H));
+        let left = suggested.left.min(area.right - w).max(area.left);
+        let top = suggested.top.min(area.bottom - h).max(area.top);
         unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                None,
-                suggested.left,
-                suggested.top,
-                suggested.right - suggested.left,
-                suggested.bottom - suggested.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            let _ = SetWindowPos(self.hwnd, None, left, top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
@@ -519,8 +532,17 @@ impl Win {
             rt.Clear(Some(&color(self.p.card, 1.0)));
         }
         painter.frame();
-        if unsafe { rt.EndDraw(None, None) }.is_err() {
-            self.target = None;
+        if unsafe { rt.EndDraw(None, None) }.is_ok() {
+            self.lost = 0;
+            return;
+        }
+        // Made again on the next paint, a few times in a row at most.
+        self.target = None;
+        if self.lost < 3 {
+            self.lost += 1;
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
         }
     }
 }
@@ -546,6 +568,34 @@ fn radius(hit: Hit) -> f32 {
         Hit::Shape(_) | Hit::Mascot(_) | Hit::Open(_) => 10.0,
         Hit::Feature(_) | Hit::SkipRest | Hit::Back | Hit::Next | Hit::Change | Hit::Start => 8.0,
     }
+}
+
+/// A primary button's fill: Settings' (`primary_fill`), a step toward the
+/// text on hover and two when pressed, so its label stays at 4.5:1.
+fn primary(p: &WindowPalette, hover: bool, pressed: bool) -> u32 {
+    let base = primary_fill(p);
+    match (hover, pressed) {
+        (true, true) => mix(base, p.text, 0.2),
+        (true, false) => mix(base, p.text, 0.1),
+        _ => base,
+    }
+}
+
+fn ink_rgb(p: &WindowPalette, ink: Ink) -> u32 {
+    match ink {
+        Ink::Text => p.text,
+        Ink::Sec => p.secondary,
+        Ink::Tag => tag_colors(p).0,
+        Ink::OnAccent => p.on_accent,
+        Ink::OnIsland => ISLAND_TEXT,
+    }
+}
+
+/// The island's fill for the mascot picked (`None`: no mascot), in its coat
+/// from `look`.
+fn island_rgb(surface: Surface, look: CatLook, mascot: Option<Mascot>) -> u32 {
+    let look = CatLook { mascot: mascot.unwrap_or(look.mascot), ..look };
+    surface.resolve(coat_of(look), mascot.is_some()).rgb()
 }
 
 struct Painter<'a> {
@@ -595,15 +645,8 @@ impl Painter<'_> {
         };
     }
 
-    fn ink(&self, ink: Ink) -> u32 {
-        let p = &self.win.p;
-        match ink {
-            Ink::Text => p.text,
-            Ink::Sec => p.secondary,
-            Ink::Accent => p.accent,
-            Ink::OnAccent => p.on_accent,
-            Ink::OnIsland => ISLAND_TEXT,
-        }
+    fn island(&self) -> u32 {
+        island_rgb(self.win.surface, self.win.look, self.win.state.choices.mascot)
     }
 
     fn frame(&self) {
@@ -620,7 +663,12 @@ impl Painter<'_> {
             self.fill(*r, r.h / 2.0, if *on { p.accent } else { p.button_hover }, 1.0);
         }
         for b in &l.badges {
-            self.fill(*b, 7.0, w.island_rgb, 1.0);
+            self.fill(*b, 7.0, self.island(), 1.0);
+            // On a dark card the island's fill nearly vanishes: a hairline.
+            if !p.light {
+                self.set_rgba(p.border);
+                self.outline(*b, 7.0, 1.0);
+            }
         }
         for (hit, r) in &l.hits {
             self.hit(*hit, *r, s);
@@ -695,12 +743,7 @@ impl Painter<'_> {
                 self.set_rgba(p.border);
                 self.outline(r, rad, 1.0);
             }
-            Hit::Next | Hit::Start => {
-                self.fill(r, rad, p.accent, 1.0);
-                if hover {
-                    self.fill(r, rad, 0x000000, if pressed { 0.22 } else { 0.12 });
-                }
-            }
+            Hit::Next | Hit::Start => self.fill(r, rad, primary(p, hover, pressed), 1.0),
             Hit::Back | Hit::Change => {
                 self.fill(r, rad, if hover { p.button_hover } else { p.button }, 1.0);
             }
@@ -724,7 +767,7 @@ impl Painter<'_> {
                 self.fill(r, 6.0, WALL, 1.0);
                 let (w, h) = (96.0, 22.0);
                 let x = cx - w / 2.0;
-                self.set(self.win.island_rgb, 1.0);
+                self.set(self.island(), 1.0);
                 match style {
                     crate::config::Style::Notch => unsafe {
                         // Only the bottom corners round: the top ones go
@@ -788,7 +831,7 @@ impl Painter<'_> {
                 let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             }
         }
-        self.set(self.ink(t.ink), 1.0);
+        self.set(ink_rgb(&self.win.p, t.ink), 1.0);
         unsafe {
             self.rt.DrawTextLayout(
                 Vector2::new(t.rect.x, t.rect.y),
@@ -846,6 +889,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_MOUSEMOVE => {
             let (x, y) = lparam_xy(lparam);
             with(|w| w.pointer_move(x, y));
+            return LRESULT(0);
+        }
+        // A press cut short (Alt+Tab, the Win key) shows no longer.
+        WM_CAPTURECHANGED => {
+            with(|w| w.set_state(State { pressed: None, ..w.state.clone() }));
             return LRESULT(0);
         }
         WM_MOUSELEAVE => {
@@ -941,9 +989,7 @@ fn footer_numbers(fonts: &Fonts) -> Vec<(Screen, crate::i18n::Lang, f32, f32, f3
 /// It first prints the footer numbers measured with the real font.
 #[cfg(debug_assertions)]
 pub fn run_demo(args: &[String]) {
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
-    };
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, GetMessageW, MSG, TranslateMessage,
@@ -1024,6 +1070,67 @@ pub fn run_demo(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::{Accent, WindowTheme, window_for};
+    use crate::widgets::sticky::contrast;
+
+    /// `rgba` (`0xRRGGBBAA`) over the opaque `base`.
+    fn over(base: u32, rgba: u32) -> u32 {
+        mix(base, rgba >> 8, (rgba & 0xFF) as f32 / 255.0)
+    }
+
+    /// Every label on what it sits on reaches 4.5:1 for every accent, in
+    /// light, warm dark and Terminal dark: the primary buttons at rest,
+    /// hovered and pressed, the tag on the Vale card at rest, hovered and
+    /// pressed, ID | EN on the track, a tile's text on its hover and its
+    /// selection, the summary labels on their panel.
+    #[test]
+    fn setup_colours_read_in_every_window() {
+        for accent in Accent::ALL {
+            for (surface, mode) in [
+                (Surface::Espresso, WindowTheme::Light),
+                (Surface::Espresso, WindowTheme::Dark),
+                (Surface::Terminal, WindowTheme::Dark),
+            ] {
+                let p = window_for(*accent, surface, mode, false);
+                let what = format!("{accent:?} {surface:?} {mode:?}");
+                let selection = over(p.card, p.selection);
+                let pairs = [
+                    ("primary", Ink::OnAccent, primary(&p, false, false)),
+                    ("primary hover", Ink::OnAccent, primary(&p, true, false)),
+                    ("primary pressed", Ink::OnAccent, primary(&p, true, true)),
+                    ("tag", Ink::Tag, p.card),
+                    ("tag hover", Ink::Tag, p.hover),
+                    ("tag pressed", Ink::Tag, selection),
+                    ("segment", Ink::Text, p.button),
+                    ("segment hover", Ink::Text, p.button_hover),
+                    ("tile hover", Ink::Text, p.hover),
+                    ("tile chosen", Ink::Text, selection),
+                    ("body", Ink::Sec, p.card),
+                    ("summary", Ink::Sec, p.bg),
+                ];
+                for (name, ink, fill) in pairs {
+                    let r = contrast(ink_rgb(&p, ink), fill);
+                    assert!(r >= 4.5, "{what}: {name} {r:.2}");
+                }
+            }
+        }
+    }
+
+    /// The shape pictures and tip badges follow the mascot picked in the
+    /// setup, and "Tanpa maskot".
+    #[test]
+    fn the_island_colour_follows_the_chosen_mascot() {
+        let look = CatLook::default();
+        let corgi = CatLook { mascot: Mascot::Corgi, ..look };
+        assert_eq!(
+            island_rgb(Surface::Auto, look, Some(Mascot::Corgi)),
+            Surface::Auto.resolve(coat_of(corgi), true).rgb()
+        );
+        assert_eq!(
+            island_rgb(Surface::Auto, look, None),
+            Surface::Auto.resolve(coat_of(look), false).rgb()
+        );
+    }
 
     /// The real DirectWrite font (DM Sans, or JetBrains Mono): on every step
     /// screen the footer buttons stay clear of the step dots, nothing in the

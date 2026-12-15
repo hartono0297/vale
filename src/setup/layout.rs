@@ -82,7 +82,8 @@ impl State {
 pub enum Ink {
     Text,
     Sec,
-    Accent,
+    /// A tag on a card: the accent pulled toward the text so it reads.
+    Tag,
     /// On the accent fill of a primary button.
     OnAccent,
     /// On the island-coloured tip badges.
@@ -274,8 +275,7 @@ impl Builder<'_> {
             let r = Rect { x: seg.x + 2.0 + i as f32 * seg_w, y: 6.0, w: seg_w, h: 32.0 };
             let on = lang == self.lang;
             let th = line_h(13.0);
-            let ink = if on { Ink::Text } else { Ink::Sec };
-            self.line(Rect { y: r.y + (r.h - th) / 2.0, h: th, ..r }, label, 13.0, on, ink, true);
+            self.line(Rect { y: r.y + (r.h - th) / 2.0, h: th, ..r }, label, 13.0, on, Ink::Text, true);
             self.hit(Hit::Lang(lang), r);
         }
         self.hit(Hit::Close, close);
@@ -353,7 +353,7 @@ impl Builder<'_> {
                 let tx = x + (self.measure)(title, 18.0, true) + 8.0;
                 let th = line_h(12.0);
                 let tw = (self.measure)(tag, 12.0, true);
-                self.line(Rect { x: tx, y: y + 16.0 + (title_h - th) / 2.0, w: tw, h: th }, tag, 12.0, true, Ink::Accent, false);
+                self.line(Rect { x: tx, y: y + 16.0 + (title_h - th) / 2.0, w: tw, h: th }, tag, 12.0, true, Ink::Tag, false);
             }
             self.para(x, y + 16.0 + title_h + 2.0, text_w, self.tr(desc), 14.0, false, Ink::Sec, false);
             let ch = line_h(20.0);
@@ -508,7 +508,22 @@ pub fn layout(s: &State, measure: &dyn Fn(&str, f32, bool) -> f32) -> Layout {
         Screen::Open => b.open(),
         Screen::Done => b.done(s),
     }
-    b.l
+    let mut l = b.l;
+    // Secondary text on a hovered or chosen tile's fill falls under 4.5:1:
+    // it takes the text ink there. A ticked feature keeps the card's fill.
+    let filled = |h: Hit| s.hover == Some(h) || (selected(s, h) && !matches!(h, Hit::Feature(_)));
+    let lit: Vec<Rect> = l
+        .hits
+        .iter()
+        .filter(|(h, _)| *h != Hit::SkipRest && filled(*h))
+        .map(|(_, r)| *r)
+        .collect();
+    for t in l.texts.iter_mut().filter(|t| t.ink == Ink::Sec) {
+        if lit.iter().any(|r| r.contains(t.rect.x + 0.5, t.rect.y + 0.5)) {
+            t.ink = Ink::Text;
+        }
+    }
+    l
 }
 
 pub fn hit_at(l: &Layout, x: f32, y: f32) -> Option<Hit> {
@@ -834,6 +849,42 @@ mod tests {
             assert!(tag.rect.x >= title_end + 8.0 - 0.01, "{lang:?} {} vs {title_end}", tag.rect.x);
             assert!(tag.rect.x + measure(&tag.text, tag.size, tag.bold) <= rect(&l, Hit::Vale).right());
         }
+    }
+
+    fn ink_of(l: &Layout, s: &str) -> Ink {
+        l.texts.iter().find(|t| t.text == s).expect("drawn").ink
+    }
+
+    #[test]
+    fn the_language_labels_and_the_tag_use_their_inks() {
+        let l = lay(&state(Screen::Welcome));
+        assert_eq!(ink_of(&l, "ID"), Ink::Text);
+        assert_eq!(ink_of(&l, "EN"), Ink::Text);
+        assert_eq!(ink_of(&l, text(Lang::Id, Key::SetupRecommended)), Ink::Tag);
+    }
+
+    #[test]
+    fn a_hovered_or_chosen_tile_draws_its_description_in_text_ink() {
+        let notch = text(Lang::Id, Key::SetupNotchDesc);
+        let pill = text(Lang::Id, Key::SetupPillDesc);
+        let s = state(Screen::Shape);
+        let l = lay(&s);
+        assert_eq!(ink_of(&l, notch), Ink::Text);
+        assert_eq!(ink_of(&l, pill), Ink::Sec);
+        let l = lay(&State { hover: Some(Hit::Shape(Style::Pill)), ..s });
+        assert_eq!(ink_of(&l, pill), Ink::Text);
+        let s = state(Screen::Open);
+        let hover = text(Lang::Id, Key::SetupHoverDesc);
+        let click = text(Lang::Id, Key::SetupClickDesc);
+        assert_eq!(ink_of(&lay(&s), hover), Ink::Text);
+        assert_eq!(ink_of(&lay(&s), click), Ink::Sec);
+        let l = lay(&State { hover: Some(Hit::Open(OpenMode::Click)), ..s });
+        assert_eq!(ink_of(&l, click), Ink::Text);
+        let s = state(Screen::Features);
+        let calendar = text(Lang::Id, Key::SetupFeatCalendar);
+        assert_eq!(ink_of(&lay(&s), calendar), Ink::Sec);
+        let l = lay(&State { hover: Some(Hit::Feature(Page::Calendar)), ..s });
+        assert_eq!(ink_of(&l, calendar), Ink::Text);
     }
 
     #[test]

@@ -102,10 +102,19 @@ pub fn is_open() -> bool {
     window::hwnd().is_some()
 }
 
-/// The window's rect: `WIN_W` x `WIN_H` dip at `dpi`, centred in `area`,
+/// The dpi the window renders at on a monitor of `dpi`: lower when `area` is
+/// shorter than `WIN_H` dip at `dpi`, so the whole window, footer included,
+/// fits.
+pub(crate) fn effective_dpi(area: Rc, dpi: u32) -> u32 {
+    let fits = (area.height().max(1) as f32 * 96.0 / layout::WIN_H).floor() as u32;
+    dpi.max(96).min(fits).max(1)
+}
+
+/// The window's rect: `WIN_W` x `WIN_H` dip at `effective_dpi`, centred in `area`,
 /// 24 dip under the notch and kept inside `area`.
 pub fn place(area: Rc, dpi: u32, notch_bottom: i32) -> Rc {
-    let px = |dip: f32| (dip * dpi.max(96) as f32 / 96.0).round() as i32;
+    let dpi = effective_dpi(area, dpi);
+    let px = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
     let (w, h) = (px(layout::WIN_W), px(layout::WIN_H));
     let left = (area.left + (area.width() - w) / 2).max(area.left);
     let top = (notch_bottom + px(24.0)).min(area.bottom - h).max(area.top);
@@ -164,6 +173,21 @@ mod tests {
         assert_eq!((r.width(), r.height()), (960, 930));
         assert_eq!(r.left, 480);
         assert!(r.top >= 0 && r.bottom <= 1040, "{r:?}");
+    }
+
+    /// A work area under 620 dip (1920x1080 at 175 %, about 569 dip): the
+    /// window renders at a lower dpi so all of it, footer included, fits.
+    #[test]
+    fn place_fits_a_short_work_area() {
+        let area = Rc { left: 0, top: 0, right: 1920, bottom: 996 };
+        let dpi = effective_dpi(area, 168);
+        assert!(dpi < 168, "{dpi}");
+        let r = place(area, 168, 56);
+        assert!(r.top >= 0 && r.bottom <= 996, "{r:?}");
+        assert_eq!(r.height(), (620.0_f32 * dpi as f32 / 96.0).round() as i32);
+        assert_eq!(r.left, (1920 - r.width()) / 2);
+        let tall = Rc { left: 0, top: 0, right: 1920, bottom: 1040 };
+        assert_eq!(effective_dpi(tall, 144), 144);
     }
 
     #[test]
