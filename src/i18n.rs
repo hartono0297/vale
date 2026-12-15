@@ -1839,7 +1839,6 @@ keys! {
     SetupSumFeatures => "Fitur", "Features";
     SetupSumOpen => "Cara buka", "Opens by";
     SetupSumLang => "Bahasa", "Language";
-    SetupFeatCount => "{n} fitur di panel", "{n} features on the panel";
     SetupTipHover => "Arahkan kursor ke notch di atas layar untuk membuka panel.", "Move the pointer to the notch at the top of the screen to open the panel.";
     SetupTipClick => "Klik notch di atas layar untuk membuka panel.", "Click the notch at the top of the screen to open the panel.";
     SetupTipTray => "Klik kanan ikon Vale di tray untuk membuka Pengaturan.", "Right-click Vale's tray icon to open Settings.";
@@ -1859,6 +1858,15 @@ pub fn text(lang: Lang, key: Key) -> &'static str {
     match lang {
         Lang::Id => id,
         Lang::En => en,
+    }
+}
+
+/// "9 fitur di panel" on the setup's last screen.
+pub fn setup_feat_count(lang: Lang, n: usize) -> String {
+    match (lang, n) {
+        (Lang::Id, n) => format!("{n} fitur di panel"),
+        (Lang::En, 1) => "1 feature on the panel".into(),
+        (Lang::En, n) => format!("{n} features on the panel"),
     }
 }
 
@@ -5735,6 +5743,14 @@ mod tests {
         let page = oauth_page(Lang::En, Key::OauthConnected);
         assert!(page.starts_with("<!doctype html><html lang=\"en\">"));
         assert!(page.contains("Connected. You can go back to the island."));
+    }
+
+    #[test]
+    fn setup_feature_count_reads_in_both_languages() {
+        assert_eq!(setup_feat_count(Lang::Id, 1), "1 fitur di panel");
+        assert_eq!(setup_feat_count(Lang::Id, 9), "9 fitur di panel");
+        assert_eq!(setup_feat_count(Lang::En, 1), "1 feature on the panel");
+        assert_eq!(setup_feat_count(Lang::En, 9), "9 features on the panel");
     }
 
     #[test]

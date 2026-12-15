@@ -133,15 +133,13 @@ pub fn pages_for(base: &PanelPages, ticked: &[Page]) -> PanelPages {
 }
 
 /// `base_tiles` with the page tile of every page whose tick differs from
-/// `base_pages` switched to match; no room means no tile. Other tiles are
-/// never touched.
+/// `base_pages` switched to match, every off before any on so a freed place
+/// is used; no room means no tile. Other tiles are never touched.
 pub fn tiles_for(base_pages: &PanelPages, base_tiles: &ShortcutTiles, ticked: &[Page]) -> ShortcutTiles {
     let mut tiles = base_tiles.clone();
-    for page in pickable() {
-        let on = ticked.contains(&page);
-        if on == base_pages.is_on(page) {
-            continue;
-        }
+    let changed = pickable().filter(|p| ticked.contains(p) != base_pages.is_on(*p));
+    let (ons, offs): (Vec<Page>, Vec<Page>) = changed.partition(|p| ticked.contains(p));
+    for (page, on) in offs.iter().map(|p| (*p, false)).chain(ons.iter().map(|p| (*p, true))) {
         let tile = Tile::Builtin(page_tile(page));
         if let Some(i) = tiles.entries().iter().position(|(t, _)| *t == tile) {
             let _ = tiles.set_on(i, on);
@@ -155,6 +153,8 @@ pub fn tiles_for(base_pages: &PanelPages, base_tiles: &ShortcutTiles, ticked: &[
 #[derive(Clone, Debug)]
 pub struct Base {
     pub choices: Choices,
+    /// The mascot kind, kept even while the mascot is off.
+    pub mascot: Mascot,
     pub pages: PanelPages,
     pub tiles: ShortcutTiles,
 }
@@ -163,6 +163,7 @@ impl Base {
     pub fn of(config: &Config) -> Base {
         Base {
             choices: Choices::of(config),
+            mascot: config.mascot,
             pages: PanelPages::from_saved(&config.panel_pages),
             tiles: ShortcutTiles::from_saved(&config.shortcut_tiles),
         }
@@ -193,8 +194,14 @@ pub fn actions_for(config: &Config, base: &Base, choices: &Choices) -> Vec<Actio
         out.push(Action::Style(choices.style));
     }
     match choices.mascot {
-        None if config.robot => out.push(Action::Robot(false)),
-        None => {}
+        None => {
+            if config.robot {
+                out.push(Action::Robot(false));
+            }
+            if config.mascot != base.mascot {
+                out.push(Action::Mascot(base.mascot));
+            }
+        }
         Some(m) => {
             if !config.robot {
                 out.push(Action::Robot(true));
@@ -374,6 +381,59 @@ mod tests {
             back,
             vec![Action::PanelPages(b.pages.clone()), Action::ShortcutTiles(b.tiles.clone())]
         );
+    }
+
+    #[test]
+    fn closing_brings_back_the_mascot_kind_when_it_was_off() {
+        let cfg = Config {
+            robot: false,
+            mascot: Mascot::Cat,
+            ..Config::fresh()
+        };
+        let b = Base::of(&cfg);
+        let live = Config {
+            robot: true,
+            mascot: Mascot::Falk,
+            ..cfg.clone()
+        };
+        assert_eq!(
+            actions_for(&live, &b, &b.choices),
+            vec![Action::Robot(false), Action::Mascot(Mascot::Cat)]
+        );
+    }
+
+    #[test]
+    fn tiles_switch_off_before_on_so_room_is_used() {
+        // 12 tiles shown with Mixer's on and Calendar's off; the Mixer page
+        // shown, the Calendar page hidden. Untick Mixer, tick Calendar.
+        let mut saved = ShortcutTiles::fresh().to_saved();
+        saved.iter_mut().find(|e| e.tile == "GoCalendar").unwrap().on = false;
+        saved.iter_mut().find(|e| e.tile == "GoDevices").unwrap().on = true;
+        let tiles = ShortcutTiles::from_saved(&saved);
+        assert!(tiles.full());
+        let mut pages = PanelPages::fresh();
+        pages.toggle(Page::Calendar);
+        pages.toggle(Page::Mixer);
+        let base_ticked: Vec<Page> = pickable().filter(|p| pages.is_on(*p)).collect();
+        assert!(!base_ticked.contains(&Page::Calendar));
+        let ticked: Vec<Page> = pickable()
+            .filter(|p| *p == Page::Calendar || (base_ticked.contains(p) && *p != Page::Mixer))
+            .collect();
+        let next = tiles_for(&pages, &tiles, &ticked);
+        assert!(!tile_on(&next, Shortcut::Go(Page::Mixer)));
+        assert!(tile_on(&next, Shortcut::Go(Page::Calendar)));
+        assert_eq!(next.shown(), 12);
+    }
+
+    #[test]
+    fn unchanged_ticks_keep_a_hidden_pintasan() {
+        let mut base = PanelPages::fresh();
+        base.toggle(Page::Shortcuts);
+        assert!(!base.is_on(Page::Shortcuts));
+        let ticks: Vec<Page> = pickable().filter(|p| base.is_on(*p)).collect();
+        assert_eq!(pages_for(&base, &ticks), base);
+        let other: Vec<Page> = ticks.iter().copied().filter(|p| *p != Page::Notes).collect();
+        assert!(pages_for(&base, &other).is_on(Page::Shortcuts));
     }
 
     #[test]

@@ -88,6 +88,11 @@ mod tests {
     }
 
     #[test]
+    fn the_message_number_is_pinned() {
+        assert_eq!(WM_APP_SETUP, WM_APP + 104);
+    }
+
+    #[test]
     fn take_event_round_trips() {
         let event = Event::Apply(choices::Choices::vale());
         let lparam = LPARAM(Box::into_raw(Box::new(event.clone())) as isize);
