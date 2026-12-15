@@ -7,10 +7,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use super::Event;
-use super::choices::{Choices, MORE, OFTEN, Step};
+use super::choices::{Choices, MORE, OFTEN, Step, pages_for};
 use crate::config::{OpenMode, Style};
 use crate::i18n::{self, Key, Lang, text};
 use crate::model::Page;
+use crate::pages::PanelPages;
 use crate::theme::Mascot;
 pub use crate::ui::geometry::Rect;
 
@@ -56,6 +57,8 @@ pub enum Hit {
 pub struct State {
     pub screen: Screen,
     pub choices: Choices,
+    /// The run's base pages.
+    pub pages: PanelPages,
     pub lang: Lang,
     pub first_run: bool,
     pub hover: Option<Hit>,
@@ -64,10 +67,11 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(screen: Screen, choices: Choices, lang: Lang, first_run: bool) -> State {
+    pub fn new(screen: Screen, choices: Choices, pages: PanelPages, lang: Lang, first_run: bool) -> State {
         State {
             screen,
             choices,
+            pages,
             lang,
             first_run,
             hover: None,
@@ -456,8 +460,12 @@ impl Builder<'_> {
         let rows: [(Key, String); 5] = [
             (Key::SetupSumShape, self.tr(style_key(c.style)).to_owned()),
             (Key::SetupSumMascot, self.tr(mascot_key(c.mascot)).to_owned()),
-            // Pintasan is always on the panel besides the ticked pages.
-            (Key::SetupSumFeatures, i18n::setup_feat_count(self.lang, c.ticked.len() + 1)),
+            // What the panel will show: Pintasan too, unless the ticks match a
+            // base that hides it.
+            (
+                Key::SetupSumFeatures,
+                i18n::setup_feat_count(self.lang, pages_for(&s.pages, &c.ticked).visible().len()),
+            ),
             (Key::SetupSumOpen, self.tr(open_keys(c.open_mode).0).to_owned()),
             (Key::SetupSumLang, self.tr(Key::SetupLangName).to_owned()),
         ];
@@ -626,7 +634,8 @@ fn group(hit: Hit) -> Option<u8> {
 /// A key press: Tab and Shift+Tab move the focus through `l.hits` and wrap,
 /// Enter and Space click it, the arrows pick the next or previous choice in
 /// the focused radio group, Esc closes.
-pub fn key(s: &State, l: &Layout, vk: u16, shift: bool) -> (State, Vec<Event>) {
+/// `repeat`: an auto-repeat of a held key; Enter and Space then do nothing.
+pub fn key(s: &State, l: &Layout, vk: u16, shift: bool, repeat: bool) -> (State, Vec<Event>) {
     let at = s.focus.and_then(|f| l.hits.iter().position(|(h, _)| *h == f));
     match vk {
         v if v == VK_TAB.0 && !l.hits.is_empty() => {
@@ -642,7 +651,7 @@ pub fn key(s: &State, l: &Layout, vk: u16, shift: bool) -> (State, Vec<Event>) {
             (n, Vec::new())
         }
         v if v == VK_RETURN.0 || v == VK_SPACE.0 => match s.focus {
-            Some(f) if at.is_some() => click(s, f),
+            Some(f) if at.is_some() && !repeat => click(s, f),
             _ => (s.clone(), Vec::new()),
         },
         v if v == VK_ESCAPE.0 => click(s, Hit::Close),
@@ -689,7 +698,7 @@ mod tests {
     use crate::setup::Event;
     use crate::setup::choices::{Choices, Step};
     use crate::theme::Mascot;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_TAB};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB};
 
     /// About DM Sans: bold is 6% wider.
     fn measure(t: &str, size: f32, bold: bool) -> f32 {
@@ -697,7 +706,7 @@ mod tests {
     }
 
     fn state(screen: Screen) -> State {
-        State::new(screen, Choices::vale(), Lang::Id, true)
+        State::new(screen, Choices::vale(), PanelPages::fresh(), Lang::Id, true)
     }
 
     fn lay(s: &State) -> Layout {
@@ -923,17 +932,66 @@ mod tests {
         let l = lay(&s);
         let first = l.hits[0].0;
         let last = l.hits[l.hits.len() - 1].0;
-        let (s1, events) = key(&s, &l, VK_TAB.0, false);
+        let (s1, events) = key(&s, &l, VK_TAB.0, false, false);
         assert_eq!(s1.focus, Some(first));
         assert!(events.is_empty());
-        let (s2, _) = key(&s1, &l, VK_TAB.0, true);
+        let (s2, _) = key(&s1, &l, VK_TAB.0, true, false);
         assert_eq!(s2.focus, Some(last));
-        let (s3, _) = key(&s2, &l, VK_TAB.0, false);
+        let (s3, _) = key(&s2, &l, VK_TAB.0, false, false);
         assert_eq!(s3.focus, Some(first));
         let own = State { focus: Some(Hit::Own), ..s.clone() };
-        assert_eq!(key(&own, &l, VK_RETURN.0, false).0.screen, Screen::Shape);
-        let (_, events) = key(&s, &l, VK_ESCAPE.0, false);
+        assert_eq!(key(&own, &l, VK_RETURN.0, false, false).0.screen, Screen::Shape);
+        let (_, events) = key(&s, &l, VK_ESCAPE.0, false, false);
         assert_eq!(events, vec![Event::Close]);
+    }
+
+    /// Holding Space or Enter: only the first press acts, the auto-repeats
+    /// toggle nothing and post no Apply.
+    #[test]
+    fn a_held_key_acts_once() {
+        let s = State {
+            focus: Some(Hit::Feature(OFTEN[0])),
+            ..state(Screen::Features)
+        };
+        let l = lay(&s);
+        for vk in [VK_SPACE.0, VK_RETURN.0] {
+            let (once, events) = key(&s, &l, vk, false, false);
+            assert_ne!(once.choices, s.choices);
+            assert_eq!(events, vec![Event::Apply(once.choices.clone())]);
+            let (held, events) = key(&once, &l, vk, false, true);
+            assert_eq!(held, once);
+            assert!(events.is_empty());
+        }
+        // Tab and the arrows still repeat.
+        let (moved, _) = key(&s, &l, VK_TAB.0, false, true);
+        assert_ne!(moved.focus, s.focus);
+    }
+
+    /// A run again by a user who hid Pintasan, ticks unchanged: Pintasan
+    /// stays hidden, so it is not counted. A changed tick shows it again.
+    #[test]
+    fn the_summary_counts_the_pages_the_panel_will_show() {
+        let mut saved = PanelPages::fresh().to_saved();
+        let pin = saved
+            .iter_mut()
+            .find(|e| e.page == crate::pages::page_name(Page::Shortcuts))
+            .expect("Pintasan listed");
+        pin.on = false;
+        let pages = PanelPages::from_saved(&saved);
+        let ticked: Vec<Page> = super::super::choices::pickable().filter(|p| pages.is_on(*p)).collect();
+        let s = State {
+            pages,
+            choices: Choices { ticked: ticked.clone(), ..Choices::vale() },
+            ..state(Screen::Done)
+        };
+        let shows = |s: &State, n: usize| {
+            let want = i18n::setup_feat_count(Lang::Id, n);
+            lay(s).texts.iter().any(|t| t.text == want)
+        };
+        assert!(shows(&s, ticked.len()), "{:?}", lay(&s).texts);
+        let mut fewer = s.clone();
+        fewer.choices.ticked.pop();
+        assert!(shows(&fewer, ticked.len()), "{:?}", lay(&fewer).texts);
     }
 
     #[test]
@@ -943,7 +1001,7 @@ mod tests {
             ..state(Screen::Mascot)
         };
         let l = lay(&s);
-        let (next, events) = key(&s, &l, VK_RIGHT.0, false);
+        let (next, events) = key(&s, &l, VK_RIGHT.0, false, false);
         assert_eq!(next.focus, Some(Hit::Mascot(Some(Mascot::Falk))));
         assert_eq!(next.choices.mascot, Some(Mascot::Falk));
         assert_eq!(events, vec![Event::Apply(next.choices.clone())]);

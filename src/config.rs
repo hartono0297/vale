@@ -1226,10 +1226,6 @@ pub fn path() -> PathBuf {
     crate::data_dir::dir().join("config.json")
 }
 
-pub fn load() -> Config {
-    load_with_kind().0
-}
-
 /// Where the config at start came from: the first-run setup shows only when
 /// it did not come from a corrupt file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

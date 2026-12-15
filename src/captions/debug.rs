@@ -72,7 +72,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     let store = Store::default_location();
-    let prefs = crate::config::load().transcript;
+    let prefs = crate::config::load_with_kind().0.transcript;
     let model = prefs.model_for(gpu::has_hardware_gpu());
     if !store.engine_installed() || !store.model_installed(model) {
         println!(

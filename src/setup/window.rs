@@ -54,7 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
-use super::layout::{self, FOOT_Y, Hit, Ink, Layout, Rect, Screen, State, TITLE_H, WIN_H, WIN_W};
+use super::layout::{self, Hit, Ink, Layout, Rect, Screen, State, TITLE_H, WIN_H, WIN_W};
 use super::{Event, OpenArgs, effective_dpi, place, post_event};
 use crate::config::UiFont;
 use crate::i18n::{Key, text};
@@ -303,7 +303,10 @@ fn deliver(island: Option<HWND>, events: Vec<Event>) {
     for e in events {
         match island {
             Some(island) => post_event(island, e),
+            #[cfg(debug_assertions)]
             None => println!("setup-demo: {e:?}"),
+            #[cfg(not(debug_assertions))]
+            None => {}
         }
     }
     if ends {
@@ -339,7 +342,7 @@ impl Win {
             args.window_theme,
             crate::theme::read_system_light(),
         );
-        let state = State::new(args.screen, args.choices, args.lang, args.first_run);
+        let state = State::new(args.screen, args.choices, args.pages, args.lang, args.first_run);
         let layout = fonts.lay_out(&state);
         Some(Win {
             hwnd,
@@ -438,9 +441,9 @@ impl Win {
         events
     }
 
-    fn key(&mut self, vk: u16) -> Vec<Event> {
+    fn key(&mut self, vk: u16, repeat: bool) -> Vec<Event> {
         let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
-        let (s, events) = layout::key(&self.state, &self.layout, vk, shift);
+        let (s, events) = layout::key(&self.state, &self.layout, vk, shift, repeat);
         self.set_state(s);
         events
     }
@@ -913,7 +916,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             return LRESULT(0);
         }
         WM_KEYDOWN => {
-            if let Some(events) = with(|w| w.key(wparam.0 as u16)) {
+            // Bit 30: the key was already down (an auto-repeat).
+            let repeat = lparam.0 & (1 << 30) != 0;
+            if let Some(events) = with(|w| w.key(wparam.0 as u16, repeat)) {
                 deliver(island(), events);
             }
             return LRESULT(0);
@@ -960,7 +965,7 @@ fn footer_numbers(fonts: &Fonts) -> Vec<(Screen, crate::i18n::Lang, f32, f32, f3
     let mut out = Vec::new();
     for screen in [Screen::Welcome, Screen::Shape, Screen::Mascot, Screen::Features, Screen::Open, Screen::Done] {
         for lang in [Lang::Id, Lang::En] {
-            let s = State::new(screen, super::choices::Choices::vale(), lang, true);
+            let s = State::new(screen, super::choices::Choices::vale(), crate::pages::PanelPages::fresh(), lang, true);
             let l = fonts.lay_out(&s);
             let dots = l.dots.iter().map(|(r, _)| r.right()).fold(0.0, f32::max);
             let foot: Vec<Rect> = l.hits.iter().filter(|(h, _)| footer(*h)).map(|(_, r)| *r).collect();
@@ -995,8 +1000,10 @@ pub fn run_demo(args: &[String]) {
         DispatchMessageW, GetMessageW, MSG, TranslateMessage,
     };
 
+    use super::layout::FOOT_Y;
     use crate::config::Config;
     use crate::i18n::{self, Lang};
+    use crate::pages::PanelPages;
     use crate::theme::WindowTheme;
 
     let mut window_theme = WindowTheme::default();
@@ -1042,6 +1049,7 @@ pub fn run_demo(args: &[String]) {
     let opened = super::open(OpenArgs {
         island: None,
         choices: super::choices::Choices::vale(),
+        pages: PanelPages::fresh(),
         lang,
         first_run: true,
         font: cfg.font,
@@ -1070,6 +1078,7 @@ pub fn run_demo(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::layout::FOOT_Y;
     use crate::theme::{Accent, WindowTheme, window_for};
     use crate::widgets::sticky::contrast;
 

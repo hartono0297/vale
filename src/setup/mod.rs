@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::config::{Loaded, UiFont};
 use crate::i18n::Lang;
+use crate::pages::PanelPages;
 use crate::theme::{Accent, Surface, WindowTheme};
 use crate::ui::cat_style::CatLook;
 use crate::ui::settings_window::Rc;
@@ -66,6 +67,8 @@ pub struct OpenArgs {
     /// are only printed.
     pub island: Option<HWND>,
     pub choices: Choices,
+    /// The run's base pages: the summary counts what the panel will show.
+    pub pages: PanelPages,
     pub lang: Lang,
     pub first_run: bool,
     pub font: UiFont,
@@ -94,6 +97,7 @@ pub fn close() {
     window::close();
 }
 
+#[cfg(debug_assertions)]
 pub fn is_open() -> bool {
     window::hwnd().is_some()
 }
@@ -118,9 +122,16 @@ pub fn place(area: Rc, dpi: u32, notch_bottom: i32) -> Rc {
 }
 
 /// The setup shows at start until a first run finished, but never over a
-/// config that came from a corrupt file.
-pub fn first_run_due(onboarding_done: bool, loaded: Loaded) -> bool {
-    !onboarding_done && loaded != Loaded::Corrupt
+/// config that came from a corrupt file, nor after an update: a saved file
+/// counts only when `seen` (`whats_new_seen`, read before this start stamps
+/// it) is already `current`, which the first start stamped.
+pub fn first_run_due(onboarding_done: bool, loaded: Loaded, seen: &str, current: &str) -> bool {
+    !onboarding_done
+        && match loaded {
+            Loaded::Fresh => true,
+            Loaded::File => seen == current,
+            Loaded::Corrupt => false,
+        }
 }
 
 /// Indonesian (primary language 0x21) for an Indonesian Windows, English for
@@ -140,11 +151,17 @@ mod tests {
 
     #[test]
     fn first_run_due_cases() {
-        assert!(first_run_due(false, Loaded::Fresh));
-        assert!(first_run_due(false, Loaded::File)); // crash mid-setup
-        assert!(!first_run_due(false, Loaded::Corrupt));
-        assert!(!first_run_due(true, Loaded::File)); // every existing user
-        assert!(!first_run_due(true, Loaded::Fresh));
+        let now = "6.0.0";
+        assert!(first_run_due(false, Loaded::Fresh, "", now));
+        // Crash mid-setup: this version was stamped at the first start.
+        assert!(first_run_due(false, Loaded::File, now, now));
+        assert!(!first_run_due(false, Loaded::Corrupt, now, now));
+        // An existing user who never answered the access prompt, updated:
+        // an update never shows the setup.
+        assert!(!first_run_due(false, Loaded::File, "5.9.0", now));
+        assert!(!first_run_due(false, Loaded::File, "", now));
+        assert!(!first_run_due(true, Loaded::File, now, now)); // every existing user
+        assert!(!first_run_due(true, Loaded::Fresh, "", now));
     }
 
     #[test]

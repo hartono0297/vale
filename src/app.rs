@@ -567,7 +567,9 @@ pub fn run(media_log_flag: bool, start: Start) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let (config, loaded) = config::load_with_kind();
-    let (first_run, dnd_hint_due) = start_flags(config.onboarding_done, loaded);
+    // Before `update_start` stamps this version in `whats_new_seen`.
+    let (first_run, dnd_hint_due) =
+        start_flags(config.onboarding_done, loaded, &config.whats_new_seen);
     media_log::set_enabled(media_log::requested(media_log_flag, config.media_log));
     i18n::set_lang(config.language);
     crate::ui::tooltip::set_hotkeys(config.hotkeys);
@@ -943,7 +945,7 @@ pub fn run(media_log_flag: bool, start: Start) {
         let fresh = loaded == config::Loaded::Fresh;
         with_app(|app| {
             let current = app.config.language;
-            if let Some(lang) = first_run_lang(fresh, true, setup::system_lang(), current) {
+            if let Some(lang) = first_run_lang(fresh, setup::system_lang(), current) {
                 app.on_settings_action(SettingsAction::Lang(lang));
             }
         });
@@ -8712,6 +8714,7 @@ impl App {
         setup::OpenArgs {
             island: Some(self.hwnd),
             choices: run.base.choices.clone(),
+            pages: run.base.pages.clone(),
             lang: self.config.language,
             first_run: run.first_run,
             font: self.config.font,
@@ -8769,6 +8772,18 @@ impl App {
             self.dnd_hint_due = true;
         }
         first_run
+    }
+
+    /// Vale quits: a run again still open goes back to its base
+    /// (`setup_quit_actions`) and ends.
+    fn setup_quit(&mut self) {
+        let actions = setup_quit_actions(&self.config, self.setup_run.as_ref());
+        if self.setup_run.as_ref().is_some_and(|run| !run.first_run) {
+            self.setup_run = None;
+        }
+        for a in actions {
+            self.on_settings_action(a);
+        }
     }
 
     /// The slot's share of the drawn compact view's width at `now` (0 with
@@ -11605,21 +11620,18 @@ fn onboard_if_needed() {
 }
 
 /// At start: (the first-run setup shows, the Do Not Disturb hint is due).
-/// A corrupt file gets no setup but the hint, as before the setup existed.
-fn start_flags(onboarding_done: bool, loaded: config::Loaded) -> (bool, bool) {
-    let first_run = setup::first_run_due(onboarding_done, loaded);
+/// A corrupt file, or an update for a user who never finished onboarding,
+/// gets no setup but the hint, as before the setup existed. `seen`:
+/// `whats_new_seen` as loaded.
+fn start_flags(onboarding_done: bool, loaded: config::Loaded, seen: &str) -> (bool, bool) {
+    let first_run = setup::first_run_due(onboarding_done, loaded, seen, crate::update::CURRENT);
     (first_run, !first_run && !onboarding_done)
 }
 
 /// The language a first run switches to: the Windows one, only on a first
 /// start (`fresh`, no file yet) and when it differs from `current`.
-fn first_run_lang(
-    fresh: bool,
-    first_run: bool,
-    system: i18n::Lang,
-    current: i18n::Lang,
-) -> Option<i18n::Lang> {
-    (fresh && first_run && system != current).then_some(system)
+fn first_run_lang(fresh: bool, system: i18n::Lang, current: i18n::Lang) -> Option<i18n::Lang> {
+    (fresh && system != current).then_some(system)
 }
 
 /// The run for an open. A new first run starts from `Config::fresh()`, so
@@ -11651,6 +11663,18 @@ fn setup_event_actions(
         setup::Event::Lang(l) => (vec![SettingsAction::Lang(*l)], false),
         setup::Event::Close => (actions_for(config, &run.base, &run.base.choices), true),
         setup::Event::Finish => (Vec::new(), true),
+    }
+}
+
+/// The Settings actions that end a run still open when Vale quits: a run
+/// again goes back to its base, as with the close button; a first run stays
+/// as it is (it shows again next start).
+fn setup_quit_actions(config: &Config, run: Option<&setup::choices::Run>) -> Vec<SettingsAction> {
+    match run {
+        Some(run) if !run.first_run => {
+            setup::choices::actions_for(config, &run.base, &run.base.choices)
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -12115,6 +12139,7 @@ fn deliver_screen_pick() {
 /// Closes the island. An open editor is closed first and its last result
 /// (an edited note) handled here: once the island is gone, nobody reads it.
 fn shutdown(hwnd: HWND) {
+    with_app(App::setup_quit);
     shelf_ole::revoke(hwnd);
     settings::close();
     crate::transcript_win::close_all();
@@ -12991,6 +13016,7 @@ unsafe extern "system" fn wnd_proc(
         // Logoff or shutdown: the process may end right after this returns.
         WM_ENDSESSION => {
             if wparam.0 != 0 {
+                with_app(App::setup_quit);
                 flush_editor();
                 // A history change still waiting for its save is written now.
                 with_app(App::clip_shutdown);
@@ -13073,23 +13099,47 @@ mod tests {
     #[test]
     fn start_flags_cases() {
         use crate::config::Loaded;
-        assert_eq!(start_flags(false, Loaded::Fresh), (true, false));
+        let now = crate::update::CURRENT;
+        assert_eq!(start_flags(false, Loaded::Fresh, ""), (true, false));
         // Quit or crash mid first-run: the setup again.
-        assert_eq!(start_flags(false, Loaded::File), (true, false));
+        assert_eq!(start_flags(false, Loaded::File, now), (true, false));
         // A corrupt file: no setup, the old hint.
-        assert_eq!(start_flags(false, Loaded::Corrupt), (false, true));
-        assert_eq!(start_flags(true, Loaded::File), (false, false));
-        assert_eq!(start_flags(true, Loaded::Corrupt), (false, false));
+        assert_eq!(start_flags(false, Loaded::Corrupt, now), (false, true));
+        // An older user who never answered the access prompt, updated: no
+        // setup, the old hint.
+        assert_eq!(start_flags(false, Loaded::File, "0.1.0"), (false, true));
+        assert_eq!(start_flags(true, Loaded::File, now), (false, false));
+        assert_eq!(start_flags(true, Loaded::Corrupt, now), (false, false));
+    }
+
+    /// Quitting Vale during a run again ends it as the close button would;
+    /// a first run stays as it is (it shows again next start).
+    #[test]
+    fn quitting_mid_run_again_restores_the_base() {
+        use crate::config::OpenMode;
+        let config = Config::fresh();
+        let mut half = config.clone();
+        half.style = if config.style == Style::Notch { Style::Pill } else { Style::Notch };
+        half.open_mode = OpenMode::Click;
+        let again = setup_run_for(None, &config, false);
+        let actions = setup_quit_actions(&half, Some(&again));
+        assert_eq!(
+            actions,
+            setup::choices::actions_for(&half, &again.base, &again.base.choices)
+        );
+        assert!(actions.contains(&SettingsAction::Style(config.style)), "{actions:?}");
+        let first = setup_run_for(None, &config, true);
+        assert!(setup_quit_actions(&half, Some(&first)).is_empty());
+        assert!(setup_quit_actions(&half, None).is_empty());
     }
 
     #[test]
     fn first_run_lang_only_on_a_fresh_first_run() {
         use crate::i18n::Lang;
-        assert_eq!(first_run_lang(true, true, Lang::En, Lang::Id), Some(Lang::En));
-        assert_eq!(first_run_lang(true, true, Lang::Id, Lang::Id), None);
+        assert_eq!(first_run_lang(true, Lang::En, Lang::Id), Some(Lang::En));
+        assert_eq!(first_run_lang(true, Lang::Id, Lang::Id), None);
         // A restart mid first-run keeps the language picked before it.
-        assert_eq!(first_run_lang(false, true, Lang::En, Lang::Id), None);
-        assert_eq!(first_run_lang(true, false, Lang::En, Lang::Id), None);
+        assert_eq!(first_run_lang(false, Lang::En, Lang::Id), None);
     }
 
     /// A first run restarted with half-made picks on disk: closing goes back
