@@ -1227,16 +1227,36 @@ pub fn path() -> PathBuf {
 }
 
 pub fn load() -> Config {
-    load_at(&path())
+    load_with_kind().0
+}
+
+/// Where the config at start came from: the first-run setup shows only when
+/// it did not come from a corrupt file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loaded {
+    /// No file, or a blank one: `Config::fresh()`.
+    Fresh,
+    File,
+    /// Corrupt or unreadable: `Config::default()`.
+    Corrupt,
+}
+
+pub fn load_with_kind() -> (Config, Loaded) {
+    load_at_with_kind(&path())
+}
+
+#[cfg(test)]
+fn load_at(path: &Path) -> Config {
+    load_at_with_kind(path).0
 }
 
 /// No file (or a blank one) is a first run and gets `Config::fresh()`; a file
 /// that is corrupt or cannot be read gets the plain defaults, as before.
-fn load_at(path: &Path) -> Config {
+fn load_at_with_kind(path: &Path) -> (Config, Loaded) {
     match read_at(path) {
-        OnDisk::Missing => Config::fresh(),
-        OnDisk::Valid(config) => config,
-        OnDisk::Invalid => Config::default(),
+        OnDisk::Missing => (Config::fresh(), Loaded::Fresh),
+        OnDisk::Valid(config) => (config, Loaded::File),
+        OnDisk::Invalid => (Config::default(), Loaded::Corrupt),
     }
 }
 
@@ -2938,6 +2958,17 @@ mod tests {
         let dir = tmp.file("a-folder");
         std::fs::create_dir(&dir).unwrap();
         assert_eq!(load_at(&dir), Config::default(), "read error");
+    }
+
+    #[test]
+    fn load_kind_tells_fresh_file_and_corrupt() {
+        let tmp = TempDir::new("load-kind");
+        let path = tmp.file("config.json");
+        assert_eq!(load_at_with_kind(&path), (Config::fresh(), Loaded::Fresh));
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(load_at_with_kind(&path).1, Loaded::File);
+        std::fs::write(&path, "{ nope").unwrap();
+        assert_eq!(load_at_with_kind(&path), (Config::default(), Loaded::Corrupt));
     }
 
     #[test]

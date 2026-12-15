@@ -51,6 +51,7 @@ mod screenshot;
 mod search;
 mod search_details;
 mod search_files;
+mod setup;
 mod shelf;
 mod shelf_ole;
 mod shelf_thumb;

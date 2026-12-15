@@ -449,6 +449,7 @@ keys! {
     MenuStyleNotch => "Gaya: Notch", "Style: Notch";
     MenuExit => "Keluar", "Quit";
     MenuSettings => "Pengaturan…", "Settings…";
+    MenuSetup => "Setup ulang…", "Run setup again…";
     MenuSearch => "Cari…", "Search…";
     MenuCheckUpdate => "Cek pembaruan…", "Check for updates…";
     MenuPlayMascot => "Mainkan maskot", "Play the mascot";
@@ -1787,6 +1788,69 @@ keys! {
     TipResetBecomes => "Jadi", "Becomes";
     TipResetNone => "Tanpa tombol pintas.", "No hotkey.";
     TipOpenBrowser => "Buka di browser", "Open in browser";
+
+    // The first-run setup window ("Setup Vale"), its tray item and Settings row.
+    SetupTitle => "Setup Vale", "Vale setup";
+    SetupHello => "Halo, ini Vale.", "Hi, this is Vale.";
+    SetupHelloSub => "Vale tinggal di atas layar. Mau langsung pakai, atau atur dulu?", "Vale lives at the top of your screen. Start right away, or set it up first?";
+    SetupValeTitle => "Pakai setelan Vale", "Use Vale's setup";
+    SetupRecommended => "Disarankan", "Recommended";
+    SetupValeDesc => "Notch, maskot kucing, panel terbuka saat kursor lewat. Bisa diubah kapan saja di Pengaturan.", "A notch, the cat mascot, the panel opens when the pointer passes. Change anything later in Settings.";
+    SetupOwnTitle => "Atur sendiri", "Set it up myself";
+    SetupOwnDesc => "Pilih bentuk, maskot, fitur dan cara buka. 4 langkah singkat.", "Pick the shape, mascot, features and how it opens. 4 short steps.";
+    SetupStepOf => "Langkah {n} dari 4", "Step {n} of 4";
+    SetupBack => "Kembali", "Back";
+    SetupNext => "Lanjut", "Next";
+    SetupSkipRest => "Pakai setelan Vale untuk sisanya", "Use Vale's setup for the rest";
+    SetupShapeTitle => "Bentuk notch", "Notch shape";
+    SetupShapeSub => "Notch menempel di tepi atas layar. Pill melayang sedikit di bawahnya.", "A notch hangs from the top edge. A pill floats just below it.";
+    SetupNotchDesc => "Menempel di atas", "Hangs from the top";
+    SetupPillDesc => "Melayang", "Floats";
+    SetupMascotTitle => "Teman di notch", "A friend in the notch";
+    SetupMascotSub => "Maskot menemani di notch: berkedip, tidur, dan menyapa. Warna dan aksesorinya bisa diatur nanti.", "The mascot keeps you company: it blinks, sleeps and greets you. Colours and accessories can be set later.";
+    SetupNoMascot => "Tanpa maskot", "No mascot";
+    SetupFeaturesTitle => "Fitur yang dipakai", "Features you use";
+    SetupFeaturesSub => "Pintasan selalu ada. Yang dicentang tampil di panel; yang lain bisa dinyalakan nanti di Pengaturan → Panel.", "Shortcuts is always there. Ticked ones show on the panel; turn the rest on later in Settings → Panel.";
+    SetupOften => "Sering dipakai", "Most used";
+    SetupMore => "Lainnya", "More";
+    SetupFeatCalendar => "Jadwal dan acara", "Your schedule";
+    SetupFeatReminders => "Muncul saat waktunya", "Pops up when due";
+    SetupFeatNotes => "Tulis cepat", "Quick notes";
+    SetupFeatPomodoro => "Timer fokus", "Focus timer";
+    SetupFeatMedia => "Lagu dan lirik", "Songs and lyrics";
+    SetupFeatClipboard => "Riwayat salinan", "Copy history";
+    SetupFeatNotifications => "Riwayat notifikasi", "Notification history";
+    SetupFeatShelf => "Simpan file sebentar", "Park files for later";
+    SetupFeatRecord => "Rekam rapat dan layar", "Record meetings, screen";
+    SetupFeatMixer => "Volume tiap aplikasi", "Volume per app";
+    SetupFeatSystem => "CPU, RAM dan disk", "CPU, RAM and disk";
+    SetupFeatDevices => "Flashdisk dan disk", "Flash drives, disks";
+    SetupFeatCli => "Terminal kecil", "A small terminal";
+    SetupFeatArrange => "Atur posisi jendela", "Arrange windows";
+    SetupOpenTitle => "Cara membuka panel", "How the panel opens";
+    SetupOpenSub => "Panel berisi fitur yang kamu pilih. Pilih cara membukanya.", "The panel holds the features you picked. Choose how it opens.";
+    SetupHoverDesc => "Terbuka saat kursor di atas notch, tertutup saat kursor pergi.", "Opens while the pointer is on the notch, closes when it leaves.";
+    SetupStayDesc => "Terbuka saat kursor lewat, tetap terbuka sampai kamu klik di luar.", "Opens when the pointer passes, stays until you click outside.";
+    SetupClickDesc => "Terbuka saat notch diklik, tertutup saat klik di luar.", "Opens when you click the notch, closes on a click outside.";
+    SetupDoneTitle => "Vale siap dipakai", "Vale is ready";
+    SetupDoneSub => "Ini setelanmu. Semuanya bisa diubah lagi kapan saja.", "Here is your setup. You can change all of it any time.";
+    SetupSumShape => "Bentuk", "Shape";
+    SetupSumMascot => "Maskot", "Mascot";
+    SetupSumFeatures => "Fitur", "Features";
+    SetupSumOpen => "Cara buka", "Opens by";
+    SetupSumLang => "Bahasa", "Language";
+    SetupFeatCount => "{n} fitur di panel", "{n} features on the panel";
+    SetupTipHover => "Arahkan kursor ke notch di atas layar untuk membuka panel.", "Move the pointer to the notch at the top of the screen to open the panel.";
+    SetupTipClick => "Klik notch di atas layar untuk membuka panel.", "Click the notch at the top of the screen to open the panel.";
+    SetupTipTray => "Klik kanan ikon Vale di tray untuk membuka Pengaturan.", "Right-click Vale's tray icon to open Settings.";
+    SetupTipAgain => "Mau ubah lagi? Pilih \"Setup ulang\" di menu tray, atau Pengaturan → Umum.", "Want to change it? Pick \"Run setup again\" in the tray menu, or Settings → General.";
+    SetupTipAccess => "Setelah ini Windows meminta izin notifikasi. Izinkan supaya notifikasi muncul di notch.", "Next, Windows asks for access to notifications. Allow it so they show in the notch.";
+    SetupChange => "Ubah pilihan", "Change choices";
+    SetupStart => "Mulai pakai Vale", "Start using Vale";
+    SetupLangName => "Indonesia", "English";
+    SetupRow => "Setup awal", "First-run setup";
+    SetupRowDesc => "Pilih lagi bentuk, maskot, fitur dan cara buka", "Pick the shape, mascot, features and open mode again";
+    SetupRun => "Jalankan", "Run";
 }
 
 /// `key` in `lang`.
@@ -5671,6 +5735,43 @@ mod tests {
         let page = oauth_page(Lang::En, Key::OauthConnected);
         assert!(page.starts_with("<!doctype html><html lang=\"en\">"));
         assert!(page.contains("Connected. You can go back to the island."));
+    }
+
+    #[test]
+    fn setup_feature_descriptions_are_short() {
+        let feats = [
+            Key::SetupFeatCalendar,
+            Key::SetupFeatReminders,
+            Key::SetupFeatNotes,
+            Key::SetupFeatPomodoro,
+            Key::SetupFeatMedia,
+            Key::SetupFeatClipboard,
+            Key::SetupFeatNotifications,
+            Key::SetupFeatShelf,
+            Key::SetupFeatRecord,
+            Key::SetupFeatMixer,
+            Key::SetupFeatSystem,
+            Key::SetupFeatDevices,
+            Key::SetupFeatCli,
+            Key::SetupFeatArrange,
+        ];
+        for key in feats {
+            for lang in [Lang::Id, Lang::En] {
+                let s = text(lang, key);
+                assert!(s.chars().count() <= 24, "{key:?} {lang:?} {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn setup_strings_have_no_em_dash() {
+        for &key in Key::ALL {
+            if format!("{key:?}").starts_with("Setup") || key == Key::MenuSetup {
+                for lang in [Lang::Id, Lang::En] {
+                    assert!(!text(lang, key).contains('\u{2014}'), "{key:?} {lang:?}");
+                }
+            }
+        }
     }
 }
 
