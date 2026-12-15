@@ -119,7 +119,8 @@ fn opens_windows(arg: Option<&str>) -> bool {
             | "--demo-captions"
             | "--demo-transcript"
             | "--demo-sign"
-            | "--settings",
+            | "--settings"
+            | "--setup",
         ) => true,
         Some(_) => false,
     }
@@ -362,6 +363,14 @@ fn main() {
             demo_lang_from_env();
             let args: Vec<String> = std::env::args().skip(2).collect();
             ui::settings::run_demo(&args);
+        }
+        // `--setup [light|dark] [id|en] [0-5]`: the first-run setup window
+        // alone, no island (`setup/window.rs`).
+        #[cfg(debug_assertions)]
+        Some("--setup") => {
+            attach_parent_console();
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            setup::run_demo(&args);
         }
         Some("--install-hooks") => {
             attach_parent_console();

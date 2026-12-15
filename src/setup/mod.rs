@@ -4,20 +4,29 @@
 //!
 //! - `choices`: pure rules, what a choice means for the config.
 //! - `layout`: pure screens, geometry, hits, clicks and keys of the window.
+//! - `window`: the Win32 window, Direct2D drawing, input, `--setup`.
 //!
 //! The window never calls into `App`: it posts a boxed `Event` to the island
 //! with `WM_APP_SETUP`, and the island applies it as Settings actions.
 
 pub mod choices;
 pub mod layout;
+mod window;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-use crate::config::Loaded;
+use crate::config::{Loaded, UiFont};
 use crate::i18n::Lang;
+use crate::theme::{Accent, Surface, WindowTheme};
+use crate::ui::cat_style::CatLook;
+use crate::ui::settings_window::Rc;
 use choices::Choices;
+use layout::Screen;
+
+#[cfg(debug_assertions)]
+pub use window::run_demo;
 
 /// Posted to the island by the setup window: `lparam` is a `Box<Event>`.
 pub const WM_APP_SETUP: u32 = WM_APP + 104;
@@ -49,6 +58,58 @@ pub fn post_event(island: HWND, event: Event) {
     if posted.is_err() {
         drop(unsafe { Box::from_raw(ptr) });
     }
+}
+
+/// What the setup window opens with.
+pub struct OpenArgs {
+    /// The island, which gets `WM_APP_SETUP`. `None` in the demo: the events
+    /// are only printed.
+    pub island: Option<HWND>,
+    pub choices: Choices,
+    pub lang: Lang,
+    pub first_run: bool,
+    pub font: UiFont,
+    pub accent: Accent,
+    pub surface: Surface,
+    pub window_theme: WindowTheme,
+    /// The mascots' coats (the accessory is not drawn).
+    pub look: CatLook,
+    /// The notch monitor's work area, px.
+    pub area: Rc,
+    pub dpi: u32,
+    /// The notch's bottom edge, px.
+    pub notch_bottom: i32,
+    pub screen: Screen,
+}
+
+/// Opens the window and shows it. When it is already open it is only brought
+/// forward and `args` is ignored, so the first open's state stays. False when
+/// the window could not be made.
+pub fn open(args: OpenArgs) -> bool {
+    window::open(args)
+}
+
+/// Closes the window without an event (the island is ending).
+pub fn close() {
+    window::close();
+}
+
+pub fn hwnd() -> Option<HWND> {
+    window::hwnd()
+}
+
+pub fn is_open() -> bool {
+    window::hwnd().is_some()
+}
+
+/// The window's rect: `WIN_W` x `WIN_H` dip at `dpi`, centred in `area`,
+/// 24 dip under the notch and kept inside `area`.
+pub fn place(area: Rc, dpi: u32, notch_bottom: i32) -> Rc {
+    let px = |dip: f32| (dip * dpi.max(96) as f32 / 96.0).round() as i32;
+    let (w, h) = (px(layout::WIN_W), px(layout::WIN_H));
+    let left = (area.left + (area.width() - w) / 2).max(area.left);
+    let top = (notch_bottom + px(24.0)).min(area.bottom - h).max(area.top);
+    Rc { left, top, right: left + w, bottom: top + h }
 }
 
 /// The setup shows at start until a first run finished, but never over a
@@ -92,6 +153,17 @@ mod tests {
     #[test]
     fn the_message_number_is_pinned() {
         assert_eq!(WM_APP_SETUP, WM_APP + 104);
+    }
+
+    #[test]
+    fn place_centres_under_the_notch() {
+        let area = Rc { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let r = place(area, 96, 32);
+        assert_eq!((r.left, r.top, r.width(), r.height()), (640, 56, 640, 620));
+        let r = place(area, 144, 32);
+        assert_eq!((r.width(), r.height()), (960, 930));
+        assert_eq!(r.left, 480);
+        assert!(r.top >= 0 && r.bottom <= 1040, "{r:?}");
     }
 
     #[test]
