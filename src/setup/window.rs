@@ -1,6 +1,7 @@
 //! The setup window: a borderless Win32 window drawn with Direct2D from what
-//! `layout` returns. It only draws on input, a resize or a DPI change (no
-//! timer, no thread).
+//! `layout` and `motion` return. It paints on input, a resize, a DPI change,
+//! and while an animation runs (a frame clock that exists only then); a
+//! one-shot timer turns the happy face back.
 //!
 //! State lives in this module's `thread_local!` (`WIN`). The window
 //! procedure never calls into `App`: what the user did goes to the island as
@@ -8,26 +9,32 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_FLAT, D2D1_DASH_STYLE_DASH, D2D1_ELLIPSE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_IMMEDIATELY, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT,
+    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH, D2D1_DASH_STYLE_SOLID,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
+    D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_IMMEDIATELY, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1CreateFactory,
+    ID2D1Factory, ID2D1HwndRenderTarget, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -45,31 +52,48 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, HTCAPTION,
-    HTCLIENT, IDC_ARROW, IsIconic, LoadCursorW, LoadIconW, RegisterClassExW,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    HTCLIENT, IDC_ARROW, IsIconic, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
+    RegisterClassExW, SIZE_MINIMIZED, SIZE_RESTORED, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT,
-    WM_SIZE, WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU,
 };
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
+use super::desk;
 use super::layout::{self, Hit, Ink, Layout, Rect, Screen, State, TITLE_H, WIN_H, WIN_W};
+use super::motion::{self, Frame, Motion};
 use super::{Event, OpenArgs, effective_dpi, place, post_event};
-use crate::config::UiFont;
-use crate::i18n::{Key, text};
+use crate::app::client_animations_on;
+use crate::config::{Style, UiFont};
+use crate::i18n::{self, Key, text};
+use crate::shortcuts::page_icon;
 use crate::theme::{CatAccessory, Coat, Mascot, Surface, WindowPalette};
-use crate::ui::settings_controls::{mix, primary_fill, tag_colors};
-use crate::ui::settings_window::Rc;
 use crate::ui::cat_style::CatLook;
 use crate::ui::fonts::{Face, Role};
+use crate::ui::frame_clock::{FrameClock, WM_APP_FRAME};
+use crate::ui::icons::IconSet;
 use crate::ui::robot::{Expr, Pose, RobotPainter};
+use crate::ui::settings_controls::{mix, primary_fill, tag_colors};
+use crate::ui::settings_window::Rc;
 
 const CLASS: PCWSTR = w!("ValeSetup");
+/// One-shot timer id (window-local) that reverts the mascot's happy face to idle.
+const TIMER_FACE: usize = 1;
+/// Max cached notch geometries (fill, dark outline, focus ring, plus spare slots).
+const NOTCH_GEOM_CAP: usize = 6;
 
+/// The desk behind the notch and the card (the mockup's `--desk`).
+const DESK_LIGHT: u32 = 0xE8DED1;
+const DESK_DARK: u32 = 0x120E0B;
+/// The card's soft shadow colour (`rgba(23,18,15)` in the mockup).
+const SHADOW: u32 = 0x17120F;
 /// The shape pictures' wallpaper (the mockup's `--wall`).
 const WALL: u32 = 0x55606B;
-/// The text on the island-coloured tip badges (the mockup's `--isl-tx`).
+/// The text on the desk notch and the island-coloured tip badges (the mockup's `--isl-tx`).
 const ISLAND_TEXT: u32 = 0xF4EDE4;
 /// The close button's hover, as on Windows' own caption.
 const CLOSE_HOVER: u32 = 0xE81123;
@@ -160,6 +184,174 @@ impl Fonts {
 struct Target {
     rt: ID2D1HwndRenderTarget,
     brush: ID2D1SolidColorBrush,
+    layer: ID2D1Layer,
+}
+
+fn fbits(v: f32) -> u32 {
+    if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+/// Rounds a remaining duration up to whole milliseconds (at least 1 ms) for
+/// `SetTimer`, so the timer never fires slightly before the deadline.
+fn ceil_ms(d: Duration) -> u32 {
+    let ms = d.as_millis() + u128::from(d.subsec_nanos() % 1_000_000 != 0);
+    ms.clamp(1, u128::from(u32::MAX)) as u32
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FaceTimerOp {
+    Keep,
+    Set(u32),
+    Kill,
+}
+
+/// Decides whether `TIMER_FACE` needs `SetTimer`, `KillTimer`, or nothing,
+/// avoiding redundant timer syscalls on every frame of an animation.
+fn face_timer_op(
+    armed: Option<Instant>,
+    want_rem: Option<Duration>,
+    now: Instant,
+) -> (Option<Instant>, FaceTimerOp) {
+    match want_rem {
+        None => match armed {
+            Some(_) => (None, FaceTimerOp::Kill),
+            None => (None, FaceTimerOp::Keep),
+        },
+        Some(rem) => {
+            let want = now + rem;
+            let same = armed.is_some_and(|prev| {
+                prev.max(want).saturating_duration_since(prev.min(want)) < Duration::from_millis(1)
+            });
+            if same {
+                (armed, FaceTimerOp::Keep)
+            } else {
+                (Some(want), FaceTimerOp::Set(ceil_ms(rem)))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct NotchGeomKey([u32; 6]);
+
+impl NotchGeomKey {
+    fn new(r: Rect, top_r: f32, bot_r: f32) -> Self {
+        Self([fbits(r.x), fbits(r.y), fbits(r.w), fbits(r.h), fbits(top_r), fbits(bot_r)])
+    }
+}
+
+/// Small LRU cache of device-independent notch path geometries, keyed on rect
+/// and corner radii, so 60 fps animations that leave the notch still do not
+/// rebuild the fill, dark outline and focus ring each frame.
+struct NotchGeomCache {
+    entries: Vec<(NotchGeomKey, ID2D1PathGeometry)>,
+}
+
+impl NotchGeomCache {
+    fn new() -> Self {
+        Self { entries: Vec::with_capacity(NOTCH_GEOM_CAP) }
+    }
+
+    fn get(
+        &mut self,
+        d2d: &ID2D1Factory,
+        r: Rect,
+        top_r: f32,
+        bot_r: f32,
+    ) -> Result<ID2D1PathGeometry> {
+        let key = NotchGeomKey::new(r, top_r, bot_r);
+        if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
+            if pos + 1 < self.entries.len() {
+                let item = self.entries.remove(pos);
+                self.entries.push(item);
+            }
+            return Ok(self.entries.last().expect("present").1.clone());
+        }
+        let geom = notch_geometry(d2d, r, top_r, bot_r)?;
+        if self.entries.len() >= NOTCH_GEOM_CAP {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, geom.clone()));
+        Ok(geom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum TextAlign {
+    Leading,
+    Center,
+    Trailing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TextKey {
+    text: String,
+    size: u32,
+    bold: bool,
+    w: u32,
+    h: u32,
+    align: TextAlign,
+}
+
+/// Per-`Layout` cache of DirectWrite text layouts (cleared whenever `set_state`
+/// builds a new `Layout`), avoiding 20-40 `CreateTextLayout` calls every frame.
+struct TextLayoutCache {
+    entries: HashMap<TextKey, IDWriteTextLayout>,
+}
+
+impl TextLayoutCache {
+    fn new() -> Self {
+        Self { entries: HashMap::new() }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn get(
+        &mut self,
+        fonts: &Fonts,
+        text: &str,
+        size: f32,
+        bold: bool,
+        w: f32,
+        h: f32,
+        align: TextAlign,
+    ) -> Result<IDWriteTextLayout> {
+        let key = TextKey {
+            text: text.to_owned(),
+            size: (size * 4.0).round() as u32,
+            bold,
+            w: fbits(w),
+            h: fbits(h),
+            align,
+        };
+        if let Some(tl) = self.entries.get(&key) {
+            return Ok(tl.clone());
+        }
+        let tl = fonts.layout(text, size, bold, w, h)?;
+        match align {
+            TextAlign::Leading => {}
+            TextAlign::Center => unsafe {
+                let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            },
+            TextAlign::Trailing => unsafe {
+                let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            },
+        }
+        self.entries.insert(key, tl.clone());
+        Ok(tl)
+    }
+}
+
+/// Starts the opening animations for `s` when the window first appears.
+fn opening_motion(s: &State, on: bool, now: Instant) -> Motion {
+    let mut motion = Motion::new(on);
+    let cur = still_frame(s);
+    for a in motion::changes(None, s, &cur) {
+        motion.start(a, now);
+    }
+    motion
 }
 
 struct Win {
@@ -167,15 +359,23 @@ struct Win {
     island: Option<HWND>,
     state: State,
     layout: Layout,
+    motion: Motion,
+    clock: Option<FrameClock>,
+    /// Deadline currently armed on `TIMER_FACE`, if any.
+    face_due: Option<Instant>,
     dpi: u32,
     fonts: Fonts,
     d2d: ID2D1Factory,
     robot: RobotPainter,
+    icons: IconSet,
     dash: ID2D1StrokeStyle,
+    round: ID2D1StrokeStyle,
     target: Option<Target>,
+    notch_geoms: RefCell<NotchGeomCache>,
+    text_layouts: RefCell<TextLayoutCache>,
     p: WindowPalette,
     /// The island's surface and the mascots' coats: the island's fill for
-    /// the shape pictures and the tip badges follows the mascot picked.
+    /// the desk notch, the shape pictures and the tip badges follows the mascot picked.
     surface: Surface,
     look: CatLook,
     /// Frames lost in a row (`paint` retries a few times).
@@ -281,6 +481,7 @@ pub(super) fn open(args: OpenArgs) -> bool {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }
+    with(|w| w.sync(Instant::now()));
     true
 }
 
@@ -289,7 +490,10 @@ pub(super) fn close() {
         return;
     };
     let hwnd = win.hwnd;
-    // The Direct2D objects go before their window.
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_FACE);
+    }
+    // The frame clock and Direct2D objects go before their window.
     drop(win);
     unsafe {
         let _ = DestroyWindow(hwnd);
@@ -335,6 +539,21 @@ impl Win {
             )
         }
         .ok()?;
+        let round = unsafe {
+            d2d.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 10.0,
+                    dashStyle: D2D1_DASH_STYLE_SOLID,
+                    dashOffset: 0.0,
+                },
+                None,
+            )
+        }
+        .ok()?;
         let fonts = Fonts::new(args.font).ok()?;
         let p = crate::theme::window_for(
             args.accent,
@@ -344,17 +563,25 @@ impl Win {
         );
         let state = State::new(args.screen, args.choices, args.pages, args.lang, args.first_run);
         let layout = fonts.lay_out(&state);
+        let motion = opening_motion(&state, client_animations_on(), Instant::now());
         Some(Win {
             hwnd,
             island: args.island,
             layout,
             state,
+            motion,
+            clock: None,
+            face_due: None,
             dpi: effective_dpi(args.area, args.dpi),
             robot: RobotPainter::new(&d2d).ok()?,
+            icons: IconSet::new(&d2d).ok()?,
             fonts,
             d2d,
             dash,
+            round,
             target: None,
+            notch_geoms: RefCell::new(NotchGeomCache::new()),
+            text_layouts: RefCell::new(TextLayoutCache::new()),
             p,
             surface: args.surface,
             look: CatLook {
@@ -371,11 +598,40 @@ impl Win {
         (x as f32 * k, y as f32 * k)
     }
 
-    /// Takes `next` and draws again when anything shown changed.
+    /// Keeps the frame clock alive only while an animation moves and the
+    /// window is not minimised, and updates the one-shot happy-face timer only
+    /// when its due time changes.
+    fn sync(&mut self, now: Instant) {
+        self.motion.prune(now);
+        let iconic = unsafe { IsIconic(self.hwnd).as_bool() };
+        let want_clock = !iconic && self.motion.moving(now);
+        if want_clock && self.clock.is_none() {
+            self.clock = Some(FrameClock::start(self.hwnd.0 as isize));
+        } else if !want_clock {
+            self.clock = None;
+        }
+        let (due, op) = face_timer_op(self.face_due, self.motion.face_revert_in(now), now);
+        self.face_due = due;
+        match op {
+            FaceTimerOp::Keep => {}
+            FaceTimerOp::Set(ms) => unsafe {
+                SetTimer(Some(self.hwnd), TIMER_FACE, ms, None);
+            },
+            FaceTimerOp::Kill => unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_FACE);
+            },
+        }
+    }
+
+    /// Takes `next`, starts any animations for what changed, and draws again.
     fn set_state(&mut self, next: State) {
         if next == self.state {
             return;
         }
+        let now = Instant::now();
+        let cur = self.motion.frame(&self.state, now);
+        let anims = motion::changes(Some(&self.state), &next, &cur);
+        let stop_arrow = next.tried && !self.state.tried;
         if next.lang != self.state.lang {
             let title = HSTRING::from(text(next.lang, Key::SetupTitle));
             unsafe {
@@ -384,9 +640,68 @@ impl Win {
         }
         self.state = next;
         self.layout = self.fonts.lay_out(&self.state);
+        self.text_layouts.borrow_mut().clear();
+        if stop_arrow {
+            self.motion.stop_arrow();
+        }
+        for a in anims {
+            self.motion.start(a, now);
+        }
+        self.sync(now);
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        self.sync(now);
+        if let Some(clock) = &self.clock {
+            clock.ack();
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn face_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_FACE);
+        }
+        self.face_due = None;
+        self.sync(Instant::now());
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn setting_change(&mut self) {
+        let on = client_animations_on();
+        if on == self.motion.on() {
+            return;
+        }
+        let now = Instant::now();
+        self.motion.set_on(on);
+        self.sync(now);
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn notch_geom(&self, r: Rect, top_r: f32, bot_r: f32) -> Result<ID2D1PathGeometry> {
+        self.notch_geoms.borrow_mut().get(&self.d2d, r, top_r, bot_r)
+    }
+
+    fn text_layout(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        w: f32,
+        h: f32,
+        align: TextAlign,
+    ) -> Result<IDWriteTextLayout> {
+        self.text_layouts.borrow_mut().get(&self.fonts, text, size, bold, w, h, align)
     }
 
     fn pointer_move(&mut self, x: i32, y: i32) {
@@ -401,12 +716,12 @@ impl Win {
         }
         let (x, y) = self.dip(x, y);
         let hover = layout::hit_at(&self.layout, x, y);
-        self.set_state(State { hover, ..self.state.clone() });
+        self.set_state(layout::hover(&self.state, hover));
     }
 
     fn pointer_leave(&mut self) {
         self.tracking = false;
-        self.set_state(State { hover: None, ..self.state.clone() });
+        self.set_state(layout::hover(&self.state, None));
     }
 
     /// A press shows on its hit; the click comes on the release over it. A
@@ -429,12 +744,10 @@ impl Win {
             let _ = ReleaseCapture();
         }
         let (x, y) = self.dip(x, y);
-        let over = layout::hit_at(&self.layout, x, y);
         let pressed = self.state.pressed;
-        let mut s = State { pressed: None, ..self.state.clone() };
-        let mut events = Vec::new();
-        if let Some(hit) = pressed.filter(|h| Some(*h) == over) {
-            (s, events) = layout::click(&s, hit);
+        let clicked = pressed.is_some() && pressed == layout::hit_at(&self.layout, x, y);
+        let (mut s, events) = layout::release(&self.state, &self.layout, pressed, x, y);
+        if clicked {
             s.hover = layout::hit_at(&self.fonts.lay_out(&s), x, y);
         }
         self.set_state(s);
@@ -517,7 +830,8 @@ impl Win {
             let rt = self.d2d.CreateHwndRenderTarget(&props, &hwnd_props)?;
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
             let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None)?;
-            self.target = Some(Target { rt, brush });
+            let layer = rt.CreateLayer(None)?;
+            self.target = Some(Target { rt, brush, layer });
         }
         Ok(())
     }
@@ -527,14 +841,15 @@ impl Win {
         if self.ensure_target().is_err() {
             return;
         }
+        let frame = self.motion.frame(&self.state, Instant::now());
         let t = self.target.as_ref().expect("ensured");
         let rt: &ID2D1RenderTarget = &t.rt;
-        let painter = Painter { win: self, rt, brush: &t.brush };
+        let painter = Painter { win: self, rt, brush: &t.brush, layer: &t.layer };
         unsafe {
             rt.BeginDraw();
             rt.Clear(Some(&color(self.p.card, 1.0)));
         }
-        painter.frame();
+        painter.frame(&frame);
         if unsafe { rt.EndDraw(None, None) }.is_ok() {
             self.lost = 0;
             return;
@@ -566,7 +881,8 @@ fn grow(r: Rect, by: f32) -> Rect {
 /// The corner radius a hit is drawn with.
 fn radius(hit: Hit) -> f32 {
     match hit {
-        Hit::Lang(_) | Hit::Close => 6.0,
+        Hit::Lang(_) | Hit::Close | Hit::Peek => 6.0,
+        Hit::Notch => 16.0,
         Hit::Vale | Hit::Own => 12.0,
         Hit::Shape(_) | Hit::Mascot(_) | Hit::Open(_) => 10.0,
         Hit::Feature(_) | Hit::SkipRest | Hit::Back | Hit::Next | Hit::Change | Hit::Start => 8.0,
@@ -601,10 +917,74 @@ fn island_rgb(surface: Surface, look: CatLook, mascot: Option<Mascot>) -> u32 {
     surface.resolve(coat_of(look), mascot.is_some()).rgb()
 }
 
+/// A resting frame built from `s` (no running animations).
+fn still_frame(s: &State) -> Frame {
+    let pill = if s.choices.style == Style::Pill { 1.0 } else { 0.0 };
+    let open = if s.open { 1.0 } else { 0.0 };
+    Frame::still(pill, open, Expr::Idle)
+}
+
+/// Geometry parameters `(rect, top_radius, bottom_radius)` for the 2 dip
+/// `Hit::Notch` focus ring (outer edge 4 dip outside `r`, centreline 3 dip
+/// outside). Square top corners stay square so the desk clip hides the top
+/// edge instead of rounding into the notch.
+fn notch_ring(r: Rect, top_r: f32, bot_r: f32) -> (Rect, f32, f32) {
+    (grow(r, 3.0), if top_r > 0.0 { top_r + 3.0 } else { 0.0 }, bot_r + 3.0)
+}
+
+/// Rounded rect with independent top and bottom corner radii, for the desk
+/// notch and its morph between Notch and Pill.
+fn notch_geometry(
+    d2d: &ID2D1Factory,
+    r: Rect,
+    top_r: f32,
+    bot_r: f32,
+) -> Result<ID2D1PathGeometry> {
+    let max_r = (r.w * 0.5).min(r.h * 0.5).max(0.0);
+    let tr = top_r.clamp(0.0, max_r);
+    let br = bot_r.clamp(0.0, max_r);
+    let arc = |to: Vector2, rad: f32| D2D1_ARC_SEGMENT {
+        point: to,
+        size: D2D_SIZE_F { width: rad, height: rad },
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    };
+    unsafe {
+        let geom = d2d.CreatePathGeometry()?;
+        let sink = geom.Open()?;
+        sink.BeginFigure(Vector2::new(r.x + tr, r.y), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLine(Vector2::new(r.right() - tr, r.y));
+        if tr > 0.0 {
+            sink.AddArc(&arc(Vector2::new(r.right(), r.y + tr), tr));
+        }
+        if r.bottom() - br > r.y + tr {
+            sink.AddLine(Vector2::new(r.right(), r.bottom() - br));
+        }
+        if br > 0.0 {
+            sink.AddArc(&arc(Vector2::new(r.right() - br, r.bottom()), br));
+        }
+        sink.AddLine(Vector2::new(r.x + br, r.bottom()));
+        if br > 0.0 {
+            sink.AddArc(&arc(Vector2::new(r.x, r.bottom() - br), br));
+        }
+        if r.bottom() - br > r.y + tr {
+            sink.AddLine(Vector2::new(r.x, r.y + tr));
+        }
+        if tr > 0.0 {
+            sink.AddArc(&arc(Vector2::new(r.x + tr, r.y), tr));
+        }
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        Ok(geom)
+    }
+}
+
 struct Painter<'a> {
     win: &'a Win,
     rt: &'a ID2D1RenderTarget,
     brush: &'a ID2D1SolidColorBrush,
+    layer: &'a ID2D1Layer,
 }
 
 impl Painter<'_> {
@@ -648,22 +1028,191 @@ impl Painter<'_> {
         };
     }
 
+    fn line_round(&self, a: (f32, f32), b: (f32, f32), width: f32) {
+        unsafe {
+            self.rt.DrawLine(
+                Vector2::new(a.0, a.1),
+                Vector2::new(b.0, b.1),
+                self.brush,
+                width,
+                &self.win.round,
+            )
+        };
+    }
+
     fn island(&self) -> u32 {
         island_rgb(self.win.surface, self.win.look, self.win.state.choices.mascot)
     }
 
-    fn frame(&self) {
+    fn is_title_hit(hit: Hit) -> bool {
+        matches!(hit, Hit::Lang(_) | Hit::Close)
+    }
+
+    fn frame(&self, f: &Frame) {
         let w = self.win;
         let (p, l, s) = (&w.p, &w.layout, &w.state);
-        // The title bar's hairline.
+
+        // 1. Title bar (cleared to `p.card` by `Win::paint`).
         self.set_rgba(p.border);
         self.line((0.0, TITLE_H - 0.5), (WIN_W, TITLE_H - 0.5), 1.0);
         self.fill(l.seg, 8.0, p.button, 1.0);
-        if let Some(panel) = l.panel {
-            self.fill(panel, 8.0, p.bg, 1.0);
+        for (hit, r) in l.hits.iter().filter(|(h, _)| Self::is_title_hit(*h)) {
+            self.hit(*hit, *r, s);
         }
+        for (hit, r) in l.icons.iter().filter(|(h, _)| Self::is_title_hit(*h)) {
+            self.icon(*hit, *r, s);
+        }
+        for t in l.texts.iter().filter(|t| t.rect.y < TITLE_H) {
+            self.text(t);
+        }
+
+        // 2. Desk background.
+        let desk_rect = Rect { x: 0.0, y: TITLE_H, w: WIN_W, h: WIN_H - TITLE_H };
+        self.fill(desk_rect, 0.0, if p.light { DESK_LIGHT } else { DESK_DARK }, 1.0);
+
+        // 3. Faint decorative windows on the desk.
+        for dw in desk::windows() {
+            self.fill(dw, 8.0, p.card, 0.55);
+            self.set_rgba(p.border);
+            self.outline(dw, 8.0, 1.0);
+            self.fill_brush(Rect { x: dw.x + 10.0, y: dw.y + 9.0, w: dw.w * 0.4, h: 6.0 }, 3.0);
+        }
+
+        // 4. Up arrow on Welcome before the try.
+        if let Some(ar) = l.arrow {
+            let sx = ar.w / 20.0;
+            let sy = ar.h / 20.0;
+            let y0 = ar.y + f.arrow_dy;
+            let tip = (ar.x + 10.0 * sx, y0 + 4.5 * sy);
+            self.set(tag_colors(p).0, 1.0);
+            self.line_round((ar.x + 10.0 * sx, y0 + 16.0 * sy), tip, 2.0);
+            self.line_round((ar.x + 5.0 * sx, y0 + 9.5 * sy), tip, 2.0);
+            self.line_round(tip, (ar.x + 15.0 * sx, y0 + 9.5 * sy), 2.0);
+        }
+
+        // 5. Desk notch (shape, mascot, clock, and panel tiles).
+        let vis = layout::visible(s);
+        let notch_r = desk::notch_rect(f.pill, f.open, desk::rows(vis.len()));
+        let (top_r, bot_r) = desk::notch_radii(f.pill, f.open, notch_r);
+        if let Ok(geom) = w.notch_geom(notch_r, top_r, bot_r) {
+            self.set(self.island(), 1.0);
+            unsafe { self.rt.FillGeometry(&geom, self.brush, None) };
+        }
+        if !p.light {
+            let inner = grow(notch_r, -0.5);
+            if let Ok(geom) =
+                w.notch_geom(inner, (top_r - 0.5).max(0.0), (bot_r - 0.5).max(0.0))
+            {
+                let clip = Rect { y: TITLE_H + 1.0, h: desk_rect.h - 1.0, ..desk_rect };
+                unsafe { self.rt.PushAxisAlignedClip(&d2d(clip), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                self.set(ISLAND_TEXT, 0.24);
+                unsafe { self.rt.DrawGeometry(&geom, self.brush, 1.0, None) };
+                unsafe { self.rt.PopAxisAlignedClip() };
+            }
+        }
+        unsafe { self.rt.PushAxisAlignedClip(&d2d(notch_r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        if let Some(mascot) = s.choices.mascot {
+            let look = CatLook { mascot, ..w.look };
+            w.robot.paint(
+                self.rt,
+                self.brush,
+                desk::mascot_rect(notch_r),
+                f.expr,
+                f.pose,
+                1.0,
+                look,
+            );
+        }
+        let clk = desk::clock_rect(notch_r);
+        if let Ok(tl) = w.text_layout("09.41", 13.0, true, clk.w, clk.h, TextAlign::Trailing) {
+            unsafe {
+                self.set(ISLAND_TEXT, 1.0);
+                self.rt.DrawTextLayout(
+                    Vector2::new(clk.x, clk.y),
+                    &tl,
+                    self.brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
+            }
+        }
+        if f.tiles_alpha > 0.0 {
+            let a = f.tiles_alpha.clamp(0.0, 1.0);
+            for (i, &page) in vis.iter().enumerate() {
+                let tile = desk::tile_rect(notch_r, i);
+                let pop_scale = f.pops.iter().find(|(pg, _)| *pg == page).map(|&(_, sc)| sc);
+                let mut before = Matrix3x2::identity();
+                if let Some(scale) = pop_scale {
+                    let cx = tile.x + tile.w * 0.5;
+                    let cy = tile.y + tile.h * 0.5;
+                    unsafe {
+                        self.rt.GetTransform(&mut before);
+                        self.rt.SetTransform(
+                            &(Matrix3x2::scale_around(scale, scale, Vector2::new(cx, cy)) * before),
+                        );
+                    }
+                }
+                self.fill(tile, 10.0, ISLAND_TEXT, 0.08 * a);
+                let _ = w.icons.draw(
+                    self.rt,
+                    self.brush,
+                    page_icon(page),
+                    tile,
+                    tile.h * 0.5,
+                    ISLAND_TEXT,
+                    a,
+                    None,
+                );
+                if pop_scale.is_some() {
+                    unsafe { self.rt.SetTransform(&before) };
+                }
+            }
+        }
+        unsafe { self.rt.PopAxisAlignedClip() };
+
+        // 6. Floating card shadow, fill and outline.
+        self.set(SHADOW, 0.025);
+        for i in 1..=8 {
+            let d = i as f32;
+            let mut sh = grow(l.card, d);
+            sh.y += d * 1.25;
+            self.fill_brush(sh, desk::CARD_R + d);
+        }
+        self.fill(l.card, desk::CARD_R, p.card, 1.0);
+        self.set_rgba(p.border);
+        self.outline(l.card, desk::CARD_R, 1.0);
+
+        // 7. Card content, translated by `f.card_dy` and faded by `f.card_alpha`.
+        let use_layer = f.card_alpha < 0.999;
+        let use_shift = f.card_dy.abs() > 1e-4;
+        if use_layer {
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: d2d(l.card),
+                geometricMask: ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: f.card_alpha.clamp(0.0, 1.0),
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            unsafe { self.rt.PushLayer(&params, self.layer) };
+        } else if use_shift {
+            unsafe { self.rt.PushAxisAlignedClip(&d2d(l.card), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        }
+        let mut before = Matrix3x2::identity();
+        if use_shift {
+            unsafe {
+                self.rt.GetTransform(&mut before);
+                self.rt.SetTransform(&(Matrix3x2::translation(0.0, f.card_dy) * before));
+            }
+        }
+
         for (r, on) in &l.dots {
             self.fill(*r, r.h / 2.0, if *on { p.accent } else { p.button_hover }, 1.0);
+        }
+        for c in &l.chips {
+            self.fill(*c, 8.0, p.card, 1.0);
+            self.set_rgba(p.border);
+            self.outline(*c, 8.0, 1.0);
         }
         for b in &l.badges {
             self.fill(*b, 7.0, self.island(), 1.0);
@@ -673,21 +1222,76 @@ impl Painter<'_> {
                 self.outline(*b, 7.0, 1.0);
             }
         }
-        for (hit, r) in &l.hits {
+        for (hit, r) in l.hits.iter().filter(|(h, _)| !Self::is_title_hit(*h) && *h != Hit::Notch) {
             self.hit(*hit, *r, s);
         }
-        for (hit, r) in &l.icons {
+        for (hit, r) in l.icons.iter().filter(|(h, _)| !Self::is_title_hit(*h)) {
             self.icon(*hit, *r, s);
         }
-        for t in &l.texts {
+        for t in l.texts.iter().filter(|t| t.rect.y >= TITLE_H) {
             self.text(t);
         }
-        if s.hover == Some(Hit::SkipRest) {
-            self.underline(l, Hit::SkipRest);
+        if let Some(t) = &l.count {
+            if let Some((from, progress)) = f.count {
+                let pt = progress.clamp(0.0, 1.0);
+                let old = layout::Text { text: i18n::setup_feat_short(s.lang, from), ..t.clone() };
+                unsafe { self.rt.PushAxisAlignedClip(&d2d(t.rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                self.text_at(&old, -8.0 * pt, 1.0 - pt);
+                self.text_at(t, 8.0 * (1.0 - pt), pt);
+                unsafe { self.rt.PopAxisAlignedClip() };
+            } else {
+                self.text(t);
+            }
         }
-        if let Some((hit, r)) = s.focus.and_then(|f| l.hits.iter().find(|(h, _)| *h == f)) {
+        if let Some(t) = &l.try_line {
+            let a = f.try_alpha.clamp(0.0, 1.0);
+            if s.try_ok {
+                let x0 = t.rect.x - 22.0;
+                let cy = t.rect.y + t.rect.h / 2.0;
+                self.set(ink_rgb(p, Ink::Tag), a);
+                self.line_round((x0 + 2.5, cy + 0.5), (x0 + 6.0, cy + 4.0), 2.0);
+                self.line_round((x0 + 6.0, cy + 4.0), (x0 + 13.0, cy - 4.0), 2.0);
+            }
+            self.text_at(t, 0.0, a);
+        }
+
+        // 8. Link hover underline (both SkipRest and Peek live inside the card).
+        if let Some(hit @ (Hit::SkipRest | Hit::Peek)) = s.hover {
+            self.underline(l, hit);
+        }
+
+        // 9a. Focus ring for card hits (moves and fades with the card).
+        if let Some((hit, r)) = s.focus.and_then(|fh| l.hits.iter().find(|(h, _)| *h == fh))
+            && !Self::is_title_hit(*hit)
+            && *hit != Hit::Notch
+        {
             self.set(p.accent, 1.0);
             self.outline(grow(*r, 4.0), radius(*hit) + 4.0, 2.0);
+        }
+
+        if use_shift {
+            unsafe { self.rt.SetTransform(&before) };
+        }
+        if use_layer {
+            unsafe { self.rt.PopLayer() };
+        } else if use_shift {
+            unsafe { self.rt.PopAxisAlignedClip() };
+        }
+
+        // 9b. Focus ring for title bar hits and the desk notch.
+        if let Some((hit, r)) = s.focus.and_then(|fh| l.hits.iter().find(|(h, _)| *h == fh)) {
+            if *hit == Hit::Notch {
+                let (ring_r, ring_top, ring_bot) = notch_ring(notch_r, top_r, bot_r);
+                if let Ok(geom) = w.notch_geom(ring_r, ring_top, ring_bot) {
+                    unsafe { self.rt.PushAxisAlignedClip(&d2d(desk_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                    self.set(p.accent, 1.0);
+                    unsafe { self.rt.DrawGeometry(&geom, self.brush, 2.0, None) };
+                    unsafe { self.rt.PopAxisAlignedClip() };
+                }
+            } else if Self::is_title_hit(*hit) {
+                self.set(p.accent, 1.0);
+                self.outline(grow(*r, 4.0), radius(*hit) + 4.0, 2.0);
+            }
         }
     }
 
@@ -740,17 +1344,24 @@ impl Painter<'_> {
                 self.outline(r, rad, 2.0);
             }
             Hit::Feature(_) => {
-                if hover {
+                if selected {
+                    self.set_rgba(p.selection);
+                    self.fill_brush(r, rad);
+                } else if hover {
                     self.fill(r, rad, p.hover, 1.0);
                 }
-                self.set_rgba(p.border);
+                if selected {
+                    self.set(p.accent, 1.0);
+                } else {
+                    self.set_rgba(p.border);
+                }
                 self.outline(r, rad, 1.0);
             }
             Hit::Next | Hit::Start => self.fill(r, rad, primary(p, hover, pressed), 1.0),
             Hit::Back | Hit::Change => {
                 self.fill(r, rad, if hover { p.button_hover } else { p.button }, 1.0);
             }
-            Hit::SkipRest => {}
+            Hit::SkipRest | Hit::Peek | Hit::Notch => {}
         }
     }
 
@@ -802,8 +1413,8 @@ impl Painter<'_> {
                 if layout::selected(s, hit) {
                     self.fill(r, 4.0, p.accent, 1.0);
                     self.set(p.on_accent, 1.0);
-                    self.line((r.x + 4.5, cy + 0.5), (r.x + 7.5, cy + 3.5), 2.0);
-                    self.line((r.x + 7.5, cy + 3.5), (r.x + 13.5, cy - 3.5), 2.0);
+                    self.line_round((r.x + 3.5, cy + 0.5), (r.x + 6.5, cy + 3.5), 2.0);
+                    self.line_round((r.x + 6.5, cy + 3.5), (r.x + 12.5, cy - 3.5), 2.0);
                 } else {
                     self.set(p.secondary, 1.0);
                     self.outline(r, 4.0, 2.0);
@@ -826,21 +1437,25 @@ impl Painter<'_> {
     }
 
     fn text(&self, t: &layout::Text) {
-        let Ok(tl) = self.win.fonts.layout(&t.text, t.size, t.bold, t.rect.w, t.rect.h) else {
+        self.text_at(t, 0.0, 1.0);
+    }
+
+    fn text_at(&self, t: &layout::Text, dy: f32, alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let align = if t.center { TextAlign::Center } else { TextAlign::Leading };
+        let Ok(tl) = self.win.text_layout(&t.text, t.size, t.bold, t.rect.w, t.rect.h, align)
+        else {
             return;
         };
-        if t.center {
-            unsafe {
-                let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            }
-        }
-        self.set(ink_rgb(&self.win.p, t.ink), 1.0);
+        self.set(ink_rgb(&self.win.p, t.ink), alpha);
         unsafe {
             self.rt.DrawTextLayout(
-                Vector2::new(t.rect.x, t.rect.y),
+                Vector2::new(t.rect.x, t.rect.y + dy),
                 &tl,
                 self.brush,
-                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
             );
         }
     }
@@ -877,7 +1492,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_SIZE => {
             let (w, h) = ((lparam.0 & 0xFFFF) as u32, ((lparam.0 >> 16) & 0xFFFF) as u32);
-            with(|win| win.resize(w, h));
+            with(|win| {
+                win.resize(w, h);
+                if wparam.0 == SIZE_MINIMIZED as usize || wparam.0 == SIZE_RESTORED as usize {
+                    win.sync(Instant::now());
+                }
+            });
         }
         WM_NCHITTEST => {
             let hit = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -930,6 +1550,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             return LRESULT(0);
         }
+        WM_APP_FRAME => {
+            if with(|w| w.tick()).is_none() && WIN.with(|cell| cell.try_borrow_mut().is_err()) {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_APP_FRAME, WPARAM(0), LPARAM(0));
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_FACE {
+                with(|w| w.face_timer());
+                return LRESULT(0);
+            }
+        }
+        WM_SETTINGCHANGE => {
+            with(|w| w.setting_change());
+        }
         WM_DPICHANGED => {
             let rect = unsafe { &*(lparam.0 as *const RECT) };
             with(|w| w.set_dpi((wparam.0 & 0xFFFF) as u32, rect));
@@ -939,6 +1576,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         // state still here means someone else destroyed it: the island hears
         // `Close`, as for the close button.
         WM_DESTROY => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_FACE);
+            }
             let gone = WIN.with(|cell| {
                 let mut slot = cell.try_borrow_mut().ok()?;
                 if slot.as_ref().is_some_and(|w| w.hwnd == hwnd) { slot.take() } else { None }
@@ -955,35 +1595,60 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// Per step screen and language, with the real font: the step dots' right
-/// edge, the first footer button's left edge, the lowest edge of anything in
-/// the body, and the widest text over its box.
+/// Measures one screen with the real font (tried, pill, all features ticked,
+/// first run): card top, open panel bottom, widest text over its box, and the
+/// number of distinct summary chip rows.
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
-fn footer_numbers(fonts: &Fonts) -> Vec<(Screen, crate::i18n::Lang, f32, f32, f32, f32)> {
+fn measure_card(
+    fonts: &Fonts,
+    screen: Screen,
+    lang: crate::i18n::Lang,
+    mascot: Option<Mascot>,
+    open_mode: crate::config::OpenMode,
+) -> (f32, f32, f32, usize) {
+    use super::choices::{Choices, pickable};
+    use crate::config::Style;
+    let all: Vec<crate::model::Page> = pickable().collect();
+    let mut s = State::new(
+        screen,
+        Choices { style: Style::Pill, mascot, ticked: all, open_mode },
+        crate::pages::PanelPages::fresh(),
+        lang,
+        true,
+    );
+    s.tried = true;
+    let l = fonts.lay_out(&s);
+    let panel_bottom = super::desk::notch_rect(
+        1.0,
+        1.0,
+        super::desk::rows(layout::visible(&s).len()),
+    )
+    .bottom();
+    let over = l
+        .texts
+        .iter()
+        .chain(l.count.iter())
+        .chain(l.try_line.iter())
+        .map(|t| fonts.width(&t.text, t.size, t.bold) - t.rect.w)
+        .fold(f32::MIN, f32::max);
+    let mut ys: Vec<i32> = l.chips.iter().map(|c| c.y.round() as i32).collect();
+    ys.sort_unstable();
+    ys.dedup();
+    (l.card.y, panel_bottom, over, ys.len())
+}
+
+/// Per screen and language, with the real font (tried, pill, all features
+/// ticked, first run): the card's top, the open panel's bottom, and the
+/// widest text over its box.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+fn card_numbers(fonts: &Fonts) -> Vec<(Screen, crate::i18n::Lang, f32, f32, f32)> {
+    use crate::config::OpenMode;
     use crate::i18n::Lang;
-    let footer = |h: Hit| matches!(h, Hit::SkipRest | Hit::Back | Hit::Next | Hit::Change | Hit::Start);
     let mut out = Vec::new();
     for screen in [Screen::Welcome, Screen::Shape, Screen::Mascot, Screen::Features, Screen::Open, Screen::Done] {
         for lang in [Lang::Id, Lang::En] {
-            let s = State::new(screen, super::choices::Choices::vale(), crate::pages::PanelPages::fresh(), lang, true);
-            let l = fonts.lay_out(&s);
-            let dots = l.dots.iter().map(|(r, _)| r.right()).fold(0.0, f32::max);
-            let foot: Vec<Rect> = l.hits.iter().filter(|(h, _)| footer(*h)).map(|(_, r)| *r).collect();
-            let first = foot.iter().map(|r| r.x).fold(WIN_W, f32::min);
-            let in_foot = |r: Rect| foot.iter().any(|f| f.contains(r.x + 0.5, r.y + 0.5));
-            let body = l
-                .hits
-                .iter()
-                .filter(|(h, _)| !footer(*h))
-                .map(|(_, r)| r.bottom())
-                .chain(l.texts.iter().filter(|t| !in_foot(t.rect)).map(|t| t.rect.bottom()))
-                .fold(0.0, f32::max);
-            let over = l
-                .texts
-                .iter()
-                .map(|t| fonts.width(&t.text, t.size, t.bold) - t.rect.w)
-                .fold(f32::MIN, f32::max);
-            out.push((screen, lang, dots, first, body, over));
+            let (card_top, panel_bottom, over, _) = measure_card(fonts, screen, lang, Some(Mascot::Cat), OpenMode::Hover);
+            out.push((screen, lang, card_top, panel_bottom, over));
         }
     }
     out
@@ -991,7 +1656,7 @@ fn footer_numbers(fonts: &Fonts) -> Vec<(Screen, crate::i18n::Lang, f32, f32, f3
 
 /// `--setup [light|dark] [id|en] [0-5]`: the window alone on the primary
 /// monitor (no island: the events are printed), Vale's choices, a first run.
-/// It first prints the footer numbers measured with the real font.
+/// It first prints the card numbers measured with the real font.
 #[cfg(debug_assertions)]
 pub fn run_demo(args: &[String]) {
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
@@ -1000,7 +1665,6 @@ pub fn run_demo(args: &[String]) {
         DispatchMessageW, GetMessageW, MSG, TranslateMessage,
     };
 
-    use super::layout::FOOT_Y;
     use crate::config::Config;
     use crate::i18n::{self, Lang};
     use crate::pages::PanelPages;
@@ -1024,10 +1688,10 @@ pub fn run_demo(args: &[String]) {
     }
     let cfg = Config::default();
     if let Ok(fonts) = Fonts::new(cfg.font) {
-        for (screen, lang, dots, first, body, over) in footer_numbers(&fonts) {
+        for (screen, lang, card_top, panel_bottom, over) in card_numbers(&fonts) {
             println!(
-                "setup-check: {screen:?} {lang:?}: dots end {dots:.1}, buttons start {first:.1} (gap {:.1}), body bottom {body:.1} of {FOOT_Y}, widest text over its box {over:.1}",
-                first - dots
+                "setup-check: {screen:?} {lang:?}: card top {card_top:.1}, panel bottom {panel_bottom:.1} (gap {:.1}), widest text over its box {over:.1}",
+                card_top - panel_bottom
             );
         }
     }
@@ -1078,7 +1742,6 @@ pub fn run_demo(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::layout::FOOT_Y;
     use crate::theme::{Accent, WindowTheme, window_for};
     use crate::widgets::sticky::contrast;
 
@@ -1091,7 +1754,7 @@ mod tests {
     /// light, warm dark and Terminal dark: the primary buttons at rest,
     /// hovered and pressed, the tag on the Vale card at rest, hovered and
     /// pressed, ID | EN on the track, a tile's text on its hover and its
-    /// selection, the summary labels on their panel.
+    /// selection, and secondary text on the card and summary chips.
     #[test]
     fn setup_colours_read_in_every_window() {
         for accent in Accent::ALL {
@@ -1115,7 +1778,6 @@ mod tests {
                     ("tile hover", Ink::Text, p.hover),
                     ("tile chosen", Ink::Text, selection),
                     ("body", Ink::Sec, p.card),
-                    ("summary", Ink::Sec, p.bg),
                 ];
                 for (name, ink, fill) in pairs {
                     let r = contrast(ink_rgb(&p, ink), fill);
@@ -1141,23 +1803,198 @@ mod tests {
         );
     }
 
-    /// The real DirectWrite font (DM Sans, or JetBrains Mono): on every step
-    /// screen the footer buttons stay clear of the step dots, nothing in the
-    /// body reaches the footer, and no line is cut.
     #[test]
-    fn the_real_font_keeps_the_footer_clear() {
+    fn the_still_frame_follows_the_state() {
+        let s = State::new(
+            Screen::Features,
+            super::super::choices::Choices::vale(),
+            crate::pages::PanelPages::fresh(),
+            crate::i18n::Lang::Id,
+            true,
+        );
+        assert_eq!(still_frame(&s), Frame::still(0.0, 1.0, Expr::Idle));
+    }
+
+    #[test]
+    fn the_notch_focus_ring_keeps_square_top_corners_in_notch_style() {
+        let closed = desk::notch_rect(0.0, 0.0, 2);
+        let (tr, br) = desk::notch_radii(0.0, 0.0, closed);
+        assert_eq!(notch_ring(closed, tr, br), (grow(closed, 3.0), 0.0, br + 3.0));
+
+        let pill = desk::notch_rect(1.0, 0.0, 2);
+        let (tr, br) = desk::notch_radii(1.0, 0.0, pill);
+        assert_eq!(notch_ring(pill, tr, br), (grow(pill, 3.0), tr + 3.0, br + 3.0));
+
+        let mid = desk::notch_rect(0.5, 0.0, 2);
+        let (tr, br) = desk::notch_radii(0.5, 0.0, mid);
+        assert!(tr > 0.0);
+        assert_eq!(notch_ring(mid, tr, br), (grow(mid, 3.0), tr + 3.0, br + 3.0));
+    }
+
+    /// The desk text and decoration colours across every accent and window
+    /// palette: the arrow and notch focus ring on the desk (3:1), the try line
+    /// (prompt in secondary ink and confirmed in tag ink) on the card (4.5:1),
+    /// and the clock on the island for every mascot and for no mascot (4.5:1).
+    #[test]
+    fn desk_colours_read() {
+        let mascots = [
+            Some(Mascot::Cat),
+            Some(Mascot::Falk),
+            Some(Mascot::Octopus),
+            Some(Mascot::Corgi),
+            None,
+        ];
+        for accent in Accent::ALL {
+            for (surface, mode) in [
+                (Surface::Espresso, WindowTheme::Light),
+                (Surface::Espresso, WindowTheme::Dark),
+                (Surface::Terminal, WindowTheme::Dark),
+            ] {
+                let p = window_for(*accent, surface, mode, false);
+                let what = format!("{accent:?} {surface:?} {mode:?}");
+                let desk = if p.light { DESK_LIGHT } else { DESK_DARK };
+                assert!(contrast(tag_colors(&p).0, desk) >= 3.0, "{what}: arrow on desk");
+                assert!(contrast(p.accent, desk) >= 3.0, "{what}: notch focus ring on desk");
+                assert!(contrast(ink_rgb(&p, Ink::Sec), p.card) >= 4.5, "{what}: try line");
+                assert!(contrast(ink_rgb(&p, Ink::Tag), p.card) >= 4.5, "{what}: try ok line");
+            }
+        }
+        for surface in [Surface::Auto, Surface::Espresso, Surface::Terminal] {
+            for mascot in mascots {
+                let isl = island_rgb(surface, CatLook::default(), mascot);
+                assert!(
+                    contrast(ISLAND_TEXT, isl) >= 4.5,
+                    "{surface:?} {mascot:?}: clock on the island"
+                );
+            }
+        }
+    }
+
+    /// The real DirectWrite font (DM Sans, or JetBrains Mono): on every screen
+    /// with Vale's and the longest mascot/open-mode names, the card clears an
+    /// open 3-row pill panel by at least 8 dip, summary chips use at most two
+    /// rows, and no line is cut.
+    #[test]
+    fn the_real_font_fits_every_card() {
+        use crate::config::OpenMode;
+        use crate::i18n::Lang;
+        let screens = [Screen::Welcome, Screen::Shape, Screen::Mascot, Screen::Features, Screen::Open, Screen::Done];
+        let mascots = [Some(Mascot::Cat), Some(Mascot::Falk), None];
+        let modes = [OpenMode::Hover, OpenMode::HoverStay];
         for ui in [UiFont::Sans, UiFont::Mono] {
             let fonts = Fonts::new(ui).expect("DirectWrite");
             eprintln!("{ui:?} in {}", fonts.face.family);
-            for (screen, lang, dots, first, body, over) in footer_numbers(&fonts) {
-                eprintln!(
-                    "{ui:?} {screen:?} {lang:?}: dots {dots:.1} buttons {first:.1} gap {:.1} body {body:.1} over {over:.1}",
-                    first - dots
-                );
-                assert!(first - dots >= 12.0, "{ui:?} {screen:?} {lang:?}: gap {}", first - dots);
-                assert!(body <= FOOT_Y, "{ui:?} {screen:?} {lang:?}: body {body}");
-                assert!(over <= 0.5, "{ui:?} {screen:?} {lang:?}: a line {over} too wide");
+            for screen in screens {
+                for lang in [Lang::Id, Lang::En] {
+                    for mascot in mascots {
+                        for open_mode in modes {
+                            let (card_top, panel_bottom, over, chip_rows) =
+                                measure_card(&fonts, screen, lang, mascot, open_mode);
+                            let what = format!("{ui:?} {screen:?} {lang:?} {mascot:?} {open_mode:?}");
+                            assert!(
+                                card_top >= panel_bottom + 8.0,
+                                "{what}: card {card_top} panel {panel_bottom}"
+                            );
+                            assert!(over <= 0.5, "{what}: a line {over} too wide");
+                            assert!(chip_rows <= 2, "{what}: summary chips took {chip_rows} rows");
+                        }
+                    }
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_window_opening_on_welcome_moves_then_rests() {
+        let s = State::new(
+            Screen::Welcome,
+            super::super::choices::Choices::vale(),
+            crate::pages::PanelPages::fresh(),
+            crate::i18n::Lang::Id,
+            true,
+        );
+        let t0 = std::time::Instant::now();
+        let m = opening_motion(&s, true, t0);
+        assert!(m.moving(t0));
+        assert!(!m.moving(t0 + std::time::Duration::from_millis(motion::ARROW_DELAY_MS + motion::ARROW_MS)));
+        assert!(!opening_motion(&s, false, t0).moving(t0));
+    }
+
+    #[test]
+    fn face_timer_delay_rounds_up_to_whole_milliseconds() {
+        assert_eq!(ceil_ms(Duration::ZERO), 1);
+        assert_eq!(ceil_ms(Duration::from_nanos(1)), 1);
+        assert_eq!(ceil_ms(Duration::from_millis(1)), 1);
+        assert_eq!(ceil_ms(Duration::from_nanos(1_000_001)), 2);
+        assert_eq!(ceil_ms(Duration::from_millis(1399) + Duration::from_nanos(500_000)), 1400);
+        assert_eq!(ceil_ms(Duration::from_millis(1400)), 1400);
+    }
+
+    #[test]
+    fn face_timer_only_updates_when_the_due_time_changes() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+
+        // Idle: no KillTimer.
+        let (due, op) = face_timer_op(None, None, t0);
+        assert_eq!((due, op), (None, FaceTimerOp::Keep));
+
+        // First hold arms the timer once.
+        let (due, op) = face_timer_op(due, Some(ms(1400)), t0);
+        assert_eq!(op, FaceTimerOp::Set(1400));
+        assert_eq!(due, Some(t0 + ms(1400)));
+
+        // Subsequent frames for the same hold do not re-arm SetTimer (even with sub-ms jitter).
+        let (due2, op) = face_timer_op(due, Some(ms(1384)), t0 + ms(16));
+        assert_eq!((due2, op), (due, FaceTimerOp::Keep));
+        let (due3, op) = face_timer_op(due2, Some(ms(1368) + Duration::from_nanos(100)), t0 + ms(32));
+        assert_eq!((due3, op), (due, FaceTimerOp::Keep));
+
+        // A new reaction extends the due time and re-arms once.
+        let (due, op) = face_timer_op(due3, Some(ms(1400)), t0 + ms(500));
+        assert_eq!(op, FaceTimerOp::Set(1400));
+        assert_eq!(due, Some(t0 + ms(1900)));
+
+        // Expiry kills the timer once; further idle frames are no-ops.
+        let (due, op) = face_timer_op(due, None, t0 + ms(1900));
+        assert_eq!((due, op), (None, FaceTimerOp::Kill));
+        let (due, op) = face_timer_op(due, None, t0 + ms(1916));
+        assert_eq!((due, op), (None, FaceTimerOp::Keep));
+
+        // Clearing face_due on an early WM_TIMER fire re-arms for the remainder.
+        let (due, op) = face_timer_op(None, Some(Duration::from_micros(500)), t0 + ms(1899));
+        assert_eq!(op, FaceTimerOp::Set(1));
+        assert!(due.is_some());
+    }
+
+    #[test]
+    fn notch_geometry_cache_reuses_and_bounds_entries() {
+        let d2d: ID2D1Factory =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.expect("d2d");
+        let mut cache = NotchGeomCache::new();
+        let r = desk::notch_rect(0.0, 0.0, 2);
+        let g1 = cache.get(&d2d, r, 0.0, 16.0).expect("geom");
+        let g2 = cache.get(&d2d, r, -0.0, 16.0).expect("geom");
+        assert_eq!(g1, g2);
+        assert_eq!(cache.entries.len(), 1);
+        for i in 1..=NOTCH_GEOM_CAP + 3 {
+            let shifted = Rect { x: r.x + i as f32, ..r };
+            let _ = cache.get(&d2d, shifted, 0.0, 16.0).expect("geom");
+        }
+        assert_eq!(cache.entries.len(), NOTCH_GEOM_CAP);
+    }
+
+    #[test]
+    fn text_layout_cache_reuses_and_clears() {
+        let fonts = Fonts::new(UiFont::Sans).expect("DirectWrite");
+        let mut cache = TextLayoutCache::new();
+        let a = cache.get(&fonts, "09.41", 13.0, true, 60.0, 42.0, TextAlign::Trailing).expect("tl");
+        let b = cache.get(&fonts, "09.41", 13.0, true, 60.0, 42.0, TextAlign::Trailing).expect("tl");
+        assert_eq!(a, b);
+        let c = cache.get(&fonts, "09.41", 13.0, true, 60.0, 42.0, TextAlign::Center).expect("tl");
+        assert_ne!(a, c);
+        assert_eq!(cache.entries.len(), 2);
+        cache.clear();
+        assert!(cache.entries.is_empty());
     }
 }

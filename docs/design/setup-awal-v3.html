@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vale: setup pertama kali v3, tiga referensi baru (mockup)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&display=swap" rel="stylesheet">
+<style>
+  /* Vale's Settings palette (src/theme.rs, Terracotta accent), primary_fill and
+     tag_colors from settings_controls.rs. The island is Espresso in both themes. */
+  :root {
+    --bg: #F4EEE6; --vcard: #FFFBF5; --text: #221A14; --sec: #786A5C; --sec2: #6B5D50;
+    --line: rgba(34,26,20,.10); --btn: #EFE6DA; --btn-h: #EADFD1;
+    --acc: #C9542B; --pri: #B04B28; --pri-h: #9E4323; --on-pri: #FFFBF5;
+    --tag: #9F4625; --sel: rgba(201,84,43,.12); --hov: #FFF5EA;
+    --desk: #E8DED1; --win: rgba(255,251,245,.55);
+    --isl: #17120F; --isl-tx: #F4EDE4; --isl-sec: #A89A8B; --isl-edge: transparent;
+    --show: #2B221C; --show-floor: #3A2E25;
+    --coat: #E2683C; --earl: #E2683C; --earr: #E2683C; --eye: #17120F; --rim: transparent; --pa: 0;
+    --fk-body: #F1E4A2; --fk-face: #F6D04A; --fk-crest: #F6D04A; --fk-cheek: #EC6B3A;
+    --oc-body: #E87C8E; --oc-spot: #BE6674;
+    --cg-head: #F5873A; --cg-earr: #F5873A; --cg-inner: #FFC2A2; --cg-inr: #FFC2A2;
+    --cg-fold: #D37432; --cg-white: #FFFAF3; --cg-blush: #EF745A; --cg-patch: #4A5168; --cg-pa: 0;
+  }
+  html[data-theme="dark"] {
+    --bg: #1E1814; --vcard: #272019; --text: #F4EDE4; --sec: #A89A8B; --sec2: #A89A8B;
+    --line: rgba(244,237,228,.09); --btn: #33291F; --btn-h: #3D3227;
+    --acc: #E2683C; --pri: #E2683C; --pri-h: #EC7A50; --on-pri: #17120F;
+    --tag: #E68966; --sel: rgba(226,104,60,.16); --hov: #2E261E;
+    --desk: #120E0B; --win: rgba(39,32,25,.6); --isl-edge: rgba(244,237,228,.16);
+    --show: #241C17; --show-floor: #33291F;
+  }
+  html[data-motion="off"] *, html[data-motion="off"] *::before { transition: none !important; animation: none !important; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "DM Sans", system-ui, sans-serif; }
+  .sprite { position: absolute; width: 0; height: 0; }
+  header.page, main { padding: 0; }
+  h1 { font-size: 28px; line-height: 1.15; margin: 0 0 6px; letter-spacing: -.01em; }
+  .lead { color: var(--sec); margin: 0 0 14px; max-width: 72ch; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+  /* reviewer controls */
+  .ctl { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-bottom: 18px; }
+  .ctl [role=group] { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .grp-l { font-size: 13px; color: var(--sec); margin-right: 2px; }
+  .pick { border: 1px solid var(--line); background: var(--vcard); border-radius: 8px; padding: 6px 11px; font-size: 14px; min-height: 36px; }
+  .pick:hover { background: var(--hov); }
+  .pick[aria-pressed="true"] { background: var(--pri); color: var(--on-pri); border-color: var(--pri); }
+  .stage-wrap { display: grid; grid-template-columns: 640px minmax(0, 1fr); gap: 28px; align-items: start; }
+  @media (max-width: 1000px) { .stage-wrap { grid-template-columns: minmax(0,1fr); } }
+  .notes { font-size: 14px; }
+  .notes h2 { font-size: 18px; margin: 0 0 4px; }
+  .notes h3 { font-size: 14px; margin: 14px 0 2px; }
+  .notes p, .notes ul { margin: 0; color: var(--sec2); }
+  .notes ul { padding-left: 18px; }
+  .notes .ref { background: var(--vcard); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 10px; color: var(--text); }
+
+  /* the window: 640 x 620 dip, like Vale's setup window */
+  .win { width: 640px; height: 620px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; position: relative; display: flex; flex-direction: column; box-shadow: 0 12px 32px rgba(23,18,15,.16); }
+  .tbar { height: 36px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 6px 0 14px; font-size: 13px; color: var(--sec2); }
+  .tbar button { border: 0; background: none; width: 36px; height: 28px; border-radius: 6px; color: var(--sec2); }
+  .tbar button:hover { background: var(--btn-h); }
+  .body { flex: 1; position: relative; min-height: 0; }
+  .toast { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: var(--isl); color: var(--isl-tx); padding: 8px 14px; border-radius: 10px; font-size: 14px; z-index: 9; white-space: nowrap; }
+
+  /* the island, same shape language as Vale's notch */
+  .isl { --w: 196px; --h: 36px; --ic: 38px; --ow: 320px; --rows: 2;
+    position: absolute; left: 50%; top: 0; width: var(--w); height: var(--h); transform: translateX(-50%);
+    background: var(--isl); color: var(--isl-tx); border-radius: 0 0 16px 16px; box-shadow: 0 0 0 1px var(--isl-edge);
+    overflow: hidden; z-index: 2;
+    transition: width .22s cubic-bezier(.3,.7,.2,1), height .22s cubic-bezier(.3,.7,.2,1), top .22s ease, border-radius .22s ease; }
+  .isl.lg { --w: 230px; --h: 42px; --ic: 42px; --ow: 340px; }
+  .isl.sm { --w: 150px; --h: 30px; --ic: 28px; --ow: 226px; }
+  .isl.pill { top: 8px; border-radius: 999px; }
+  .isl.open { width: var(--ow); height: calc(var(--h) + var(--rows) * (var(--ic) + 6px) + 10px); border-radius: 0 0 22px 22px; }
+  .isl.pill.open { border-radius: 22px; }
+  .ibar { height: var(--h); display: flex; align-items: center; justify-content: space-between; padding: 0 14px 0 10px; }
+  .im { width: calc(var(--h) - 8px); height: calc(var(--h) - 8px); display: block; }
+  .im svg, .av svg, .art svg { width: 100%; height: 100%; display: block; overflow: visible; }
+  .ick { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; margin-left: auto; }
+  .isl.sm .ick { font-size: 12px; }
+  .igrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; padding: 2px 10px 10px; opacity: 0; transition: opacity .12s; }
+  .isl.open .igrid { opacity: 1; transition: opacity .16s .08s; }
+  .ic { height: var(--ic); border-radius: 10px; background: rgba(244,237,228,.08); display: grid; place-items: center; }
+  .ic svg { width: calc(var(--ic) * .5); height: calc(var(--ic) * .5); }
+  .isl.sm .ic { border-radius: 7px; }
+  .screen-edge { position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--isl); opacity: .5; }
+  .cur { position: absolute; left: 0; top: 0; width: 20px; height: 20px; z-index: 5; pointer-events: none; color: var(--text); filter: drop-shadow(0 1px 1px rgba(0,0,0,.25)); }
+  .cur svg { width: 100%; height: 100%; }
+  .ring { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 2px solid var(--acc); border-radius: 50%; pointer-events: none; z-index: 4; }
+  .sel-check { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* shared controls */
+  .btn { border: 1px solid transparent; border-radius: 8px; padding: 0 16px; min-height: 40px; background: var(--btn); }
+  .btn:hover { background: var(--btn-h); }
+  .btn.pri { background: var(--pri); color: var(--on-pri); font-weight: 500; }
+  .btn.pri:hover { background: var(--pri-h); }
+  .btn.link { background: none; color: var(--tag); padding: 0 6px; text-decoration: underline; text-underline-offset: 3px; }
+  .btn.link:hover { background: var(--hov); }
+  .chip { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; border: 1px solid var(--line); background: var(--vcard); border-radius: 8px; font-size: 14px; text-align: left; }
+  .chip svg.fi { width: 18px; height: 18px; flex: none; color: var(--sec2); }
+  .chip .box { width: 16px; height: 16px; border-radius: 4px; border: 1.5px solid var(--sec); margin-left: auto; flex: none; display: grid; place-items: center; color: var(--on-pri); }
+  .chip[aria-checked="true"] { border-color: var(--acc); background: var(--sel); }
+  .chip[aria-checked="true"] svg.fi { color: var(--tag); }
+  .chip[aria-checked="true"] .box { background: var(--pri); border-color: var(--pri); }
+  .chip:hover { background: var(--hov); }
+  .chip[aria-checked="true"]:hover { background: var(--sel); }
+  .opt { display: flex; align-items: center; gap: 12px; text-align: left; padding: 10px 14px; min-height: 48px; border: 1px solid var(--line); border-radius: 10px; background: var(--vcard); }
+  .opt:hover { background: var(--hov); }
+  .opt[aria-checked="true"] { border-color: var(--acc); background: var(--sel); }
+  .opt b { font-weight: 500; display: block; }
+  .opt small { color: var(--sec); font-size: 13px; display: block; line-height: 1.35; }
+  .opt[aria-checked="true"] small { color: var(--sec2); }
+  .tag { font-size: 12px; color: var(--tag); font-weight: 500; }
+  .count { font-variant-numeric: tabular-nums; color: var(--tag); font-weight: 500; font-size: 14px; display: inline-block; overflow: hidden; vertical-align: bottom; }
+  .count span { display: inline-block; }
+
+  /* ---------- D: Ngobrol ---------- */
+  .d { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  .d-top { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px 8px; font-size: 13px; color: var(--sec2); }
+  .dots { display: flex; gap: 5px; }
+  .dots i { width: 22px; height: 4px; border-radius: 2px; background: var(--line); transition: background .2s; }
+  .dots i.on { background: var(--acc); }
+  .d-top .btn.link { margin-left: auto; font-size: 13px; min-height: 30px; }
+  .log { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 16px 12px; display: flex; flex-direction: column; gap: 8px; scrollbar-width: thin; }
+  .log > :first-child { margin-top: auto; }
+  .msg { display: flex; gap: 8px; align-items: flex-end; max-width: 86%; }
+  .msg.v .av { width: 40px; height: 40px; flex: none; }
+  .msg.v.cont .av { visibility: hidden; }
+  .glyph { display: block; width: 34px; height: 14px; margin: 13px 3px; background: var(--isl); border-radius: 0 0 7px 7px; box-shadow: 0 0 0 1px var(--isl-edge); }
+  .bub { background: var(--vcard); border: 1px solid var(--line); border-radius: 14px 14px 14px 4px; padding: 9px 13px; font-size: 15px; line-height: 1.45; }
+  .msg.u { align-self: flex-end; }
+  .msg.u .bub { background: var(--pri); color: var(--on-pri); border-color: var(--pri); border-radius: 14px 14px 4px 14px; display: flex; align-items: center; gap: 8px; text-align: left; }
+  .msg.u .bub:hover { background: var(--pri-h); }
+  .msg.u .bub .ed { font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
+  .msg.u .bub .art { width: 22px; height: 22px; }
+  .typing .bub { display: flex; gap: 4px; padding: 13px 14px; }
+  .typing .bub i { width: 7px; height: 7px; border-radius: 50%; background: var(--sec); }
+  .pv { position: relative; margin-top: 8px; width: 250px; height: 66px; background: var(--desk); border-radius: 8px; overflow: hidden; }
+  .pv.tall { height: 146px; }
+  .sum { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin-top: 6px; font-size: 14px; }
+  .sum dt { color: var(--sec); }
+  .sum dd { margin: 0; font-weight: 500; }
+  .dock { flex: none; background: var(--vcard); border-top: 1px solid var(--line); padding: 12px 16px 14px; }
+  .dock .row { display: flex; gap: 8px; }
+  .dock .opts { display: grid; gap: 8px; }
+  .dock .opts.two { grid-template-columns: 1fr 1fr; }
+  .dock .opts.three { grid-template-columns: repeat(3, 1fr); }
+  .dock .opts.five { grid-template-columns: repeat(5, 1fr); }
+  .dock .tile { display: grid; justify-items: center; gap: 2px; padding: 8px 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--vcard); font-size: 14px; }
+  .dock .tile:hover { background: var(--hov); }
+  .dock .tile .art { width: 46px; height: 46px; }
+  .dock .tile .glyph { margin: 16px 6px; }
+  .dock .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .dock .foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .dock .foot .btn.pri { margin-left: auto; }
+  .opt .shp { width: 44px; height: 26px; flex: none; position: relative; background: var(--desk); border-radius: 5px; overflow: hidden; }
+  .opt .shp::after { content: ""; position: absolute; left: 10px; right: 10px; top: 0; height: 9px; background: var(--isl); border-radius: 0 0 5px 5px; }
+  .opt .shp.pill::after { top: 4px; border-radius: 6px; }
+
+  /* ---------- E: Etalase (character select) ---------- */
+  .e { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  .show { position: relative; flex: none; height: 334px; background: var(--show); color: var(--isl-tx); overflow: hidden; transition: height .22s cubic-bezier(.3,.7,.2,1); }
+  .show.short { height: 292px; }
+  .show .floor { position: absolute; left: 50%; bottom: 108px; width: 260px; height: 34px; margin-left: -130px; border-radius: 50%; background: var(--show-floor); }
+  .tabs { position: absolute; left: 0; right: 0; top: 0; display: flex; justify-content: center; gap: 4px; padding-top: 8px; z-index: 3; }
+  .tabs button { border: 0; background: none; color: var(--isl-sec); font-size: 14px; padding: 4px 10px 6px; border-radius: 6px; position: relative; }
+  .tabs button:hover { color: var(--isl-tx); background: rgba(244,237,228,.06); }
+  .tabs button[aria-current="step"] { color: var(--isl-tx); font-weight: 500; }
+  .tabs button[aria-current="step"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; border-radius: 1px; background: var(--acc); }
+  .tabs button:disabled { opacity: .55; }
+  .hero { position: absolute; left: 0; right: 0; text-align: center; }
+  .hero .nm { font-size: 30px; font-weight: 700; letter-spacing: -.01em; line-height: 1.1; }
+  .hero .ln { color: var(--isl-sec); font-size: 15px; margin-top: 4px; }
+  .car { position: absolute; left: 0; right: 0; top: 62px; height: 170px; }
+  .car .art { position: absolute; top: 0; left: 50%; transition: transform .26s cubic-bezier(.3,.7,.2,1), opacity .26s; }
+  .car .art.c { width: 150px; height: 150px; margin-left: -75px; }
+  .car .art.side { width: 150px; height: 150px; margin-left: -75px; opacity: .28; }
+  .car .glyph.big { position: absolute; left: 50%; top: 60px; width: 130px; height: 40px; margin: 0 0 0 -65px; border-radius: 0 0 18px 18px; background: var(--isl); }
+  .arrow { position: absolute; top: 120px; width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(244,237,228,.42); background: rgba(244,237,228,.06); color: var(--isl-tx); display: grid; place-items: center; z-index: 3; }
+  .arrow:hover { background: rgba(244,237,228,.14); }
+  .arrow.l { left: 24px; } .arrow.r { right: 24px; }
+  .arrow svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .zoom { position: absolute; left: 0; right: 0; top: 44px; height: 200px; transform-origin: 50% 0; }
+  .zoom .screen-edge { opacity: .9; background: #0E0B09; }
+  .show .isl, .show .glyph { box-shadow: 0 0 0 1px rgba(244,237,228,.24); }
+  .lower { flex: 1; min-height: 0; padding: 14px 24px 16px; display: flex; flex-direction: column; }
+  .lower .q { font-size: 15px; color: var(--sec2); margin: 0 0 10px; }
+  .lower .foot { margin-top: auto; display: flex; gap: 8px; align-items: center; }
+  .lower .foot .btn.pri { margin-left: auto; }
+  .seg { display: grid; gap: 8px; }
+  .seg.two { grid-template-columns: 1fr 1fr; } .seg.three { grid-template-columns: repeat(3,1fr); } .seg.five { grid-template-columns: repeat(5,1fr); }
+  .thumb { display: grid; justify-items: center; padding: 6px 4px 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--vcard); font-size: 13px; }
+  .thumb:hover { background: var(--hov); }
+  .thumb .art { width: 40px; height: 40px; }
+  .thumb .glyph { margin: 13px 3px; }
+  .thumb[aria-checked="true"], .tray button[aria-checked="true"] { border-color: var(--acc); background: var(--sel); }
+  .tray { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+  .tray button { display: grid; justify-items: center; align-content: center; gap: 3px; height: 62px; border: 1px solid var(--line); border-radius: 10px; background: var(--vcard); font-size: 12px; line-height: 1.2; padding: 0 2px; }
+  .tray button:hover { background: var(--hov); }
+  .tray button svg { width: 22px; height: 22px; color: var(--sec2); }
+  .tray button[aria-checked="true"] svg { color: var(--tag); }
+  .e-sum { display: flex; flex-wrap: wrap; gap: 6px; }
+  .e-sum span { background: var(--vcard); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; font-size: 14px; }
+  .e-sum span b { font-weight: 500; }
+  .e-sum span i { font-style: normal; color: var(--sec); margin-right: 4px; }
+
+  /* ---------- F: Coba langsung ---------- */
+  .f { position: absolute; inset: 0; background: var(--desk); overflow: hidden; }
+  .f .w1, .f .w2 { position: absolute; background: var(--win); border: 1px solid var(--line); border-radius: 8px; }
+  .f .w1 { left: 28px; top: 96px; width: 250px; height: 170px; }
+  .f .w2 { right: 34px; top: 120px; width: 210px; height: 140px; }
+  .f .w1::before, .f .w2::before { content: ""; position: absolute; left: 10px; top: 9px; width: 40%; height: 6px; border-radius: 3px; background: var(--line); }
+  .f .isl { cursor: pointer; }
+  .f .isl .im { cursor: pointer; }
+  .hint { position: absolute; left: 50%; top: 58px; margin-left: -9px; width: 18px; height: 18px; color: var(--tag); }
+  .hint svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .fcard { position: absolute; left: 20px; right: 20px; bottom: 14px; background: var(--vcard); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px 14px; box-shadow: 0 10px 28px rgba(23,18,15,.18); z-index: 3; }
+  .fcard h2 { font-size: 22px; line-height: 1.2; margin: 0; letter-spacing: -.01em; }
+  .fcard .sub { color: var(--sec); margin: 4px 0 12px; font-size: 14px; }
+  .fcard .head { display: flex; align-items: baseline; gap: 10px; }
+  .fcard .head .dots { margin-left: auto; }
+  .fcard .foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+  .fcard .foot .btn.pri { margin-left: auto; }
+  .fcard .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .try { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; color: var(--sec2); min-height: 22px; }
+  .try.ok { color: var(--tag); font-weight: 500; }
+  .tips { margin: 0 0 4px; padding-left: 18px; color: var(--sec2); font-size: 14px; }
+</style>
+</head>
+<body>
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="i-calendar" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="3" y="5" width="18" height="16" rx="3"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></g><g fill="currentColor"><circle cx="8" cy="14" r="1.1"/><circle cx="12" cy="14" r="1.1"/><circle cx="16" cy="14" r="1.1"/></g></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><circle cx="12" cy="13" r="8"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 13V9M10 2.5h4M18.5 6l1.2-1.2"/></g></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 21h4"/></g></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><path d="M5 3.5h10l4 4V20.5H5z"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h10l4 4V20.5H5z"/><path d="M15 3.5v4h4M8 12h8M8 16h5"/></g></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><circle cx="6.5" cy="18" r="2.5"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/><path d="M9 9.5l11-2"/></g></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6M18.2 6.6a8 8 0 0 1 0 10.8"/></g></symbol>
+  <symbol id="i-clipboard" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="5" y="5" width="14" height="16" rx="3"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="9" y="3" width="6" height="4" rx="1.5"/><path d="M9 12h6M9 16h4"/></g></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><path d="M3 13l3.2-7.5h11.6L21 13v5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13l3.2-7.5h11.6L21 13v5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/><path d="M3 13h4.5l1.2 2.5h6.6l1.2-2.5H21"/></g></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4h7l4 4v12H7z"/><path d="M14 4v4h4"/></g></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/></g></symbol>
+  <symbol id="i-usb" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v5H9zM7 8h10v8a5 5 0 0 1-10 0z"/></g><g fill="currentColor"><circle cx="11" cy="5" r="1.1"/><circle cx="13" cy="5" r="1.1"/></g></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="3" y="5" width="18" height="14" rx="3"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10l3 2.5L7 15M12.5 15H17"/></g></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="4" y="4" width="7" height="7" rx="2"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></g></symbol>
+  <symbol id="i-layout" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="3" y="4.5" width="18" height="15" rx="3"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M12 4.5v15M3 12h18"/></g></symbol>
+  <symbol id="i-rec" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><circle cx="12" cy="12" r="9"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/></g><circle cx="12" cy="12" r="3.6" fill="currentColor"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><path d="M3 9h4l1.6-2.5h6.8L17 9h4v10H3z"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5h3l1.5-2.2h7L17 8.5h3a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.3"/></g></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></g></symbol>
+  <symbol id="l-cols2" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="14.25" height="18" rx="1.5"/><rect x="16.75" y="1" width="14.25" height="18" rx="1.5"/></g></symbol>
+  <symbol id="l-cols3" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="9" height="18" rx="1.5"/><rect x="11.5" y="1" width="9" height="18" rx="1.5"/><rect x="22" y="1" width="9" height="18" rx="1.5"/></g></symbol>
+  <symbol id="l-main2" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="19" height="18" rx="1.5"/><rect x="21.5" y="1" width="9.5" height="8.25" rx="1.5"/><rect x="21.5" y="10.75" width="9.5" height="8.25" rx="1.5"/></g></symbol>
+  <symbol id="l-grid4" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="14.25" height="8.25" rx="1.5"/><rect x="16.75" y="1" width="14.25" height="8.25" rx="1.5"/><rect x="1" y="10.75" width="14.25" height="8.25" rx="1.5"/><rect x="16.75" y="10.75" width="14.25" height="8.25" rx="1.5"/></g></symbol>
+  <symbol id="l-two-thirds" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="19" height="18" rx="1.5"/><rect x="21.5" y="1" width="9.5" height="18" rx="1.5"/></g></symbol>
+  <symbol id="l-main3" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="19" height="18" rx="1.5"/><rect x="21.5" y="1" width="9.5" height="5" rx="1.5"/><rect x="21.5" y="7.5" width="9.5" height="5" rx="1.5"/><rect x="21.5" y="14" width="9.5" height="5" rx="1.5"/></g></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></g></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></g></symbol>
+  <symbol id="l-top2" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="30" height="8.25" rx="1.5"/><rect x="1" y="10.75" width="14.25" height="8.25" rx="1.5"/><rect x="16.75" y="10.75" width="14.25" height="8.25" rx="1.5"/></g></symbol>
+  <clipPath id="cat-headclip"><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z"/></clipPath>
+  <symbol id="cat-idle" viewBox="0 0 256 256"><g fill="none" stroke-linejoin="round" style="stroke:var(--rim)"><path d="M22 157L36 32.5L105 106Z" stroke-width="33"/><path d="M234 157L220 32.5L151 106Z" stroke-width="33"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" stroke-width="10"/></g><path d="M22 157L36 32.5L105 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earl);stroke:var(--earl)"/><path d="M234 157L220 32.5L151 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earr);stroke:var(--earr)"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" style="fill:var(--coat)"/><g clip-path="url(#cat-headclip)" style="opacity:var(--pa)"><circle cx="60" cy="118" r="62" fill="#E2683C"/><circle cx="214" cy="226" r="46" fill="#2B2420"/></g><rect x="78" y="147.5" width="26" height="46" rx="13" style="fill:var(--eye)"/><rect x="152" y="147.5" width="26" height="46" rx="13" style="fill:var(--eye)"/></symbol>
+  <symbol id="cat-happy" viewBox="0 0 256 256"><g fill="none" stroke-linejoin="round" style="stroke:var(--rim)"><path d="M22 157L36 32.5L105 106Z" stroke-width="33"/><path d="M234 157L220 32.5L151 106Z" stroke-width="33"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" stroke-width="10"/></g><path d="M22 157L36 32.5L105 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earl);stroke:var(--earl)"/><path d="M234 157L220 32.5L151 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earr);stroke:var(--earr)"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" style="fill:var(--coat)"/><g clip-path="url(#cat-headclip)" style="opacity:var(--pa)"><circle cx="60" cy="118" r="62" fill="#E2683C"/><circle cx="214" cy="226" r="46" fill="#2B2420"/></g><path d="M76 176Q91 150 106 176M150 176Q165 150 180 176" fill="none" stroke-width="14" stroke-linecap="round" style="stroke:var(--eye)"/></symbol>
+  <symbol id="cat-sleep" viewBox="0 0 256 256"><g fill="none" stroke-linejoin="round" style="stroke:var(--rim)"><path d="M22 157L36 32.5L105 106Z" stroke-width="33"/><path d="M234 157L220 32.5L151 106Z" stroke-width="33"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" stroke-width="10"/></g><path d="M22 157L36 32.5L105 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earl);stroke:var(--earl)"/><path d="M234 157L220 32.5L151 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earr);stroke:var(--earr)"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" style="fill:var(--coat)"/><g clip-path="url(#cat-headclip)" style="opacity:var(--pa)"><circle cx="60" cy="118" r="62" fill="#E2683C"/><circle cx="214" cy="226" r="46" fill="#2B2420"/></g><path d="M72 172Q91 192 110 172M146 172Q165 192 184 172" fill="none" stroke-width="14" stroke-linecap="round" style="stroke:var(--eye)"/></symbol>
+  <clipPath id="falk-clip"><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z"/></clipPath>
+  <symbol id="falk-idle" viewBox="0 0 256 256"><g transform="rotate(10 128 108)" style="fill:var(--fk-crest)"><ellipse cx="128" cy="104" rx="22" ry="16"/><path d="M112 108Q107.2 76.2 108 44Q84.8 77.6 112 108Z"/><path d="M122 104Q123.9 56.6 140 12Q98.8 51.7 122 104Z"/><path d="M132 104Q143.4 61 168 24Q120.1 50.5 132 104Z"/><path d="M142 108Q160.2 79.7 184 56Q144 66.7 142 108Z"/></g><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z" style="fill:var(--fk-body)"/><ellipse cx="128" cy="132" rx="88" ry="68" clip-path="url(#falk-clip)" style="fill:var(--fk-face)"/><circle cx="62" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><circle cx="194" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><g fill="#17120F"><rect x="84.8" y="140" width="22.4" height="40" rx="11.2"/><rect x="148.8" y="140" width="22.4" height="40" rx="11.2"/></g><path d="M117.6 176.8Q128 169.6 138.4 176.8Q137.6 193.6 128 199.2Q118.4 193.6 117.6 176.8Z" fill="#D9978F"/></symbol>
+  <symbol id="falk-happy" viewBox="0 0 256 256"><g transform="rotate(10 128 108)" style="fill:var(--fk-crest)"><ellipse cx="128" cy="104" rx="22" ry="16"/><path d="M112 108Q107.2 76.2 108 44Q84.8 77.6 112 108Z"/><path d="M122 104Q123.9 56.6 140 12Q98.8 51.7 122 104Z"/><path d="M132 104Q143.4 61 168 24Q120.1 50.5 132 104Z"/><path d="M142 108Q160.2 79.7 184 56Q144 66.7 142 108Z"/></g><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z" style="fill:var(--fk-body)"/><ellipse cx="128" cy="132" rx="88" ry="68" clip-path="url(#falk-clip)" style="fill:var(--fk-face)"/><circle cx="62" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><circle cx="194" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><path d="M80.8 167.2q15.2 -21.6 30.4 0M144.8 167.2q15.2 -21.6 30.4 0" fill="none" stroke="#17120F" stroke-width="9.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M117.6 176.8Q128 169.6 138.4 176.8Q137.6 193.6 128 199.2Q118.4 193.6 117.6 176.8Z" fill="#D9978F"/></symbol>
+  <symbol id="falk-sleep" viewBox="0 0 256 256"><g transform="rotate(10 128 108)" style="fill:var(--fk-crest)"><ellipse cx="128" cy="104" rx="22" ry="16"/><path d="M112 108Q107.2 76.2 108 44Q84.8 77.6 112 108Z"/><path d="M122 104Q123.9 56.6 140 12Q98.8 51.7 122 104Z"/><path d="M132 104Q143.4 61 168 24Q120.1 50.5 132 104Z"/><path d="M142 108Q160.2 79.7 184 56Q144 66.7 142 108Z"/></g><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z" style="fill:var(--fk-body)"/><ellipse cx="128" cy="132" rx="88" ry="68" clip-path="url(#falk-clip)" style="fill:var(--fk-face)"/><circle cx="62" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><circle cx="194" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><path d="M81.6 160q14.4 13.6 28.8 0M145.6 160q14.4 13.6 28.8 0" fill="none" stroke="#17120F" stroke-width="8.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M117.6 176.8Q128 169.6 138.4 176.8Q137.6 193.6 128 199.2Q118.4 193.6 117.6 176.8Z" fill="#D9978F"/></symbol>
+  <symbol id="octo-idle" viewBox="0 0 256 256"><path d="M76 168Q32 204 12 216q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M96 180Q60 228 38 230q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M116 184Q108 232 84 234q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M180 168Q224 204 244 216q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M160 180Q196 228 218 230q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M140 184Q148 232 172 234q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8" fill="none" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--oc-body)"/><g style="fill:color-mix(in srgb, var(--oc-body), #fff 55%)"><circle cx="34.9" cy="206.7" r="3.4"/><circle cx="21" cy="216.6" r="3.4"/><circle cx="60.6" cy="225.3" r="3.4"/><circle cx="47.4" cy="233.8" r="3.4"/><circle cx="102.4" cy="229.3" r="3.4"/><circle cx="93" cy="237.8" r="3.4"/><circle cx="221.1" cy="206.7" r="3.4"/><circle cx="235" cy="216.6" r="3.4"/><circle cx="195.4" cy="225.3" r="3.4"/><circle cx="208.6" cy="233.8" r="3.4"/><circle cx="153.6" cy="229.3" r="3.4"/><circle cx="163" cy="237.8" r="3.4"/></g><path d="M128 36C200 36 220 100 200 148Q188 180 160 184H96Q68 180 56 148C36 100 56 36 128 36Z" style="fill:var(--oc-body)"/><g style="fill:var(--oc-spot)"><circle cx="88" cy="80" r="8.8"/><circle cx="160" cy="60" r="6.4"/><circle cx="180" cy="96" r="5.2"/></g><g transform="translate(0 -12)"><g fill="#17120F"><rect x="84.8" y="140" width="22.4" height="40" rx="11.2"/><rect x="148.8" y="140" width="22.4" height="40" rx="11.2"/></g></g></symbol>
+  <symbol id="octo-happy" viewBox="0 0 256 256"><path d="M76 168Q32 204 12 216q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M96 180Q60 228 38 230q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M116 184Q108 232 84 234q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M180 168Q224 204 244 216q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M160 180Q196 228 218 230q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M140 184Q148 232 172 234q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8" fill="none" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--oc-body)"/><g style="fill:color-mix(in srgb, var(--oc-body), #fff 55%)"><circle cx="34.9" cy="206.7" r="3.4"/><circle cx="21" cy="216.6" r="3.4"/><circle cx="60.6" cy="225.3" r="3.4"/><circle cx="47.4" cy="233.8" r="3.4"/><circle cx="102.4" cy="229.3" r="3.4"/><circle cx="93" cy="237.8" r="3.4"/><circle cx="221.1" cy="206.7" r="3.4"/><circle cx="235" cy="216.6" r="3.4"/><circle cx="195.4" cy="225.3" r="3.4"/><circle cx="208.6" cy="233.8" r="3.4"/><circle cx="153.6" cy="229.3" r="3.4"/><circle cx="163" cy="237.8" r="3.4"/></g><path d="M128 36C200 36 220 100 200 148Q188 180 160 184H96Q68 180 56 148C36 100 56 36 128 36Z" style="fill:var(--oc-body)"/><g style="fill:var(--oc-spot)"><circle cx="88" cy="80" r="8.8"/><circle cx="160" cy="60" r="6.4"/><circle cx="180" cy="96" r="5.2"/></g><g transform="translate(0 -12)"><path d="M80.8 167.2q15.2 -21.6 30.4 0M144.8 167.2q15.2 -21.6 30.4 0" fill="none" stroke="#17120F" stroke-width="9.6" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+  <symbol id="octo-sleep" viewBox="0 0 256 256"><path d="M76 168Q32 204 12 216q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M96 180Q60 228 38 230q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M116 184Q108 232 84 234q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M180 168Q224 204 244 216q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M160 180Q196 228 218 230q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M140 184Q148 232 172 234q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8" fill="none" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--oc-body)"/><g style="fill:color-mix(in srgb, var(--oc-body), #fff 55%)"><circle cx="34.9" cy="206.7" r="3.4"/><circle cx="21" cy="216.6" r="3.4"/><circle cx="60.6" cy="225.3" r="3.4"/><circle cx="47.4" cy="233.8" r="3.4"/><circle cx="102.4" cy="229.3" r="3.4"/><circle cx="93" cy="237.8" r="3.4"/><circle cx="221.1" cy="206.7" r="3.4"/><circle cx="235" cy="216.6" r="3.4"/><circle cx="195.4" cy="225.3" r="3.4"/><circle cx="208.6" cy="233.8" r="3.4"/><circle cx="153.6" cy="229.3" r="3.4"/><circle cx="163" cy="237.8" r="3.4"/></g><path d="M128 36C200 36 220 100 200 148Q188 180 160 184H96Q68 180 56 148C36 100 56 36 128 36Z" style="fill:var(--oc-body)"/><g style="fill:var(--oc-spot)"><circle cx="88" cy="80" r="8.8"/><circle cx="160" cy="60" r="6.4"/><circle cx="180" cy="96" r="5.2"/></g><g transform="translate(0 -12)"><path d="M81.6 160q14.4 13.6 28.8 0M145.6 160q14.4 13.6 28.8 0" fill="none" stroke="#17120F" stroke-width="8.8" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+  <clipPath id="corgi-clip"><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z"/></clipPath>
+  <symbol id="corgi-idle" viewBox="0 0 256 256" overflow="visible"><g class="cg-el"><path d="M40 152C28 112 32 60 48 38Q58 26 68.8 36.8C90 58 106 80 116 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-head);stroke:var(--cg-head)"/><path d="M54.4 130C46 104 47.2 70 55.2 56Q60 49.6 65.6 55.2C80 70 92 88 98.4 112Z" style="fill:var(--cg-inner)"/></g><g class="cg-er"><path d="M216 152C228 112 226.4 84 221.6 66.4L194.4 54.4C176 72 152 88 140 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-earr);stroke:var(--cg-earr)"/><path d="M201.6 130C210 104 210.4 86 208 74.4L194.4 68C182.4 82.4 165.6 94.4 157.6 112Z" style="fill:var(--cg-inr)"/><path d="M221.6 66.4L194.4 54.4C208 46.4 230 52 247.2 79.2Q253.6 90.4 244 93.6C236 93.6 229.6 80 221.6 66.4Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-fold);stroke:var(--cg-fold)"/></g><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z" style="fill:var(--cg-head)"/><g clip-path="url(#corgi-clip)" style="fill:var(--cg-patch);opacity:var(--cg-pa)"><ellipse cx="60" cy="132" rx="26" ry="18.4" transform="rotate(-20 60 132)"/><ellipse cx="196" cy="148" rx="14.4" ry="11.2"/><ellipse cx="178" cy="122" rx="9.6" ry="7.2"/></g><g style="fill:var(--cg-blush)"><ellipse cx="54.4" cy="196.8" rx="15.2" ry="9.6"/><ellipse cx="201.6" cy="196.8" rx="15.2" ry="9.6"/></g><g clip-path="url(#corgi-clip)" style="fill:var(--cg-white)"><path d="M116 104Q128 98.4 140 104L141.6 160Q136 178.4 128 178.4Q120 178.4 114.4 160Z"/><ellipse cx="128" cy="190.4" rx="20" ry="18"/><circle cx="100.8" cy="212" r="29.6"/><circle cx="155.2" cy="212" r="29.6"/><ellipse cx="128" cy="238" rx="68" ry="18"/></g><path d="M128 195.2V201.6M117.2 200.8Q122.6 208 128 201.6Q133.4 208 138.8 200.8" fill="none" stroke="#33231C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M118.8 184.8Q128 180.4 137.2 184.8Q138 192 128 196Q118 192 118.8 184.8Z" fill="#33231C"/><g fill="#17120F"><rect x="84.8" y="140" width="22.4" height="40" rx="11.2"/><rect x="148.8" y="140" width="22.4" height="40" rx="11.2"/></g></symbol>
+  <symbol id="corgi-happy" viewBox="0 0 256 256" overflow="visible"><g class="cg-el" transform="rotate(-6 76 124)"><path d="M40 152C28 112 32 60 48 38Q58 26 68.8 36.8C90 58 106 80 116 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-head);stroke:var(--cg-head)"/><path d="M54.4 130C46 104 47.2 70 55.2 56Q60 49.6 65.6 55.2C80 70 92 88 98.4 112Z" style="fill:var(--cg-inner)"/></g><g class="cg-er" transform="rotate(6 180 124)"><path d="M216 152C228 112 226.4 84 221.6 66.4L194.4 54.4C176 72 152 88 140 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-earr);stroke:var(--cg-earr)"/><path d="M201.6 130C210 104 210.4 86 208 74.4L194.4 68C182.4 82.4 165.6 94.4 157.6 112Z" style="fill:var(--cg-inr)"/><path d="M221.6 66.4L194.4 54.4C208 46.4 230 52 247.2 79.2Q253.6 90.4 244 93.6C236 93.6 229.6 80 221.6 66.4Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-fold);stroke:var(--cg-fold)"/></g><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z" style="fill:var(--cg-head)"/><g clip-path="url(#corgi-clip)" style="fill:var(--cg-patch);opacity:var(--cg-pa)"><ellipse cx="60" cy="132" rx="26" ry="18.4" transform="rotate(-20 60 132)"/><ellipse cx="196" cy="148" rx="14.4" ry="11.2"/><ellipse cx="178" cy="122" rx="9.6" ry="7.2"/></g><g style="fill:var(--cg-blush)"><ellipse cx="54.4" cy="196.8" rx="15.2" ry="9.6"/><ellipse cx="201.6" cy="196.8" rx="15.2" ry="9.6"/></g><g clip-path="url(#corgi-clip)" style="fill:var(--cg-white)"><path d="M116 104Q128 98.4 140 104L141.6 160Q136 178.4 128 178.4Q120 178.4 114.4 160Z"/><ellipse cx="128" cy="190.4" rx="20" ry="18"/><circle cx="100.8" cy="212" r="29.6"/><circle cx="155.2" cy="212" r="29.6"/><ellipse cx="128" cy="238" rx="68" ry="18"/></g><path d="M123.6 205.6Q128 204.4 132.4 205.6Q133.6 217.6 128 218.4Q122.4 217.6 123.6 205.6Z" fill="#E8818F"/><path d="M128 195.2V201.6M117.2 200.8Q122.6 208 128 201.6Q133.4 208 138.8 200.8" fill="none" stroke="#33231C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M118.8 184.8Q128 180.4 137.2 184.8Q138 192 128 196Q118 192 118.8 184.8Z" fill="#33231C"/><path d="M80.8 167.2q15.2 -21.6 30.4 0M144.8 167.2q15.2 -21.6 30.4 0" fill="none" stroke="#17120F" stroke-width="9.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="corgi-sleep" viewBox="0 0 256 256" overflow="visible"><g transform="translate(0 6)"><g class="cg-el" transform="rotate(-24 76 124)"><path d="M40 152C28 112 32 60 48 38Q58 26 68.8 36.8C90 58 106 80 116 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-head);stroke:var(--cg-head)"/><path d="M54.4 130C46 104 47.2 70 55.2 56Q60 49.6 65.6 55.2C80 70 92 88 98.4 112Z" style="fill:var(--cg-inner)"/></g><g class="cg-er" transform="rotate(24 180 124)"><path d="M216 152C228 112 226.4 84 221.6 66.4L194.4 54.4C176 72 152 88 140 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-earr);stroke:var(--cg-earr)"/><path d="M201.6 130C210 104 210.4 86 208 74.4L194.4 68C182.4 82.4 165.6 94.4 157.6 112Z" style="fill:var(--cg-inr)"/><path d="M221.6 66.4L194.4 54.4C208 46.4 230 52 247.2 79.2Q253.6 90.4 244 93.6C236 93.6 229.6 80 221.6 66.4Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-fold);stroke:var(--cg-fold)"/></g><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z" style="fill:var(--cg-head)"/><g clip-path="url(#corgi-clip)" style="fill:var(--cg-patch);opacity:var(--cg-pa)"><ellipse cx="60" cy="132" rx="26" ry="18.4" transform="rotate(-20 60 132)"/><ellipse cx="196" cy="148" rx="14.4" ry="11.2"/><ellipse cx="178" cy="122" rx="9.6" ry="7.2"/></g><g style="fill:var(--cg-blush)"><ellipse cx="54.4" cy="196.8" rx="15.2" ry="9.6"/><ellipse cx="201.6" cy="196.8" rx="15.2" ry="9.6"/></g><g clip-path="url(#corgi-clip)" style="fill:var(--cg-white)"><path d="M116 104Q128 98.4 140 104L141.6 160Q136 178.4 128 178.4Q120 178.4 114.4 160Z"/><ellipse cx="128" cy="190.4" rx="20" ry="18"/><circle cx="100.8" cy="212" r="29.6"/><circle cx="155.2" cy="212" r="29.6"/><ellipse cx="128" cy="238" rx="68" ry="18"/></g><path d="M128 195.2V201.6M117.2 200.8Q122.6 208 128 201.6Q133.4 208 138.8 200.8" fill="none" stroke="#33231C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M118.8 184.8Q128 180.4 137.2 184.8Q138 192 128 196Q118 192 118.8 184.8Z" fill="#33231C"/><path d="M81.6 160q14.4 13.6 28.8 0M145.6 160q14.4 13.6 28.8 0" fill="none" stroke="#17120F" stroke-width="8.8" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+</svg>
+<svg class="sprite" aria-hidden="true" focusable="false"><symbol id="i-check" viewBox="0 0 14 14"><path d="M2.5 7.5l3 3 6-7"/></symbol>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="a-left" viewBox="0 0 20 20"><path d="M12.5 4.5L7 10l5.5 5.5"/></symbol>
+  <symbol id="a-right" viewBox="0 0 20 20"><path d="M7.5 4.5L13 10l-5.5 5.5"/></symbol>
+  <symbol id="a-up" viewBox="0 0 20 20"><path d="M10 16V4.5M5 9.5l5-5 5 5"/></symbol>
+</svg>
+
+<header class="page">
+  <h1>Setup Vale v3: tiga referensi baru</h1>
+  <p class="lead">Tiga cara yang berbeda dari v2, masing-masing berangkat dari referensi lain. Semua bisa diklik. Pilih arah, lalu coba jendelanya seperti pengguna baru.</p>
+  <div class="ctl">
+    <div role="group" aria-label="Arah desain"><span class="grp-l">Arah</span>
+      <button class="pick" data-dir="F" aria-pressed="true">F. Coba langsung (saran)</button>
+      <button class="pick" data-dir="D" aria-pressed="false">D. Ngobrol sama maskot</button>
+      <button class="pick" data-dir="E" aria-pressed="false">E. Pilih karakter</button>
+    </div>
+    <div role="group" aria-label="Tema"><span class="grp-l">Tema</span>
+      <button class="pick" data-theme="light" aria-pressed="true">Terang</button>
+      <button class="pick" data-theme="dark" aria-pressed="false">Gelap</button>
+    </div>
+    <div role="group" aria-label="Animasi Windows"><span class="grp-l">Animasi Windows</span>
+      <button class="pick" data-motion="on" aria-pressed="true">Nyala</button>
+      <button class="pick" data-motion="off" aria-pressed="false">Mati</button>
+    </div>
+    <div role="group" aria-label="Lompat ke layar"><span class="grp-l">Layar</span>
+      <button class="pick" data-jump="0" aria-pressed="true">0</button><button class="pick" data-jump="1" aria-pressed="false">1</button><button class="pick" data-jump="2" aria-pressed="false">2</button><button class="pick" data-jump="3" aria-pressed="false">3</button><button class="pick" data-jump="4" aria-pressed="false">4</button><button class="pick" data-jump="5" aria-pressed="false">5</button>
+      <button class="pick" id="replay" aria-pressed="false">Putar lagi</button>
+    </div>
+  </div>
+</header>
+
+<main class="stage-wrap">
+  <div class="win" id="win" role="dialog" aria-label="Setup Vale">
+    <div class="tbar"><span>Setup Vale</span><button type="button" data-act="close" aria-label="Tutup">✕</button></div>
+    <div class="body" id="body"></div>
+  </div>
+  <section class="notes" id="notes" aria-live="polite"></section>
+</main>
+
+<script>
+const F = { pintasan: "Pintasan", kalender: "Kalender", pengingat: "Pengingat", catatan: "Catatan", pomodoro: "Pomodoro", musik: "Musik",
+  clipboard: "Clipboard", notifikasi: "Notifikasi", rak: "Rak berkas", rekam: "Rekam", mixer: "Mixer", sistem: "Sistem", perangkat: "Perangkat", cli: "CLI", susun: "Susun" };
+const OFTEN = ["kalender","pengingat","catatan","pomodoro","musik","clipboard","notifikasi","rak"];
+const MORE = ["rekam","mixer","sistem","perangkat","cli","susun"];
+const ICON = { pintasan:"i-grid", kalender:"i-calendar", pengingat:"i-bell", catatan:"i-note", pomodoro:"i-timer", musik:"i-music",
+  clipboard:"i-clipboard", notifikasi:"i-inbox", rak:"i-file", rekam:"i-rec", mixer:"i-volume", sistem:"i-chip", perangkat:"i-usb", cli:"i-terminal", susun:"i-layout" };
+const MASCOTS = ["cat","falk","octopus","corgi","none"];
+const MNAME = { cat: "Kucing", falk: "Falk", octopus: "Gurita", corgi: "Corgi", none: "Tanpa maskot" };
+const ART = { cat: "cat", falk: "falk", octopus: "octo", corgi: "corgi" };
+const TRAIT = { cat: "Kalau senang, ia memantul.", falk: "Kalau senang, ia melompat.", octopus: "Kalau senang, pipinya merona.", corgi: "Kalau senang, telinganya mengibas.", none: "Notch polos, cuma jam." };
+const SHAPE = { notch: ["Notch", "Menempel di tepi atas layar"], pill: ["Pill", "Melayang sedikit di bawah tepi atas"] };
+const OPEN = { hover: ["Hover", "Terbuka saat kursor di atas notch, tertutup saat kursor pergi."],
+  stay: ["Hover & tetap", "Terbuka saat kursor lewat, tetap terbuka sampai kamu klik di luar."],
+  click: ["Klik", "Terbuka saat notch diklik, tertutup saat klik di luar."] };
+const VALE = () => ({ shape: "notch", mascot: "cat", feats: new Set(OFTEN), open: "hover" });
+
+let dir = "F", step = 0, s = VALE(), skipAt = null, motion = !matchMedia("(prefers-reduced-motion: reduce)").matches, run = 0, shown = 0;
+const $ = (q, el = document) => el.querySelector(q);
+const $$ = (q, el = document) => [...el.querySelectorAll(q)];
+const ico = (k, cls = "") => `<svg class="${cls}" aria-hidden="true" focusable="false"><use href="#${ICON[k]}"/></svg>`;
+const art = (m, mood = "idle") => m === "none" ? `<span class="glyph"></span>` : `<svg viewBox="0 0 256 256" aria-hidden="true" focusable="false"><use href="#${ART[m]}-${mood}"/></svg>`;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const count = () => s.feats.size + 1;
+const sorted = () => ["pintasan", ...OFTEN.concat(MORE).filter(k => s.feats.has(k))];
+const featLine = () => { const l = sorted().slice(1).map(k => F[k]); return l.length > 3 ? `${count()} fitur: ${l.slice(0,3).join(", ")}, dan ${l.length - 3} lainnya` : `${count()} fitur: Pintasan${l.length ? ", " + l.join(", ") : ""}`; };
+const checkSvg = `<svg class="sel-check" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 7.5l3 3 6-7"/></svg>`;
+
+/* ---------- motion: the reactions Vale's notch already has (src/ui/robot.rs) ---------- */
+const MOVES = {
+  bounce: [[{transform:"translateY(0)"},{transform:"translateY(-14%)",offset:.25},{transform:"translateY(0)",offset:.5},{transform:"translateY(-7%)",offset:.75},{transform:"translateY(0)"}], 520],
+  hop:    [[{transform:"translateY(0)"},{transform:"translateY(-20%)",offset:.45,easing:"ease-in"},{transform:"translateY(0)"}], 400],
+  flush:  [[{filter:"brightness(1) saturate(1)",transform:"scale(1)"},{filter:"brightness(1.22) saturate(1.35)",transform:"scale(1.06)",offset:.4},{filter:"brightness(1) saturate(1)",transform:"scale(1)"}], 700],
+  flap:   [[{transform:"rotate(0)"},{transform:"rotate(-5deg)"},{transform:"rotate(4deg)"},{transform:"rotate(-4deg)"},{transform:"rotate(3deg)"},{transform:"rotate(0)"}], 600],
+  wave:   [[{transform:"rotate(0)"},{transform:"rotate(-9deg)"},{transform:"rotate(8deg)"},{transform:"rotate(-8deg)"},{transform:"rotate(7deg)"},{transform:"rotate(-5deg)"},{transform:"rotate(0)"}], 900],
+};
+const PICK = { cat: "bounce", falk: "hop", octopus: "flush", corgi: "flap" };
+function react(holder, m, kind = PICK[m], mood = "happy", hold = 1400) {
+  if (!holder || m === "none") return;
+  holder.innerHTML = art(m, mood); holder.dataset.k = "";
+  clearTimeout(holder._t);
+  holder._t = setTimeout(() => { holder.innerHTML = art(m, "idle"); holder.dataset.k = ""; }, hold);
+  if (!motion || !kind) return;        // animations off: the face changes, nothing moves
+  const g = holder.firstElementChild;
+  g.style.transformOrigin = "50% 100%";
+  g.animate(MOVES[kind][0], { duration: MOVES[kind][1], easing: "ease-in-out" });
+}
+function pop(el, from = "scale(.92)", ms = 180) { if (motion && el) el.animate([{ opacity: 0, transform: from }, { opacity: 1, transform: "none" }], { duration: ms, easing: "cubic-bezier(.3,.7,.2,1)" }); }
+function roll(el, text, up = true) {
+  if (!el) return; el.innerHTML = `<span>${text}</span>`;
+  if (motion) el.firstElementChild.animate([{ transform: `translateY(${up ? 70 : -70}%)`, opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 160, easing: "ease-out" });
+}
+
+/* ---------- the island ---------- */
+const islHTML = (id, cls = "") => `<div class="isl ${cls}" id="${id}"><div class="ibar"><span class="im"></span><span class="ick">09.41</span></div><div class="igrid"></div></div>`;
+function setIsl(el, o = {}) {
+  if (!el) return;
+  const shape = o.shape || s.shape, m = o.mascot || s.mascot, list = o.feats || sorted();
+  el.classList.toggle("pill", shape === "pill");
+  if (o.open !== undefined) el.classList.toggle("open", o.open);
+  const im = $(".im", el), k = m + (o.mood || "idle");
+  if (im.dataset.k !== k) { im.dataset.k = k; im.innerHTML = m === "none" ? "" : art(m, o.mood || "idle"); }
+  const g = $(".igrid", el), fk = list.join();
+  if (g.dataset.k !== fk) {
+    const before = new Set((g.dataset.k || "").split(","));
+    g.dataset.k = fk;
+    g.innerHTML = list.map(k => `<span class="ic" data-k="${k}">${ico(k)}</span>`).join("");
+    if (o.anim && motion) $$(".ic", g).forEach(n => { if (!before.has(n.dataset.k)) n.animate([{ transform: "scale(.3)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 220, easing: "cubic-bezier(.3,1.5,.5,1)" }); });
+  }
+  el.style.setProperty("--rows", Math.max(1, Math.ceil(list.length / 5)));
+}
+
+/* cursor demo of an open mode, at most 2.6 s, then still. Animations off: one still picture of the open panel. */
+async function demo(box, isl, mode) {
+  const my = ++run, live = () => my === run;
+  let cur = $(".cur", box);
+  if (!cur) { cur = document.createElement("div"); cur.className = "cur"; cur.innerHTML = `<svg aria-hidden="true"><use href="#i-cursor"/></svg>`; box.append(cur); }
+  const b = box.getBoundingClientRect(), r = isl.getBoundingClientRect();
+  const on = [r.left - b.left + r.width / 2 + 6, r.top - b.top + r.height * .55], far = [b.width * .78, b.height * .78], out = [b.width * .2, b.height * .8];
+  const at = p => `translate(${p[0]}px,${p[1]}px)`;
+  setIsl(isl, { open: false });
+  if (!motion) { setIsl(isl, { open: true }); cur.style.transform = at(on); return; }
+  cur.style.transform = at(far);
+  const move = async (p, ms = 520) => { const from = cur.style.transform; cur.style.transform = at(p); await cur.animate([{ transform: from }, { transform: at(p) }], { duration: ms, easing: "cubic-bezier(.4,0,.2,1)" }).finished.catch(() => {}); };
+  const click = async p => { const ring = document.createElement("div"); ring.className = "ring"; ring.style.left = p[0] + "px"; ring.style.top = p[1] + "px"; box.append(ring); await ring.animate([{ transform: "scale(.4)", opacity: 1 }, { transform: "scale(1.1)", opacity: 0 }], { duration: 260 }).finished.catch(() => {}); ring.remove(); };
+  await sleep(150); if (!live()) return;
+  await move(on); if (!live()) return;
+  if (mode === "click") { await click(on); if (!live()) return; }
+  setIsl(isl, { open: true }); await sleep(mode === "stay" ? 600 : 800); if (!live()) return;
+  await move(out); if (!live()) return;
+  if (mode === "stay") { await sleep(500); if (!live()) return; }
+  if (mode !== "hover") { await click(out); if (!live()) return; }
+  setIsl(isl, { open: false });
+}
+
+/* ---------- shared pieces ---------- */
+const featChips = (cls = "chip") => OFTEN.concat(MORE).map(k =>
+  `<button type="button" class="${cls}" role="checkbox" aria-checked="${s.feats.has(k)}" data-act="feat" data-v="${k}">${ico(k, "fi")}<span>${F[k]}</span>${cls === "chip" ? `<span class="box">${s.feats.has(k) ? checkSvg : ""}</span>` : ""}</button>`).join("");
+const sumList = () => `<dl class="sum"><dt>Bentuk</dt><dd>${SHAPE[s.shape][0]}</dd><dt>Maskot</dt><dd>${MNAME[s.mascot]}</dd><dt>Fitur</dt><dd>${count()} fitur di panel</dd><dt>Cara buka</dt><dd>${OPEN[s.open][0]}</dd><dt>Bahasa</dt><dd>Indonesia</dd></dl>`;
+function syncChecks() {
+  $$('[data-act="shape"]').forEach(b => b.setAttribute("aria-checked", b.dataset.v === s.shape));
+  $$('[data-act="mascot"]').forEach(b => b.setAttribute("aria-checked", b.dataset.v === s.mascot));
+  $$('[data-act="open"]').forEach(b => b.setAttribute("aria-checked", b.dataset.v === s.open));
+  $$('[data-act="feat"]').forEach(b => { const on = s.feats.has(b.dataset.v); b.setAttribute("aria-checked", on); const x = $(".box", b); if (x) x.innerHTML = on ? checkSvg : ""; });
+}
+const dotsHTML = () => `<span class="dots" aria-label="Langkah ${Math.min(Math.max(step,1),4)} dari 4">${[1,2,3,4].map(i => `<i class="${step >= i ? "on" : ""}"></i>`).join("")}</span>`;
+
+/* =====================================================================
+   D. Ngobrol: the mascot asks, you answer. Reference: Duolingo's first-run questions, Typeform's one question at a time.
+   ===================================================================== */
+const D = {
+  render(fwd) {
+    const body = $("#body");
+    if (!$(".d", body)) { body.innerHTML = `<div class="d"><div class="d-top" id="dtop"></div><div class="log" id="log" aria-live="polite"></div><div class="dock" id="dock"></div></div>`; }
+    $("#dtop").innerHTML = step >= 1 && step <= 4 ? `${dotsHTML()}<span>Langkah ${step} dari 4</span><button type="button" class="btn link" data-act="skip">Pakai setelan Vale untuk sisanya</button>` : "";
+    const msgs = D.transcript(), log = $("#log");
+    log.innerHTML = msgs.map((m, i) => D.msg(m, i, msgs)).join("");
+    const dock = $("#dock"); dock.innerHTML = D.dock();
+    D.wirePreviews();
+    const fresh = fwd && motion ? (shown < 0 ? Math.min(-shown, msgs.length) : msgs.length - shown) : 0;
+    shown = msgs.length;
+    const my = ++run;
+    log.scrollTop = log.scrollHeight;
+    if (fresh <= 0) { D.onShown(); return; }
+    const nodes = $$(".msg", log).slice(-fresh);
+    nodes.forEach(n => n.hidden = true); dock.style.visibility = "hidden";
+    (async () => {
+      for (const n of nodes) {
+        if (my !== run) return;
+        if (n.classList.contains("v")) {
+          const ty = document.createElement("div"); ty.className = "msg v typing" + (n.classList.contains("cont") ? " cont" : "");
+          ty.innerHTML = `<span class="av">${$(".av", n).innerHTML}</span><div class="bub" aria-label="mengetik"><i></i><i></i><i></i></div>`;
+          n.before(ty); log.scrollTop = log.scrollHeight;
+          $$(".bub i", ty).forEach((d, i) => d.animate([{ transform: "translateY(0)", opacity: .5 }, { transform: "translateY(-3px)", opacity: 1 }, { transform: "translateY(0)", opacity: .5 }], { duration: 420, delay: i * 90 }));
+          await sleep(560); ty.remove(); if (my !== run) return;
+          n.hidden = false; $(".bub", n).style.transformOrigin = "0 100%"; pop($(".bub", n), "scale(.85)");
+        } else { n.hidden = false; pop(n, "translateY(14px)", 200); await sleep(220); }
+        log.scrollTop = log.scrollHeight;
+      }
+      if (my !== run) return;
+      dock.style.visibility = ""; pop(dock, "translateY(10px)", 200); D.onShown();
+    })();
+  },
+  onShown() {
+    const av = $("#log .msg.v:last-of-type .av");
+    if (step === 0 && motion) react($$("#log .msg.v .av")[0], "cat", "wave", "happy", 1000);
+    if (step === 3 && D.justPicked && s.mascot !== "none") react($$("#log .msg.v .av").at(-1), s.mascot);
+    if (step === 5) react($$("#log .msg.v .av").at(-2), s.mascot);
+    if (step === 4 && $("#pvi")) demo($("#pv"), $("#pvi"), s.open);   // one run of the current mode, then still
+    D.justPicked = false;
+  },
+  transcript() {
+    const m = [], V = (av, html, extra = "") => m.push({ v: 1, av, html, extra }), U = (goto, html) => m.push({ u: 1, goto, html });
+    V("cat", "Halo, aku Vale. Aku tinggal di notch, di atas layarmu.");
+    V("cat", "Mau langsung pakai setelanku, atau kita atur bareng? Cuma 4 pertanyaan.");
+    const end = skipAt ?? 99, done = () => { V(s.mascot, "Beres. Ini setelanmu:", sumList()); V(s.mascot, "Semuanya bisa diubah lagi di Pengaturan, atau lewat Setup ulang di menu tray."); };
+    if (step === 0) return m;
+    if (end === 0) { U(0, "Pakai setelan Vale"); done(); return m; }
+    U(0, "Atur bareng");
+    V("cat", "Notch-nya mau menempel di tepi atas layar, atau melayang sedikit di bawahnya?", step === 1 ? `<div class="pv" id="pv">${islHTML("pvi", "sm")}</div>` : "");
+    if (step === 1) return m;
+    if (end === 1) { U(1, "Pakai setelan Vale untuk sisanya"); done(); return m; }
+    U(1, SHAPE[s.shape][0]);
+    V("cat", "Siapa yang menemanimu di notch? Dia berkedip, tidur, dan menyapa.");
+    if (step === 2) return m;
+    if (end === 2) { U(2, "Pakai setelan Vale untuk sisanya"); done(); return m; }
+    U(2, `${s.mascot === "none" ? "" : `<span class="art">${art(s.mascot)}</span>`}${MNAME[s.mascot]}`);
+    const hi = { cat: "Sip, aku tetap di sini.", falk: "Hai, aku Falk.", octopus: "Hai, aku Gurita.", corgi: "Guk. Aku Corgi.", none: "Oke, notch-nya polos saja." }[s.mascot];
+    V(s.mascot, `${hi} Fitur apa saja yang mau ada di panel? Pintasan selalu ada, sisanya bisa dinyalakan nanti.`);
+    if (step === 3) return m;
+    if (end === 3) { U(3, "Pakai setelan Vale untuk sisanya"); done(); return m; }
+    U(3, featLine());
+    V(s.mascot, "Terakhir: panelnya dibuka dengan cara apa? Tunjuk salah satu untuk melihat contohnya.", step === 4 ? `<div class="pv tall" id="pv">${islHTML("pvi", "sm")}</div>` : "");
+    if (step === 4) return m;
+    if (end === 4) { U(4, "Pakai setelan Vale untuk sisanya"); done(); return m; }
+    U(4, OPEN[s.open][0]);
+    done();
+    return m;
+  },
+  msg(m, i, all) {
+    if (m.u) return `<div class="msg u"><button type="button" class="bub" data-act="go" data-to="${m.goto}" aria-label="Ubah jawaban: ${m.html.replace(/<[^>]+>/g, "")}">${m.html}<span class="ed">Ubah</span></button></div>`;
+    const cont = all[i - 1]?.v ? " cont" : "";
+    return `<div class="msg v${cont}"><span class="av">${art(m.av)}</span><div class="bub">${m.html}${m.extra}</div></div>`;
+  },
+  dock() {
+    const back = step > 0 && step < 5 ? `<button type="button" class="btn" data-act="back">Kembali</button>` : "";
+    if (step === 0) return `<div class="opts two" role="group" aria-label="Pilih cara mulai">
+      <button type="button" class="opt" data-act="vale"><span><b>Pakai setelan Vale <span class="tag">Disarankan</span></b><small>Notch, kucing, 9 fitur, panel terbuka saat kursor lewat.</small></span></button>
+      <button type="button" class="opt" data-act="own"><span><b>Atur bareng</b><small>4 pertanyaan singkat. Bisa diubah lagi nanti.</small></span></button></div>`;
+    if (step === 1) return `<div class="opts two" role="radiogroup" aria-label="Bentuk notch">${["notch","pill"].map(k => `<button type="button" class="opt" role="radio" aria-checked="${s.shape === k}" data-act="shape" data-v="${k}"><span class="shp ${k}"></span><span><b>${SHAPE[k][0]}</b><small>${SHAPE[k][1]}</small></span></button>`).join("")}</div><div class="foot">${back}</div>`;
+    if (step === 2) return `<div class="opts five" role="radiogroup" aria-label="Maskot">${MASCOTS.map(k => `<button type="button" class="tile" role="radio" aria-checked="${s.mascot === k}" data-act="mascot" data-v="${k}"><span class="art">${art(k)}</span>${MNAME[k]}</button>`).join("")}</div><div class="foot">${back}</div>`;
+    if (step === 3) return `<div class="grid3" role="group" aria-label="Fitur di panel">${featChips()}</div><div class="foot">${back}<span class="count" id="cnt"><span>${count()} fitur</span></span><button type="button" class="btn pri" data-act="next">Lanjut</button></div>`;
+    if (step === 4) return `<div class="opts three" role="radiogroup" aria-label="Cara membuka panel">${Object.keys(OPEN).map(k => `<button type="button" class="opt" role="radio" aria-checked="${s.open === k}" data-act="open" data-v="${k}"><span><b>${OPEN[k][0]}</b><small>${OPEN[k][1]}</small></span></button>`).join("")}</div><div class="foot">${back}</div>`;
+    return `<div class="row"><button type="button" class="btn" data-act="change">Ubah pilihan</button><button type="button" class="btn pri" style="margin-left:auto" data-act="start">Mulai pakai Vale</button></div>`;
+  },
+  wirePreviews() {
+    const pv = $("#pv"), isl = $("#pvi");
+    if (isl) setIsl(isl, { open: false });
+    $$('#dock [data-act="shape"]').forEach(b => { const f = () => setIsl(isl, { shape: b.dataset.v }), r = () => setIsl(isl, {}); b.onpointerenter = f; b.onfocus = f; b.onpointerleave = r; b.onblur = r; });
+    $$('#dock [data-act="open"]').forEach(b => { const f = () => demo(pv, isl, b.dataset.v); b.onpointerenter = f; b.onfocus = f; });
+    const q = $$("#log .msg.v .av").at(-1);
+    $$('#dock [data-act="mascot"]').forEach(b => { const f = () => { if (q) q.innerHTML = art(b.dataset.v); }, r = () => { if (q) q.innerHTML = art("cat"); }; b.onpointerenter = f; b.onfocus = f; b.onpointerleave = r; b.onblur = r; });
+  },
+  pick(kind) {
+    if (kind === "shape" || kind === "open") { go(step + 1); return; }
+    if (kind === "mascot") { D.justPicked = true; go(3); return; }
+    if (kind === "feat") { roll($("#cnt"), `${count()} fitur`); }
+  },
+};
+
+/* =====================================================================
+   E. Pilih karakter: one big subject on a dark stage, like a game's character select.
+   ===================================================================== */
+const E = {
+  render(fwd) {
+    const body = $("#body");
+    const tabs = `<nav class="tabs" aria-label="Langkah">${["Bentuk","Maskot","Fitur","Cara buka"].map((n, i) => `<button type="button" data-act="go" data-to="${i + 1}" ${step === i + 1 ? 'aria-current="step"' : ""} ${step === 0 ? "disabled" : ""}>${n}</button>`).join("")}</nav>`;
+    const back = `<button type="button" class="btn" data-act="back">Kembali</button>`, next = `<button type="button" class="btn pri" data-act="next">Lanjut</button>`;
+    let show = "", lower = "", short = false;
+    if (step === 0) {
+      show = `<div class="floor"></div><div class="car"><span class="art c" id="ebig">${art(s.mascot)}</span></div><div class="hero" style="top:236px"><div class="nm">Halo, ini Vale.</div><div class="ln">Teman kecil yang tinggal di notch, di atas layarmu.</div></div>`;
+      lower = `<p class="q">Mau langsung pakai, atau atur dulu?</p><div class="seg two">
+        <button type="button" class="opt" data-act="vale"><span><b>Pakai setelan Vale <span class="tag">Disarankan</span></b><small>Notch, kucing, 9 fitur, panel terbuka saat kursor lewat.</small></span></button>
+        <button type="button" class="opt" data-act="own"><span><b>Atur sendiri</b><small>Bentuk, maskot, fitur dan cara buka. 4 langkah singkat.</small></span></button></div>`;
+    } else if (step === 1) {
+      show = `${tabs}<div class="zoom" style="transform:scale(1.6)"><div class="screen-edge"></div>${islHTML("eisl")}</div>
+        <button type="button" class="arrow l" data-act="carL" aria-label="Bentuk sebelumnya"><svg><use href="#a-left"/></svg></button><button type="button" class="arrow r" data-act="carR" aria-label="Bentuk berikutnya"><svg><use href="#a-right"/></svg></button>
+        <div class="hero" style="top:236px"><div class="nm" id="enm">${SHAPE[s.shape][0]}</div><div class="ln" id="eln">${SHAPE[s.shape][1]}</div></div>`;
+      lower = `<p class="q">Pilih bentuk notch. Panah kiri dan kanan juga bisa.</p><div class="seg two" role="radiogroup" aria-label="Bentuk notch">${["notch","pill"].map(k => `<button type="button" class="opt" role="radio" aria-checked="${s.shape === k}" data-act="shape" data-v="${k}"><span class="shp ${k}"></span><span><b>${SHAPE[k][0]}</b><small>${SHAPE[k][1]}</small></span></button>`).join("")}</div><div class="foot">${back}${next}</div>`;
+    } else if (step === 2) {
+      show = `${tabs}<div class="floor"></div><div class="car" id="ecar"></div>
+        <button type="button" class="arrow l" data-act="carL" aria-label="Maskot sebelumnya"><svg><use href="#a-left"/></svg></button><button type="button" class="arrow r" data-act="carR" aria-label="Maskot berikutnya"><svg><use href="#a-right"/></svg></button>
+        <div class="hero" style="top:236px"><div class="nm" id="enm">${MNAME[s.mascot]}</div><div class="ln" id="eln">${TRAIT[s.mascot]}</div></div>`;
+      lower = `<p class="q">Siapa yang menemanimu di notch? Ia berkedip, tidur, dan menyapa.</p><div class="seg five" role="radiogroup" aria-label="Maskot">${MASCOTS.map(k => `<button type="button" class="thumb" role="radio" aria-checked="${s.mascot === k}" data-act="mascot" data-v="${k}"><span class="art">${art(k)}</span>${MNAME[k]}</button>`).join("")}</div><div class="foot">${back}${next}</div>`;
+    } else if (step === 3) {
+      short = true;
+      show = `${tabs}<div class="zoom" style="top:44px"><div class="screen-edge"></div>${islHTML("eisl", "lg")}</div><div class="hero" style="top:252px"><span class="ln" style="font-size:14px">Pintasan selalu ada. <span class="count" id="cnt" style="color:var(--isl-tx)"><span>${count()} fitur</span></span> di panel.</span></div>`;
+      lower = `<div class="tray" role="group" aria-label="Fitur di panel">${featChips("tbtn")}</div><div class="foot" style="margin-top:12px">${back}<button type="button" class="btn link" data-act="skip">Pakai setelan Vale untuk sisanya</button>${next}</div>`;
+    } else if (step === 4) {
+      show = `${tabs}<div class="zoom" id="ebox" style="top:44px;height:260px"><div class="screen-edge"></div>${islHTML("eisl", "lg")}</div><div class="hero" style="top:262px"><div class="nm" id="enm" style="font-size:24px">${OPEN[s.open][0]}</div><div class="ln" id="eln">${OPEN[s.open][1]}</div></div>`;
+      lower = `<p class="q">Cara membuka panel. Contohnya diputar di atas.</p><div class="seg three" role="radiogroup" aria-label="Cara membuka panel">${Object.keys(OPEN).map(k => `<button type="button" class="opt" role="radio" aria-checked="${s.open === k}" data-act="open" data-v="${k}"><b>${OPEN[k][0]}</b></button>`).join("")}</div><div class="foot">${back}<button type="button" class="btn link" data-act="skip">Pakai setelan Vale untuk sisanya</button>${next}</div>`;
+    } else {
+      show = `<div class="zoom" style="top:0"><div class="screen-edge"></div>${islHTML("eisl", "lg")}</div><div class="hero" style="top:252px"><div class="nm">Vale siap dipakai</div><div class="ln">Semuanya bisa diubah lagi di Pengaturan.</div></div>`;
+      lower = `<div class="e-sum"><span><i>Bentuk</i><b>${SHAPE[s.shape][0]}</b></span><span><i>Maskot</i><b>${MNAME[s.mascot]}</b></span><span><i>Fitur</i><b>${count()}</b></span><span><i>Cara buka</i><b>${OPEN[s.open][0]}</b></span><span><i>Bahasa</i><b>Indonesia</b></span></div>
+        <p class="q" style="margin-top:10px">Arahkan kursor ke notch di atas layar untuk membuka panel. Pengaturan ada di menu ikon Vale di tray.</p>
+        <div class="foot"><button type="button" class="btn" data-act="change">Ubah pilihan</button><button type="button" class="btn pri" data-act="start">Mulai pakai Vale</button></div>`;
+    }
+    body.innerHTML = `<div class="e"><div class="show${short ? " short" : ""}" id="show">${show}</div><div class="lower">${lower}</div></div>`;
+    const isl = $("#eisl");
+    if (isl) setIsl(isl, { open: step === 3 || step === 5 });
+    if (step === 2) E.carousel(0);
+    if (step === 0) { if (motion) react($("#ebig"), "cat", "wave", "happy", 1000); }
+    if (step === 4) demo($("#ebox"), isl, s.open);
+    if (step === 5) setTimeout(() => react($(".im", isl), s.mascot), 240);
+    if (fwd) pop($(".lower"), "translateY(10px)", 200);
+  },
+  carousel(dirn) {
+    const c = $("#ecar"), i = MASCOTS.indexOf(s.mascot), n = MASCOTS.length;
+    const at = d => MASCOTS[(i + d + n) % n];
+    c.innerHTML = [-1, 0, 1].map(d => `<span class="art ${d ? "side" : "c"}" style="transform:translateX(${d * 190}px) scale(${d ? .55 : 1})" ${d ? 'aria-hidden="true"' : 'id="ebig"'}>${at(d) === "none" ? `<span class="glyph big"></span>` : art(at(d))}</span>`).join("");
+    if (dirn && motion) $$(".art", c).forEach(a => a.animate([{ translate: `${dirn * 190}px 0` }, { translate: "0 0" }], { duration: 260, easing: "cubic-bezier(.3,.7,.2,1)" }));
+    if (dirn) setTimeout(() => react($("#ebig"), s.mascot), motion ? 200 : 0);
+  },
+  pick(kind, prev) {
+    const isl = $("#eisl");
+    if (kind === "shape") { setIsl(isl, {}); roll($("#enm"), SHAPE[s.shape][0], s.shape === "pill"); $("#eln").textContent = SHAPE[s.shape][1]; }
+    if (kind === "mascot") { const d = Math.sign(MASCOTS.indexOf(s.mascot) - MASCOTS.indexOf(prev)) || 1; E.carousel(d); roll($("#enm"), MNAME[s.mascot], d > 0); $("#eln").textContent = TRAIT[s.mascot]; }
+    if (kind === "feat") { setIsl(isl, { anim: true }); roll($("#cnt"), `${count()} fitur`); }
+    if (kind === "open") { roll($("#enm"), OPEN[s.open][0]); $("#eln").textContent = OPEN[s.open][1]; demo($("#ebox"), isl, s.open); }
+  },
+  car(d) {
+    if (step === 1) { s.shape = s.shape === "notch" ? "pill" : "notch"; syncChecks(); E.pick("shape"); }
+    if (step === 2) { const prev = s.mascot, i = MASCOTS.indexOf(prev); s.mascot = MASCOTS[(i + d + MASCOTS.length) % MASCOTS.length]; syncChecks(); E.pick("mascot", prev); }
+  },
+};
+
+/* =====================================================================
+   F. Coba langsung: a small desk with the real notch on it. You try each choice on the notch itself.
+   Reference: Raycast asking you to press its hotkey during setup, macOS trackpad settings showing each gesture.
+   ===================================================================== */
+const F_ = {
+  tried: false, peeked: false,
+  render(fwd) {
+    const body = $("#body");
+    if (!$(".f", body)) body.innerHTML = `<div class="f" id="desk"><div class="w1"></div><div class="w2"></div>${islHTML("fisl", "lg")}<div class="fcard" id="fcard"></div></div>`;
+    const isl = $("#fisl"); ++run; $(".cur", body)?.remove();
+    setIsl(isl, { open: step === 3 });
+    F_.tried = false;
+    const back = `<button type="button" class="btn" data-act="back">Kembali</button>`, next = `<button type="button" class="btn pri" data-act="next">Lanjut</button>`, skip = `<button type="button" class="btn link" data-act="skip">Pakai setelan Vale untuk sisanya</button>`;
+    const head = (t) => `<div class="head"><h2>${t}</h2>${step >= 1 && step <= 4 ? dotsHTML() : ""}</div>`;
+    let c = "";
+    if (step === 0 && !F_.peeked) c = `${head("Halo, ini Vale.")}<p class="sub">Vale tinggal di notch di atas layar. Coba arahkan kursor ke sana.</p><div class="foot"><button type="button" class="btn link" data-act="peek">Buka panel dengan keyboard</button></div>`;
+    else if (step === 0) c = `${head("Itu panelnya.")}<p class="sub">Isinya fitur yang sering dipakai. Mau pakai setelan ini, atau atur sendiri?</p><div class="seg two">
+        <button type="button" class="opt" data-act="vale"><span><b>Pakai setelan Vale <span class="tag">Disarankan</span></b><small>Notch, kucing, 9 fitur, terbuka saat kursor lewat.</small></span></button>
+        <button type="button" class="opt" data-act="own"><span><b>Atur sendiri</b><small>Bentuk, maskot, fitur dan cara buka. 4 langkah.</small></span></button></div>`;
+    else if (step === 1) c = `${head("Bentuk notch")}<p class="sub">Lihat notch di atas ikut berubah.</p><div class="seg two" role="radiogroup" aria-label="Bentuk notch">${["notch","pill"].map(k => `<button type="button" class="opt" role="radio" aria-checked="${s.shape === k}" data-act="shape" data-v="${k}"><span class="shp ${k}"></span><span><b>${SHAPE[k][0]}</b><small>${SHAPE[k][1]}</small></span></button>`).join("")}</div><div class="foot">${back}${skip}${next}</div>`;
+    else if (step === 2) c = `${head("Teman di notch")}<p class="sub">Pilih satu, lalu klik maskotnya di notch untuk menyapa.</p><div class="seg five" role="radiogroup" aria-label="Maskot">${MASCOTS.map(k => `<button type="button" class="thumb" role="radio" aria-checked="${s.mascot === k}" data-act="mascot" data-v="${k}"><span class="art">${art(k)}</span>${MNAME[k]}</button>`).join("")}</div><div class="foot">${back}${skip}${next}</div>`;
+    else if (step === 3) c = `${head("Fitur di panel")}<p class="sub">Pintasan selalu ada. Panel di atas ikut berubah saat kamu mencentang.</p><div class="grid4" role="group" aria-label="Fitur di panel">${featChips()}</div><div class="foot">${back}<span class="count" id="cnt"><span>${count()} fitur</span></span>${next}</div>`;
+    else if (step === 4) c = `${head("Cara membuka panel")}<div class="seg three" role="radiogroup" aria-label="Cara membuka panel" style="margin-top:12px">${Object.keys(OPEN).map(k => `<button type="button" class="opt" role="radio" aria-checked="${s.open === k}" data-act="open" data-v="${k}"><span><b>${OPEN[k][0]}</b><small>${OPEN[k][1]}</small></span></button>`).join("")}</div><p class="try" id="try" aria-live="polite"></p><div class="foot">${back}${skip}${next}</div>`;
+    else c = `${head("Vale siap dipakai")}<p class="sub">Notch di atas sudah memakai setelanmu.</p>${sumList()}<div class="foot"><button type="button" class="btn" data-act="change">Ubah pilihan</button><button type="button" class="btn pri" data-act="start">Mulai pakai Vale</button></div>`;
+    const card = $("#fcard"); card.innerHTML = c;
+    if (fwd) pop(card, "translateY(12px)", 220);
+    F_.tryLine();
+    $(".hint", body)?.remove();
+    if (step === 0 && !F_.peeked) {
+      const h = document.createElement("span"); h.className = "hint"; h.innerHTML = `<svg aria-hidden="true"><use href="#a-up"/></svg>`; $("#desk").append(h);
+      if (motion) { react($(".im", isl), "cat", "wave", "happy", 1000); h.animate([{ transform: "translateY(0)" }, { transform: "translateY(-6px)" }, { transform: "translateY(0)" }], { duration: 500, iterations: 2, delay: 600 }); }
+    }
+    if (step === 5) setTimeout(() => react($(".im", isl), s.mascot), 200);
+  },
+  mode() { return step === 4 ? s.open : step === 0 || step === 5 ? s.open : null; },
+  tryLine() {
+    const el = $("#try"); if (!el) return;
+    const ask = { hover: "Coba: arahkan kursor ke notch, lalu pergi.", stay: "Coba: arahkan kursor ke notch, lalu klik di luar untuk menutup.", click: "Coba: klik notch, lalu klik di luar." }[s.open];
+    el.className = "try" + (F_.tried ? " ok" : "");
+    el.innerHTML = F_.tried ? `${checkSvg} Berhasil. Begitu cara bukanya.` : ask;
+  },
+  pick(kind, prev) {
+    const isl = $("#fisl");
+    if (kind === "shape") setIsl(isl, {});
+    if (kind === "mascot") { setIsl(isl, {}); react($(".im", isl), s.mascot); }
+    if (kind === "feat") { setIsl(isl, { anim: true }); roll($("#cnt"), `${count()} fitur`); }
+    if (kind === "open") { F_.tried = false; setIsl(isl, { open: false }); F_.tryLine(); }
+  },
+  wire() {
+    const desk = $("#desk"), isl = $("#fisl");
+    if (!desk || desk._wired) return; desk._wired = true;
+    const opened = () => {
+      if (step === 0 && !F_.peeked) { F_.peeked = true; setIsl(isl, { open: true }); react($(".im", isl), "cat", "bounce"); F_.render(true); setIsl(isl, { open: true }); return true; }
+      return false;
+    };
+    isl.addEventListener("pointerenter", () => {
+      const m = F_.mode(); if (!m || step === 3) return;
+      if (opened()) return;
+      if (m === "hover" || m === "stay") setIsl(isl, { open: true });
+    });
+    isl.addEventListener("pointerleave", () => {
+      const m = F_.mode(); if (!m || step === 3) return;
+      if (m === "hover") { setIsl(isl, { open: false }); if (step === 4 && !F_.tried) { F_.tried = true; F_.tryLine(); } }
+    });
+    isl.addEventListener("click", e => {
+      if (e.target.closest(".im") && step === 2) { react($(".im", isl), s.mascot); return; }
+      const m = F_.mode(); if (m === "click" && !isl.classList.contains("open")) setIsl(isl, { open: true });
+    });
+    desk.addEventListener("click", e => {
+      if (e.target.closest(".isl") || e.target.closest(".fcard")) return;
+      const m = F_.mode();
+      if ((m === "stay" || m === "click") && isl.classList.contains("open")) { setIsl(isl, { open: false }); if (step === 4 && !F_.tried) { F_.tried = true; F_.tryLine(); } }
+    });
+  },
+};
+
+/* ---------- flow ---------- */
+const DIRS = { D, E, F: F_ };
+function go(to, fwd = to > step) {
+  step = to;
+  if (skipAt !== null && to <= skipAt && to < 5) skipAt = null;
+  DIRS[dir].render(fwd);
+  if (dir === "F") F_.wire();
+  $$("[data-jump]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.jump === step));
+}
+function reset(toast) {
+  s = VALE(); skipAt = null; F_.peeked = false; shown = 0; $("#body").innerHTML = ""; go(0, true);
+  if (toast) { const t = document.createElement("div"); t.className = "toast"; t.textContent = toast; $("#win").append(t); setTimeout(() => t.remove(), 2600); }
+}
+$("#win").addEventListener("click", e => {
+  const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
+  const a = b.dataset.act, v = b.dataset.v;
+  if (a === "close") return reset("Ditutup: pilihan kembali seperti saat setup dibuka.");
+  if (a === "start") return reset("Selesai. Jendela setup tertutup.");
+  if (a === "vale") { s = VALE(); skipAt = 0; return go(5); }
+  if (a === "own") return go(1);
+  if (a === "next") return go(step + 1);
+  if (a === "back") return go(step - 1);
+  if (a === "go") return go(+b.dataset.to, false);
+  if (a === "change") { skipAt = null; return go(1, false); }
+  if (a === "skip") { const keep = s; s = VALE(); for (let i = 1; i < step; i++) { if (i === 1) s.shape = keep.shape; if (i === 2) s.mascot = keep.mascot; if (i === 3) s.feats = keep.feats; } skipAt = step; return go(5); }
+  if (a === "peek") { F_.peeked = true; F_.render(true); setIsl($("#fisl"), { open: true }); react($(".im", $("#fisl")), "cat", "bounce"); return; }
+  if (a === "carL" || a === "carR") return E.car(a === "carL" ? -1 : 1);
+  const prev = s.mascot;
+  if (a === "shape") s.shape = v;
+  if (a === "mascot") s.mascot = v;
+  if (a === "open") s.open = v;
+  if (a === "feat") { s.feats.has(v) ? s.feats.delete(v) : s.feats.add(v); }
+  syncChecks();
+  DIRS[dir].pick(a, prev);
+});
+$("#win").addEventListener("keydown", e => {
+  if (e.key === "Escape") { e.preventDefault(); return reset("Ditutup: pilihan kembali seperti saat setup dibuka."); }
+  const g = e.target.closest('[role="radiogroup"]');
+  if (dir === "E" && !g && (e.key === "ArrowLeft" || e.key === "ArrowRight") && (step === 1 || step === 2)) { e.preventDefault(); return E.car(e.key === "ArrowLeft" ? -1 : 1); }
+  if (!g || !["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)) return;
+  e.preventDefault();
+  const items = $$('[role="radio"]', g), i = items.indexOf(e.target), d = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
+  const n = items[(i + d + items.length) % items.length];
+  if (dir === "D") { n.focus(); return; }   // D answers advance the chat, so arrows only move focus; Enter or Space answers
+  n.focus(); n.click();
+});
+
+/* ---------- reviewer controls ---------- */
+const NOTES = {
+  F: { t: "F. Coba langsung", ref: "Referensi: Raycast saat setup meminta kamu menekan hotkey-nya sendiri, dan Pengaturan trackpad di macOS yang memperagakan tiap gerakan. Belajar dengan mencoba, bukan membaca.",
+    move: ["Layar 0: notch bergoyang menyapa, panah kecil di bawahnya mengangguk 2 kali lalu diam. Arahkan kursor ke notch, panel terbuka sungguhan.", "Tiap pilihan langsung terlihat di notch yang sama: bentuk berubah (220 ms), maskot bereaksi, ikon fitur masuk dan keluar panel (220 ms).", "Klik maskot di notch pada langkah 2: ia menyapa balik.", "Langkah 4: notch bekerja sesuai cara buka yang dipilih. Setelah kamu mencobanya, muncul \"Berhasil\"."],
+    rest: "Tanpa timer. Semua gerak dipicu kursor atau klik dan selesai dalam 1 detik.", off: "Panel langsung terbuka dan tertutup tanpa transisi, wajah maskot tetap berubah, panah tidak mengangguk.",
+    cost: "Sedang. Jendela setup menggambar notch versi kecil sendiri (pakai RobotPainter yang sama) dan melacak hover di atasnya. Tidak ada animasi panjang." },
+  D: { t: "D. Ngobrol sama maskot", ref: "Referensi: Duolingo, yang membuka aplikasinya dengan maskot yang bertanya satu per satu, dan formulir Typeform yang menampilkan satu pertanyaan sekali jalan.",
+    move: ["Maskot \"mengetik\" (3 titik, 0,5 detik), lalu gelembungnya muncul. Jawabanmu meluncur masuk dari bawah.", "Arahkan kursor ke pilihan maskot: avatar penanya ikut berganti. Setelah dipilih, maskot itu yang lanjut bertanya dan memperkenalkan diri.", "Gelembung bentuk dan cara buka berisi notch kecil yang memperagakan pilihan.", "Klik jawabanmu yang lama untuk mengubahnya."],
+    rest: "Tanpa timer setelah gelembung terakhir muncul.", off: "Semua gelembung langsung muncul tanpa titik mengetik, maskot tidak bergerak tapi wajahnya tetap berubah.",
+    cost: "Sedang sampai besar. Perlu gelembung chat dengan teks yang membungkus (DirectWrite bisa) dan daftar yang bisa digulir." },
+  E: { t: "E. Pilih karakter", ref: "Referensi: layar pilih karakter di game, satu karakter besar di tengah panggung dengan panah kiri dan kanan.",
+    move: ["Panggung gelap seperti notch. Maskot berganti dengan geser 260 ms, lalu bereaksi dengan gerak khasnya.", "Panah kiri dan kanan di keyboard ikut mengganti pilihan.", "Langkah fitur: ikon melompat masuk ke panel di panggung.", "Langkah cara buka: kursor memperagakan cara buka yang dipilih, maksimal 2,6 detik."],
+    rest: "Tanpa timer setelah peragaan selesai.", off: "Maskot langsung berganti tanpa geser, panel ditampilkan terbuka sebagai gambar diam.",
+    cost: "Sedang. Panggung dan carousel digambar dengan Direct2D, tidak ada komponen baru." },
+};
+function notes() {
+  const n = NOTES[dir];
+  $("#notes").innerHTML = `<h2>${n.t}</h2><p class="ref">${n.ref}</p><h3>Yang bergerak</h3><ul>${n.move.map(x => `<li>${x}</li>`).join("")}</ul><h3>Saat diam</h3><p>${n.rest}</p><h3>Animasi Windows mati</h3><p>${n.off}</p><h3>Biaya bangun</h3><p>${n.cost}</p>`;
+}
+document.querySelector(".ctl").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const grp = b.parentElement;
+  if (b.id === "replay" || b.dataset.jump !== undefined) {
+    const to = b.id === "replay" ? step : +b.dataset.jump;
+    if (to === 0) F_.peeked = false;
+    shown = -3; $("#body").innerHTML = ""; return go(to, true);   // D replays the last three messages
+  }
+  $$("button", grp).forEach(x => x.setAttribute("aria-pressed", x === b));
+  if (b.dataset.dir) { dir = b.dataset.dir; notes(); shown = -3; $("#body").innerHTML = ""; F_.peeked = false; go(step, true); }
+  if (b.dataset.theme) document.documentElement.dataset.theme = b.dataset.theme;
+  if (b.dataset.motion) { motion = b.dataset.motion === "on"; document.documentElement.dataset.motion = b.dataset.motion; }
+});
+(function init() {
+  const h = /^#([DEF])?([0-5])?(d)?(r)?$/.exec(location.hash) || [];
+  if (h[1]) dir = h[1];
+  if (h[3]) document.documentElement.dataset.theme = "dark";
+  if (h[4]) motion = false;
+  document.documentElement.dataset.motion = motion ? "on" : "off";
+  $$(".ctl [data-dir]").forEach(x => x.setAttribute("aria-pressed", x.dataset.dir === dir));
+  $$(".ctl [data-theme]").forEach(x => x.setAttribute("aria-pressed", x.dataset.theme === document.documentElement.dataset.theme));
+  $$(".ctl [data-motion]").forEach(x => x.setAttribute("aria-pressed", x.dataset.motion === (motion ? "on" : "off")));
+  notes(); if (h[2]) shown = -3; go(h[2] ? +h[2] : 0, true);
+})();
+</script>
+</body>
+</html>

@@ -1792,48 +1792,36 @@ keys! {
     // The first-run setup window ("Setup Vale"), its tray item and Settings row.
     SetupTitle => "Setup Vale", "Vale setup";
     SetupHello => "Halo, ini Vale.", "Hi, this is Vale.";
-    SetupHelloSub => "Vale tinggal di atas layar. Mau langsung pakai, atau atur dulu?", "Vale lives at the top of your screen. Start right away, or set it up first?";
+    SetupHelloSub => "Vale tinggal di notch di atas layar. Coba arahkan kursor ke sana.", "Vale lives in the notch at the top of the screen. Point at it.";
+    SetupPeek => "Buka panel dengan keyboard", "Open the panel with the keyboard";
+    SetupPanelTitle => "Itu panelnya.", "That's the panel.";
+    SetupPanelSub => "Isinya fitur yang kamu pilih. Mau pakai setelan Vale, atau atur sendiri?", "It holds the features you picked. Use Vale's setup, or set it up yourself?";
     SetupValeTitle => "Pakai setelan Vale", "Use Vale's setup";
     SetupRecommended => "Disarankan", "Recommended";
-    SetupValeDesc => "Notch, maskot kucing, panel terbuka saat kursor lewat. Bisa diubah kapan saja di Pengaturan.", "A notch, the cat mascot, the panel opens when the pointer passes. Change anything later in Settings.";
     SetupOwnTitle => "Atur sendiri", "Set it up myself";
-    SetupOwnDesc => "Pilih bentuk, maskot, fitur dan cara buka. 4 langkah singkat.", "Pick the shape, mascot, features and how it opens. 4 short steps.";
-    SetupStepOf => "Langkah {n} dari 4", "Step {n} of 4";
+    SetupOwnDesc => "Bentuk, maskot, fitur dan cara buka. 4 langkah.", "Shape, mascot, features and how it opens. 4 steps.";
     SetupBack => "Kembali", "Back";
     SetupNext => "Lanjut", "Next";
     SetupSkipRest => "Pakai setelan Vale untuk sisanya", "Use Vale's setup for the rest";
     SetupShapeTitle => "Bentuk notch", "Notch shape";
-    SetupShapeSub => "Notch menempel di tepi atas layar. Pill melayang sedikit di bawahnya.", "A notch hangs from the top edge. A pill floats just below it.";
-    SetupNotchDesc => "Menempel di atas", "Hangs from the top";
-    SetupPillDesc => "Melayang", "Floats";
+    SetupShapeSub => "Lihat notch di atas ikut berubah.", "Watch the notch above change.";
+    SetupNotchDesc => "Menempel di tepi atas layar", "Hangs from the top edge";
+    SetupPillDesc => "Melayang sedikit di bawah tepi atas", "Floats just below the top edge";
     SetupMascotTitle => "Teman di notch", "A friend in the notch";
-    SetupMascotSub => "Maskot menemani di notch: berkedip, tidur, dan menyapa. Warna dan aksesorinya bisa diatur nanti.", "The mascot keeps you company: it blinks, sleeps and greets you. Colours and accessories can be set later.";
+    SetupMascotSub => "Pilih satu, lalu klik maskotnya di notch untuk menyapa.", "Pick one, then click it on the notch to say hi.";
     SetupNoMascot => "Tanpa maskot", "No mascot";
-    SetupFeaturesTitle => "Fitur yang dipakai", "Features you use";
-    SetupFeaturesSub => "Pintasan selalu ada. Yang dicentang tampil di panel; yang lain bisa dinyalakan nanti di Pengaturan → Panel.", "Shortcuts is always there. Ticked ones show on the panel; turn the rest on later in Settings → Panel.";
-    SetupOften => "Sering dipakai", "Most used";
-    SetupMore => "Lainnya", "More";
-    SetupFeatCalendar => "Jadwal dan acara", "Your schedule";
-    SetupFeatReminders => "Muncul saat waktunya", "Pops up when due";
-    SetupFeatNotes => "Tulis cepat", "Quick notes";
-    SetupFeatPomodoro => "Timer fokus", "Focus timer";
-    SetupFeatMedia => "Lagu dan lirik", "Songs and lyrics";
-    SetupFeatClipboard => "Riwayat salinan", "Copy history";
-    SetupFeatNotifications => "Riwayat notifikasi", "Notification history";
-    SetupFeatShelf => "Simpan file sebentar", "Park files for later";
-    SetupFeatRecord => "Rekam rapat dan layar", "Record meetings, screen";
-    SetupFeatMixer => "Volume tiap aplikasi", "Volume per app";
-    SetupFeatSystem => "CPU, RAM dan disk", "CPU, RAM and disk";
-    SetupFeatDevices => "Flashdisk dan disk", "Flash drives, disks";
-    SetupFeatCli => "Terminal kecil", "A small terminal";
-    SetupFeatArrange => "Atur posisi jendela", "Arrange windows";
+    SetupFeaturesTitle => "Fitur di panel", "Features on the panel";
+    SetupFeaturesSub => "Pintasan selalu ada. Panel di atas ikut berubah saat kamu mencentang.", "Shortcuts is always there. The panel above changes as you tick.";
     SetupOpenTitle => "Cara membuka panel", "How the panel opens";
-    SetupOpenSub => "Panel berisi fitur yang kamu pilih. Pilih cara membukanya.", "The panel holds the features you picked. Choose how it opens.";
     SetupHoverDesc => "Terbuka saat kursor di atas notch, tertutup saat kursor pergi.", "Opens while the pointer is on the notch, closes when it leaves.";
     SetupStayDesc => "Terbuka saat kursor lewat, tetap terbuka sampai kamu klik di luar.", "Opens when the pointer passes, stays until you click outside.";
     SetupClickDesc => "Terbuka saat notch diklik, tertutup saat klik di luar.", "Opens when you click the notch, closes on a click outside.";
+    SetupTryHover => "Coba: arahkan kursor ke notch, lalu pergi.", "Try it: point at the notch, then move away.";
+    SetupTryStay => "Coba: arahkan kursor ke notch, lalu klik di luar untuk menutup.", "Try it: point at the notch, then click outside to close it.";
+    SetupTryClick => "Coba: klik notch, lalu klik di luar.", "Try it: click the notch, then click outside.";
+    SetupTryDone => "Berhasil. Begitu cara bukanya.", "That's it. That's how it opens.";
     SetupDoneTitle => "Vale siap dipakai", "Vale is ready";
-    SetupDoneSub => "Ini setelanmu. Semuanya bisa diubah lagi kapan saja.", "Here is your setup. You can change all of it any time.";
+    SetupDoneSub => "Notch di atas sudah memakai setelanmu.", "The notch above now uses your setup.";
     SetupSumShape => "Bentuk", "Shape";
     SetupSumMascot => "Maskot", "Mascot";
     SetupSumFeatures => "Fitur", "Features";
@@ -1867,6 +1855,26 @@ pub fn setup_feat_count(lang: Lang, n: usize) -> String {
         (Lang::Id, n) => format!("{n} fitur di panel"),
         (Lang::En, 1) => "1 feature on the panel".into(),
         (Lang::En, n) => format!("{n} features on the panel"),
+    }
+}
+
+/// "9 fitur" / "9 features" in the setup's Features footer.
+pub fn setup_feat_short(lang: Lang, n: usize) -> String {
+    match (lang, n) {
+        (Lang::Id, n) => format!("{n} fitur"),
+        (Lang::En, 1) => "1 feature".into(),
+        (Lang::En, n) => format!("{n} features"),
+    }
+}
+
+/// The Vale option's line on screen 0; the caller passes Vale's own shape,
+/// mascot and page count so the defaults are never typed twice.
+pub fn setup_vale_short(lang: Lang, style: &str, mascot: &str, n: usize) -> String {
+    let m = mascot.to_lowercase();
+    let feats = setup_feat_short(lang, n);
+    match lang {
+        Lang::Id => format!("{style}, {m}, {feats}, terbuka saat kursor lewat."),
+        Lang::En => format!("{style}, {m}, {feats}, opens when the pointer passes."),
     }
 }
 
@@ -4929,6 +4937,9 @@ mod tests {
                 update_up_to_date(lang, "3.10.0"),
                 update_done(lang, "3.11.0"),
                 update_installed(lang, "3.10.0"),
+                setup_vale_short(lang, "Notch", text(lang, Key::MascotCat), 9),
+                setup_feat_short(lang, 1),
+                setup_feat_count(lang, 3),
                 focus_done_body(lang, 5),
                 break_done_body(lang, 2, 4),
                 session_of(lang, 1, 4),
@@ -5754,32 +5765,6 @@ mod tests {
     }
 
     #[test]
-    fn setup_feature_descriptions_are_short() {
-        let feats = [
-            Key::SetupFeatCalendar,
-            Key::SetupFeatReminders,
-            Key::SetupFeatNotes,
-            Key::SetupFeatPomodoro,
-            Key::SetupFeatMedia,
-            Key::SetupFeatClipboard,
-            Key::SetupFeatNotifications,
-            Key::SetupFeatShelf,
-            Key::SetupFeatRecord,
-            Key::SetupFeatMixer,
-            Key::SetupFeatSystem,
-            Key::SetupFeatDevices,
-            Key::SetupFeatCli,
-            Key::SetupFeatArrange,
-        ];
-        for key in feats {
-            for lang in [Lang::Id, Lang::En] {
-                let s = text(lang, key);
-                assert!(s.chars().count() <= 24, "{key:?} {lang:?} {s:?}");
-            }
-        }
-    }
-
-    #[test]
     fn setup_strings_have_no_em_dash() {
         for &key in Key::ALL {
             if format!("{key:?}").starts_with("Setup") || key == Key::MenuSetup {
@@ -5788,6 +5773,129 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn setup_v3_copy_in_both_languages() {
+        assert_eq!(
+            setup_vale_short(Lang::Id, "Notch", "Kucing", 9),
+            "Notch, kucing, 9 fitur, terbuka saat kursor lewat."
+        );
+        assert_eq!(
+            setup_vale_short(Lang::En, "Notch", "Cat", 9),
+            "Notch, cat, 9 features, opens when the pointer passes."
+        );
+        assert_eq!(
+            setup_vale_short(Lang::En, "Notch", "Cat", 1),
+            "Notch, cat, 1 feature, opens when the pointer passes."
+        );
+        assert_eq!(setup_feat_short(Lang::Id, 9), "9 fitur");
+        assert_eq!(setup_feat_short(Lang::En, 1), "1 feature");
+        assert_eq!(setup_feat_short(Lang::En, 15), "15 features");
+        assert_eq!(text(Lang::Id, Key::SetupPeek), "Buka panel dengan keyboard");
+        assert_eq!(text(Lang::En, Key::SetupPeek), "Open the panel with the keyboard");
+        assert_eq!(text(Lang::Id, Key::SetupPanelTitle), "Itu panelnya.");
+        assert_eq!(text(Lang::En, Key::SetupPanelTitle), "That's the panel.");
+        assert_eq!(
+            text(Lang::Id, Key::SetupPanelSub),
+            "Isinya fitur yang kamu pilih. Mau pakai setelan Vale, atau atur sendiri?"
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupPanelSub),
+            "It holds the features you picked. Use Vale's setup, or set it up yourself?"
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupTryHover),
+            "Coba: arahkan kursor ke notch, lalu pergi."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupTryHover),
+            "Try it: point at the notch, then move away."
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupTryStay),
+            "Coba: arahkan kursor ke notch, lalu klik di luar untuk menutup."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupTryStay),
+            "Try it: point at the notch, then click outside to close it."
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupTryClick),
+            "Coba: klik notch, lalu klik di luar."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupTryClick),
+            "Try it: click the notch, then click outside."
+        );
+        assert_eq!(text(Lang::Id, Key::SetupTryDone), "Berhasil. Begitu cara bukanya.");
+        assert_eq!(text(Lang::En, Key::SetupTryDone), "That's it. That's how it opens.");
+        assert_eq!(
+            text(Lang::Id, Key::SetupHelloSub),
+            "Vale tinggal di notch di atas layar. Coba arahkan kursor ke sana."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupHelloSub),
+            "Vale lives in the notch at the top of the screen. Point at it."
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupOwnDesc),
+            "Bentuk, maskot, fitur dan cara buka. 4 langkah."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupOwnDesc),
+            "Shape, mascot, features and how it opens. 4 steps."
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupShapeSub),
+            "Lihat notch di atas ikut berubah."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupShapeSub),
+            "Watch the notch above change."
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupNotchDesc),
+            "Menempel di tepi atas layar"
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupNotchDesc),
+            "Hangs from the top edge"
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupPillDesc),
+            "Melayang sedikit di bawah tepi atas"
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupPillDesc),
+            "Floats just below the top edge"
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupMascotSub),
+            "Pilih satu, lalu klik maskotnya di notch untuk menyapa."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupMascotSub),
+            "Pick one, then click it on the notch to say hi."
+        );
+        assert_eq!(text(Lang::Id, Key::SetupFeaturesTitle), "Fitur di panel");
+        assert_eq!(text(Lang::En, Key::SetupFeaturesTitle), "Features on the panel");
+        assert_eq!(
+            text(Lang::Id, Key::SetupFeaturesSub),
+            "Pintasan selalu ada. Panel di atas ikut berubah saat kamu mencentang."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupFeaturesSub),
+            "Shortcuts is always there. The panel above changes as you tick."
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupDoneSub),
+            "Notch di atas sudah memakai setelanmu."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupDoneSub),
+            "The notch above now uses your setup."
+        );
     }
 }
 

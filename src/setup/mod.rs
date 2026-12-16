@@ -1,16 +1,21 @@
 //! The first-run setup ("Setup Vale"): a small window that offers Vale's own
 //! setup or four short steps, applied live to the real notch. See
-//! `docs/superpowers/specs/2026-12-15-setup-awal-design.md`.
+//! `docs/superpowers/specs/2026-12-15-setup-awal-design.md` and
+//! `docs/superpowers/specs/2026-12-16-setup-awal-v3-design.md`.
 //!
 //! - `choices`: pure rules, what a choice means for the config.
+//! - `desk`: pure geometry of the desk, its notch and the card.
 //! - `layout`: pure screens, geometry, hits, clicks and keys of the window.
+//! - `motion`: pure animation timeline; `window` samples it.
 //! - `window`: the Win32 window, Direct2D drawing, input, `--setup`.
 //!
 //! The window never calls into `App`: it posts a boxed `Event` to the island
 //! with `WM_APP_SETUP`, and the island applies it as Settings actions.
 
 pub mod choices;
+pub mod desk;
 pub mod layout;
+pub mod motion;
 mod window;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};

@@ -1,6 +1,6 @@
 //! The setup window's pure part: screens, geometry, hits, clicks and keys.
 //! No window and no drawing; `window.rs` paints what `layout` returns.
-//! Sizes are in dip and follow the mockup `docs/design/setup-awal.html`.
+//! Sizes are in dip and follow direction F in `docs/design/setup-awal-v3.html`.
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
@@ -8,6 +8,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 use super::Event;
 use super::choices::{Choices, MORE, OFTEN, Step, pages_for};
+use super::desk::{
+    CARD_PAD_BOTTOM, CARD_PAD_TOP, CARD_PAD_X, CARD_SIDE, arrow_rect, card_rect, notch_rect, rows,
+};
 use crate::config::{OpenMode, Style};
 use crate::i18n::{self, Key, Lang, text};
 use crate::model::Page;
@@ -19,11 +22,8 @@ pub const WIN_W: f32 = 640.0;
 pub const WIN_H: f32 = 620.0;
 /// The title bar: the window name, ID | EN and the close button.
 pub const TITLE_H: f32 = 44.0;
-pub const FOOT_H: f32 = 76.0;
-/// The footer's top: step dots left, buttons right.
-pub const FOOT_Y: f32 = WIN_H - FOOT_H;
-const PAD: f32 = 28.0;
-const CONTENT_W: f32 = WIN_W - 2.0 * PAD;
+const CARD_X: f32 = CARD_SIDE + CARD_PAD_X;
+const CARD_W: f32 = WIN_W - 2.0 * CARD_X;
 const BUTTON_H: f32 = 40.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +40,8 @@ pub enum Screen {
 pub enum Hit {
     Lang(Lang),
     Close,
+    Notch,
+    Peek,
     Vale,
     Own,
     Shape(Style),
@@ -61,6 +63,16 @@ pub struct State {
     pub pages: PanelPages,
     pub lang: Lang,
     pub first_run: bool,
+    /// Screen 0's try-out is done; stays true until the window closes.
+    pub tried: bool,
+    /// The desk notch's panel is open.
+    pub open: bool,
+    /// The open panel came from the screen 0 introduction.
+    pub intro: bool,
+    /// Step 4's open-mode try succeeded.
+    pub try_ok: bool,
+    /// Wrapping count of "say hi again" clicks on the mascot step.
+    pub pokes: u8,
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub focus: Option<Hit>,
@@ -74,6 +86,11 @@ impl State {
             pages,
             lang,
             first_run,
+            tried: false,
+            open: screen == Screen::Features,
+            intro: false,
+            try_ok: false,
+            pokes: 0,
             hover: None,
             pressed: None,
             focus: None,
@@ -111,16 +128,41 @@ pub struct Layout {
     pub hits: Vec<(Hit, Rect)>,
     pub texts: Vec<Text>,
     /// What a hit draws besides its text: the close cross, a shape picture,
-    /// a mascot face, a feature's checkbox, an open mode's radio.
+    /// a mascot face, a feature's checkbox.
     pub icons: Vec<(Hit, Rect)>,
     /// The track behind the two `Lang` hits.
     pub seg: Rect,
     /// Steps 1-4: four dots, `true` for this screen's.
     pub dots: Vec<(Rect, bool)>,
-    /// The summary's background on Done.
-    pub panel: Option<Rect>,
+    /// The floating question card.
+    pub card: Rect,
+    /// The desk notch at rest.
+    pub notch: Rect,
+    /// The up arrow on Welcome before the try.
+    pub arrow: Option<Rect>,
+    /// The summary chips on Done.
+    pub chips: Vec<Rect>,
+    /// The feature counter on Features, kept out of `texts`.
+    pub count: Option<Text>,
+    /// The try line on Open, kept out of `texts`.
+    pub try_line: Option<Text>,
     /// The tip number badges on Done; their numbers are in `texts`.
     pub badges: Vec<Rect>,
+}
+
+/// The open mode the desk notch follows on this screen, or `None` when the
+/// desk notch does not open on pointer/click input.
+pub fn desk_mode(s: &State) -> Option<OpenMode> {
+    match s.screen {
+        Screen::Welcome if s.tried => Some(s.choices.open_mode),
+        Screen::Open | Screen::Done => Some(s.choices.open_mode),
+        _ => None,
+    }
+}
+
+/// The pages the panel will show: the one list for tiles, counter and summary.
+pub fn visible(s: &State) -> Vec<Page> {
+    pages_for(&s.pages, &s.choices.ticked).visible()
 }
 
 /// Whether `hit` shows as chosen (a segment, tile, checkbox or radio).
@@ -175,23 +217,30 @@ fn open_keys(o: OpenMode) -> (Key, Key) {
     }
 }
 
-/// A feature's name and its short description.
-fn feature_keys(p: Page) -> (Key, Key) {
+fn try_key(o: OpenMode) -> Key {
+    match o {
+        OpenMode::Hover => Key::SetupTryHover,
+        OpenMode::HoverStay => Key::SetupTryStay,
+        OpenMode::Click => Key::SetupTryClick,
+    }
+}
+
+fn feature_key(p: Page) -> Key {
     match p {
-        Page::Calendar => (Key::PageCalendar, Key::SetupFeatCalendar),
-        Page::Reminders => (Key::PageReminders, Key::SetupFeatReminders),
-        Page::Notes => (Key::PageNotes, Key::SetupFeatNotes),
-        Page::Pomodoro => (Key::PagePomodoro, Key::SetupFeatPomodoro),
-        Page::Media => (Key::PageMedia, Key::SetupFeatMedia),
-        Page::Clipboard => (Key::PageClipboard, Key::SetupFeatClipboard),
-        Page::Notifications => (Key::PageNotifications, Key::SetupFeatNotifications),
-        Page::Shelf => (Key::PageShelf, Key::SetupFeatShelf),
-        Page::Record => (Key::PageRecord, Key::SetupFeatRecord),
-        Page::Mixer => (Key::PageMixer, Key::SetupFeatMixer),
-        Page::System => (Key::PageSystem, Key::SetupFeatSystem),
-        Page::Devices => (Key::PageDevices, Key::SetupFeatDevices),
-        Page::Cli => (Key::PageCli, Key::SetupFeatCli),
-        Page::Arrange => (Key::PageArrange, Key::SetupFeatArrange),
+        Page::Calendar => Key::PageCalendar,
+        Page::Reminders => Key::PageReminders,
+        Page::Notes => Key::PageNotes,
+        Page::Pomodoro => Key::PagePomodoro,
+        Page::Media => Key::PageMedia,
+        Page::Clipboard => Key::PageClipboard,
+        Page::Notifications => Key::PageNotifications,
+        Page::Shelf => Key::PageShelf,
+        Page::Record => Key::PageRecord,
+        Page::Mixer => Key::PageMixer,
+        Page::System => Key::PageSystem,
+        Page::Devices => Key::PageDevices,
+        Page::Cli => Key::PageCli,
+        Page::Arrange => Key::PageArrange,
         Page::Shortcuts | Page::Search => unreachable!("not a setup feature"),
     }
 }
@@ -286,215 +335,300 @@ impl Builder<'_> {
         self.l.icons.push((Hit::Close, close));
     }
 
-    /// "Langkah n dari 4", the title and the subtitle; returns the y under them.
-    fn head(&mut self, step: Step, title: Key, sub: Key) -> f32 {
-        let mut y = TITLE_H + PAD;
-        let n = self.tr(Key::SetupStepOf).replace("{n}", &(step as u8).to_string());
-        y = self.para(PAD, y, CONTENT_W, &n, 13.0, false, Ink::Sec, false) + 2.0;
-        y = self.para(PAD, y, CONTENT_W, self.tr(title), 24.0, true, Ink::Text, false) + 4.0;
-        self.para(PAD, y, CONTENT_W, self.tr(sub), 14.0, false, Ink::Sec, false) + 14.0
-    }
-
-    /// Footer buttons, laid out right to left from the content's right edge.
-    /// `link` buttons have no fill and a small padding.
-    fn buttons(&mut self, buttons: &[(Hit, Key)]) {
-        let y = FOOT_Y + (FOOT_H - BUTTON_H) / 2.0;
-        let mut rects = Vec::new();
-        let mut right = WIN_W - PAD;
-        for (hit, key) in buttons.iter().rev() {
-            let label = self.tr(*key);
-            let pad = if *hit == Hit::SkipRest { 8.0 } else { 18.0 };
-            let w = ((self.measure)(label, 14.0, true) + 2.0 * pad).max(64.0);
-            let r = Rect { x: right - w, y, w, h: BUTTON_H };
-            rects.push((*hit, r, label));
-            right = r.x - 8.0;
-        }
-        for (hit, r, label) in rects.into_iter().rev() {
-            let ink = match hit {
-                Hit::Next | Hit::Start => Ink::OnAccent,
-                Hit::SkipRest => Ink::Sec,
-                _ => Ink::Text,
-            };
-            let th = line_h(14.0);
-            self.line(Rect { y: r.y + (r.h - th) / 2.0, h: th, ..r }, label, 14.0, true, ink, true);
-            self.hit(hit, r);
-        }
-    }
-
-    fn step_footer(&mut self, step: Step) {
-        let cy = FOOT_Y + FOOT_H / 2.0;
-        let mut x = PAD;
-        for n in 1..=4u8 {
-            let on = n == step as u8;
-            let w = if on { 18.0 } else { 7.0 };
-            self.l.dots.push((Rect { x, y: cy - 3.5, w, h: 7.0 }, on));
-            x += w + 6.0;
-        }
-        self.buttons(&[
-            (Hit::SkipRest, Key::SetupSkipRest),
-            (Hit::Back, Key::SetupBack),
-            (Hit::Next, Key::SetupNext),
-        ]);
-    }
-
-    fn welcome(&mut self) {
-        let mut y = TITLE_H + PAD;
-        y = self.para(PAD, y, CONTENT_W, self.tr(Key::SetupHello), 30.0, true, Ink::Text, false) + 6.0;
-        y = self.para(PAD, y, CONTENT_W, self.tr(Key::SetupHelloSub), 15.0, false, Ink::Sec, false) + 16.0;
-        let cards = [
-            (Hit::Vale, Key::SetupValeTitle, Key::SetupValeDesc),
-            (Hit::Own, Key::SetupOwnTitle, Key::SetupOwnDesc),
-        ];
-        for (hit, title, desc) in cards {
-            let (x, text_w) = (PAD + 18.0, CONTENT_W - 36.0 - 30.0);
-            let title_h = line_h(18.0);
-            let h = 16.0 + title_h + 2.0 + self.para_h(self.tr(desc), 14.0, false, text_w) + 16.0;
-            let card = Rect { x: PAD, y, w: CONTENT_W, h };
-            let title = self.tr(title);
-            self.line(Rect { x, y: y + 16.0, w: text_w, h: title_h }, title, 18.0, true, Ink::Text, false);
-            if hit == Hit::Vale {
-                let tag = self.tr(Key::SetupRecommended);
-                let tx = x + (self.measure)(title, 18.0, true) + 8.0;
-                let th = line_h(12.0);
-                let tw = (self.measure)(tag, 12.0, true);
-                self.line(Rect { x: tx, y: y + 16.0 + (title_h - th) / 2.0, w: tw, h: th }, tag, 12.0, true, Ink::Tag, false);
+    /// Card head: 22 px bold title, step dots at the right on steps 1-4, and an
+    /// optional 14 px secondary subtitle. Coordinates are card-relative.
+    fn card_head(&mut self, step: Option<Step>, title: Key, sub: Option<Key>, gap: f32) -> f32 {
+        let y = CARD_PAD_TOP;
+        let title_w = if let Some(step) = step {
+            let dots_w = 18.0 + 3.0 * 7.0 + 3.0 * 6.0;
+            let mut dx = CARD_X + CARD_W - dots_w;
+            let dy = y + (line_h(22.0) - 7.0) / 2.0;
+            for n in 1..=4u8 {
+                let on = n == step as u8;
+                let w = if on { 18.0 } else { 7.0 };
+                self.l.dots.push((Rect { x: dx, y: dy, w, h: 7.0 }, on));
+                dx += w + 6.0;
             }
-            self.para(x, y + 16.0 + title_h + 2.0, text_w, self.tr(desc), 14.0, false, Ink::Sec, false);
-            let ch = line_h(20.0);
-            self.line(Rect { x: card.right() - 18.0 - 12.0, y: y + (h - ch) / 2.0, w: 12.0, h: ch }, "›", 20.0, false, Ink::Sec, true);
-            self.hit(hit, card);
-            y += h + 12.0;
+            CARD_W - dots_w - 10.0
+        } else {
+            CARD_W
+        };
+        let mut y = self.para(CARD_X, y, title_w, self.tr(title), 22.0, true, Ink::Text, false);
+        if let Some(sub) = sub {
+            y = self.para(CARD_X, y + 4.0, CARD_W, self.tr(sub), 14.0, false, Ink::Sec, false) + gap;
+        } else {
+            y += gap;
         }
+        y
     }
 
-    fn shape(&mut self) {
-        let y = self.head(Step::Shape, Key::SetupShapeTitle, Key::SetupShapeSub);
-        let w = (CONTENT_W - 10.0) / 2.0;
+    fn button(&mut self, hit: Hit, key: Key, x: f32, y: f32, w: f32, size: f32, bold: bool, ink: Ink) -> Rect {
+        let r = Rect { x, y, w, h: BUTTON_H };
+        let th = line_h(size);
+        self.line(Rect { y: r.y + (r.h - th) / 2.0, h: th, ..r }, self.tr(key), size, bold, ink, true);
+        self.hit(hit, r);
+        r
+    }
+
+    /// Footer inside the card on steps 1-4: Back and SkipRest left, Next right,
+    /// and the optional Features counter between SkipRest and Next.
+    fn step_footer(&mut self, y: f32, count: Option<usize>) -> f32 {
+        let back_w = ((self.measure)(self.tr(Key::SetupBack), 14.0, true) + 28.0).max(64.0);
+        let back = self.button(Hit::Back, Key::SetupBack, CARD_X, y, back_w, 14.0, true, Ink::Text);
+
+        let skip_w = (self.measure)(self.tr(Key::SetupSkipRest), 13.0, false) + 12.0;
+        let skip = self.button(Hit::SkipRest, Key::SetupSkipRest, back.right() + 6.0, y, skip_w, 13.0, false, Ink::Sec);
+
+        let next_w = ((self.measure)(self.tr(Key::SetupNext), 14.0, true) + 28.0).max(64.0);
+        let next = self.button(
+            Hit::Next,
+            Key::SetupNext,
+            CARD_X + CARD_W - next_w,
+            y,
+            next_w,
+            14.0,
+            true,
+            Ink::OnAccent,
+        );
+
+        if let Some(n) = count {
+            let cx = skip.right() + 6.0;
+            let cw = (next.x - 6.0 - cx).max(0.0);
+            let ch = line_h(14.0);
+            self.l.count = Some(Text {
+                rect: Rect { x: cx, y: y + (BUTTON_H - ch) / 2.0, w: cw, h: ch },
+                text: i18n::setup_feat_short(self.lang, n),
+                size: 14.0,
+                bold: true,
+                ink: Ink::Tag,
+                center: true,
+            });
+        }
+        y + BUTTON_H
+    }
+
+    fn welcome(&mut self, s: &State) -> f32 {
+        if !s.tried {
+            let y = self.card_head(None, Key::SetupHello, Some(Key::SetupHelloSub), 12.0);
+            let w = (self.measure)(self.tr(Key::SetupPeek), 13.0, false) + 12.0;
+            self.button(Hit::Peek, Key::SetupPeek, CARD_X, y, w, 13.0, false, Ink::Sec);
+            return y + BUTTON_H;
+        }
+        let y = self.card_head(None, Key::SetupPanelTitle, Some(Key::SetupPanelSub), 12.0);
+        let w = (CARD_W - 10.0) / 2.0;
+        let pad = 12.0;
+        let text_w = w - 2.0 * pad;
+        let vale = Choices::vale();
+        let vale_n = pages_for(&s.pages, &vale.ticked).visible().len();
+        let vale_desc = i18n::setup_vale_short(
+            self.lang,
+            self.tr(style_key(vale.style)),
+            self.tr(mascot_key(vale.mascot)),
+            vale_n,
+        );
+        let own_desc = self.tr(Key::SetupOwnDesc);
+        let vale_title = self.tr(Key::SetupValeTitle);
+        let tag = self.tr(Key::SetupRecommended);
+        let title_h = line_h(15.0);
+        let tag_h = line_h(12.0);
+        let title_w = (self.measure)(vale_title, 15.0, true);
+        let tag_w = (self.measure)(tag, 12.0, true);
+        let tag_inline = title_w + 8.0 + tag_w <= text_w;
+        let vale_head_h = if tag_inline { title_h } else { title_h + 2.0 + tag_h };
+        let vale_h = 12.0 + vale_head_h + 4.0 + self.para_h(&vale_desc, 13.0, false, text_w) + 12.0;
+        let own_h = 12.0 + title_h + 4.0 + self.para_h(own_desc, 13.0, false, text_w) + 12.0;
+        let h = vale_h.max(own_h);
+
+        let vr = Rect { x: CARD_X, y, w, h };
+        let vx = vr.x + pad;
+        self.line(Rect { x: vx, y: y + 12.0, w: text_w, h: title_h }, vale_title, 15.0, true, Ink::Text, false);
+        if tag_inline {
+            let tx = vx + title_w + 8.0;
+            self.line(Rect { x: tx, y: y + 12.0 + (title_h - tag_h) / 2.0, w: tag_w, h: tag_h }, tag, 12.0, true, Ink::Tag, false);
+        } else {
+            self.line(Rect { x: vx, y: y + 12.0 + title_h + 2.0, w: tag_w.min(text_w), h: tag_h }, tag, 12.0, true, Ink::Tag, false);
+        }
+        self.para(vx, y + 12.0 + vale_head_h + 4.0, text_w, &vale_desc, 13.0, false, Ink::Sec, false);
+        self.hit(Hit::Vale, vr);
+
+        let or = Rect { x: CARD_X + w + 10.0, y, w, h };
+        let ox = or.x + pad;
+        self.line(Rect { x: ox, y: y + 12.0, w: text_w, h: title_h }, self.tr(Key::SetupOwnTitle), 15.0, true, Ink::Text, false);
+        self.para(ox, y + 12.0 + title_h + 4.0, text_w, own_desc, 13.0, false, Ink::Sec, false);
+        self.hit(Hit::Own, or);
+
+        y + h
+    }
+
+    fn shape(&mut self) -> f32 {
+        let y = self.card_head(Some(Step::Shape), Key::SetupShapeTitle, Some(Key::SetupShapeSub), 12.0);
+        let w = (CARD_W - 10.0) / 2.0;
+        let pic_h = 56.0;
         let tiles = [(Style::Notch, Key::SetupNotchDesc), (Style::Pill, Key::SetupPillDesc)];
         let desc_h = tiles
             .iter()
             .map(|(_, d)| self.para_h(self.tr(*d), 13.0, false, w - 24.0))
             .fold(0.0, f32::max);
-        let h = 12.0 + 70.0 + 8.0 + line_h(15.0) + 2.0 + desc_h + 12.0;
+        let h = 12.0 + pic_h + 8.0 + line_h(15.0) + 2.0 + desc_h + 12.0;
         for (i, (style, desc)) in tiles.into_iter().enumerate() {
-            let r = Rect { x: PAD + i as f32 * (w + 10.0), y, w, h };
+            let r = Rect { x: CARD_X + i as f32 * (w + 10.0), y, w, h };
             let inner = r.x + 12.0;
-            self.l.icons.push((Hit::Shape(style), Rect { x: inner, y: y + 12.0, w: w - 24.0, h: 70.0 }));
-            let ny = y + 12.0 + 70.0 + 8.0;
+            self.l.icons.push((Hit::Shape(style), Rect { x: inner, y: y + 12.0, w: w - 24.0, h: pic_h }));
+            let ny = y + 12.0 + pic_h + 8.0;
             let name = self.tr(style_key(style));
             self.line(Rect { x: inner, y: ny, w: w - 24.0, h: line_h(15.0) }, name, 15.0, true, Ink::Text, false);
             self.para(inner, ny + line_h(15.0) + 2.0, w - 24.0, self.tr(desc), 13.0, false, Ink::Sec, false);
             self.hit(Hit::Shape(style), r);
         }
-        self.step_footer(Step::Shape);
+        self.step_footer(y + h + 12.0, None)
     }
 
-    fn mascot(&mut self) {
-        let y = self.head(Step::Mascot, Key::SetupMascotTitle, Key::SetupMascotSub);
-        let w = (CONTENT_W - 4.0 * 10.0) / 5.0;
+    fn mascot(&mut self) -> f32 {
+        let y = self.card_head(Some(Step::Mascot), Key::SetupMascotTitle, Some(Key::SetupMascotSub), 12.0);
+        let gap = 8.0;
+        let w = (CARD_W - 4.0 * gap) / 5.0;
         let name_h = MASCOTS
             .iter()
             .map(|m| self.para_h(self.tr(mascot_key(*m)), 14.0, true, w - 12.0))
             .fold(0.0, f32::max);
         let h = 12.0 + 44.0 + 8.0 + name_h + 12.0;
         for (i, m) in MASCOTS.into_iter().enumerate() {
-            let r = Rect { x: PAD + i as f32 * (w + 10.0), y, w, h };
+            let r = Rect { x: CARD_X + i as f32 * (w + gap), y, w, h };
             let face = Rect { x: r.x + (w - 44.0) / 2.0, y: y + 12.0, w: 44.0, h: 44.0 };
             self.l.icons.push((Hit::Mascot(m), face));
             self.para(r.x + 6.0, face.bottom() + 8.0, w - 12.0, self.tr(mascot_key(m)), 14.0, true, Ink::Text, true);
             self.hit(Hit::Mascot(m), r);
         }
-        self.step_footer(Step::Mascot);
+        self.step_footer(y + h + 12.0, None)
     }
 
-    fn features(&mut self) {
-        let mut y = self.head(Step::Features, Key::SetupFeaturesTitle, Key::SetupFeaturesSub);
-        let col_w = (CONTENT_W - 10.0) / 2.0;
-        for (i, (group, pages)) in [(Key::SetupOften, &OFTEN[..]), (Key::SetupMore, &MORE[..])].into_iter().enumerate() {
-            if i > 0 {
-                y += 10.0;
-            }
-            y = self.para(PAD, y, CONTENT_W, self.tr(group), 13.0, true, Ink::Sec, false) + 4.0;
-            for (j, page) in pages.iter().copied().enumerate() {
-                let r = Rect {
-                    x: PAD + (j % 2) as f32 * (col_w + 10.0),
-                    y: y + (j / 2) as f32 * 44.0,
-                    w: col_w,
-                    h: 40.0,
-                };
-                self.l.icons.push((Hit::Feature(page), Rect { x: r.x + 10.0, y: r.y + 11.0, w: 18.0, h: 18.0 }));
-                let (name, desc) = feature_keys(page);
-                let tw = col_w - 38.0 - 10.0;
-                self.line(Rect { x: r.x + 38.0, y: r.y + 3.0, w: tw, h: line_h(13.0) }, self.tr(name), 13.0, true, Ink::Text, false);
-                self.line(Rect { x: r.x + 38.0, y: r.y + 21.0, w: tw, h: line_h(12.0) }, self.tr(desc), 12.0, false, Ink::Sec, false);
-                self.hit(Hit::Feature(page), r);
-            }
-            let rows = pages.len().div_ceil(2) as f32;
-            y += rows * 44.0 - 4.0;
+    fn features(&mut self, visible_count: usize) -> f32 {
+        let y = self.card_head(Some(Step::Features), Key::SetupFeaturesTitle, Some(Key::SetupFeaturesSub), 10.0);
+        let gap = 6.0;
+        let col_w = (CARD_W - 3.0 * gap) / 4.0;
+        let chip_h = 36.0;
+        let th = line_h(12.0);
+        for (j, page) in OFTEN.into_iter().chain(MORE).enumerate() {
+            let r = Rect {
+                x: CARD_X + (j % 4) as f32 * (col_w + gap),
+                y: y + (j / 4) as f32 * (chip_h + gap),
+                w: col_w,
+                h: chip_h,
+            };
+            let check = Rect { x: r.right() - 8.0 - 16.0, y: r.y + (chip_h - 16.0) / 2.0, w: 16.0, h: 16.0 };
+            self.l.icons.push((Hit::Feature(page), check));
+            let tx = r.x + 8.0;
+            let tw = check.x - 4.0 - tx;
+            self.line(
+                Rect { x: tx, y: r.y + (chip_h - th) / 2.0, w: tw, h: th },
+                self.tr(feature_key(page)),
+                12.0,
+                false,
+                Ink::Text,
+                false,
+            );
+            self.hit(Hit::Feature(page), r);
         }
-        self.step_footer(Step::Features);
+        let rows_count = (OFTEN.len() + MORE.len()).div_ceil(4) as f32;
+        let grid_h = rows_count * chip_h + (rows_count - 1.0) * gap;
+        self.step_footer(y + grid_h + 10.0, Some(visible_count))
     }
 
-    fn open(&mut self) {
-        let mut y = self.head(Step::Open, Key::SetupOpenTitle, Key::SetupOpenSub);
-        let text_x = PAD + 14.0 + 18.0 + 12.0;
-        let text_w = WIN_W - PAD - 14.0 - text_x;
-        for o in OPENS {
+    fn open(&mut self, s: &State) -> f32 {
+        let y = self.card_head(Some(Step::Open), Key::SetupOpenTitle, None, 12.0);
+        let gap = 8.0;
+        let w = (CARD_W - 2.0 * gap) / 3.0;
+        let pad = 10.0;
+        let text_w = w - 2.0 * pad;
+        let desc_h = OPENS
+            .iter()
+            .map(|o| self.para_h(self.tr(open_keys(*o).1), 13.0, false, text_w))
+            .fold(0.0, f32::max);
+        let h = 12.0 + line_h(15.0) + 4.0 + desc_h + 12.0;
+        for (i, o) in OPENS.into_iter().enumerate() {
             let (name, desc) = open_keys(o);
-            let h = 12.0 + line_h(15.0) + self.para_h(self.tr(desc), 13.0, false, text_w) + 12.0;
-            let r = Rect { x: PAD, y, w: CONTENT_W, h };
-            self.l.icons.push((Hit::Open(o), Rect { x: PAD + 14.0, y: y + (h - 18.0) / 2.0, w: 18.0, h: 18.0 }));
-            self.line(Rect { x: text_x, y: y + 12.0, w: text_w, h: line_h(15.0) }, self.tr(name), 15.0, true, Ink::Text, false);
-            self.para(text_x, y + 12.0 + line_h(15.0), text_w, self.tr(desc), 13.0, false, Ink::Sec, false);
+            let r = Rect { x: CARD_X + i as f32 * (w + gap), y, w, h };
+            let tx = r.x + pad;
+            self.line(Rect { x: tx, y: y + 12.0, w: text_w, h: line_h(15.0) }, self.tr(name), 15.0, true, Ink::Text, false);
+            self.para(tx, y + 12.0 + line_h(15.0) + 4.0, text_w, self.tr(desc), 13.0, false, Ink::Sec, false);
             self.hit(Hit::Open(o), r);
-            y += h + 10.0;
         }
-        self.step_footer(Step::Open);
+        let ty = y + h + 10.0;
+        let th = line_h(14.0);
+        let (rect, key, bold, ink) = if s.try_ok {
+            (Rect { x: CARD_X + 22.0, y: ty, w: CARD_W - 22.0, h: th }, Key::SetupTryDone, true, Ink::Tag)
+        } else {
+            (Rect { x: CARD_X, y: ty, w: CARD_W, h: th }, try_key(s.choices.open_mode), false, Ink::Sec)
+        };
+        self.l.try_line = Some(Text {
+            rect,
+            text: self.tr(key).to_owned(),
+            size: 14.0,
+            bold,
+            ink,
+            center: false,
+        });
+        self.step_footer(ty + th + 12.0, None)
     }
 
-    fn done(&mut self, s: &State) {
-        let mut y = TITLE_H + PAD;
-        y = self.para(PAD, y, CONTENT_W, self.tr(Key::SetupDoneTitle), 24.0, true, Ink::Text, false) + 4.0;
-        y = self.para(PAD, y, CONTENT_W, self.tr(Key::SetupDoneSub), 14.0, false, Ink::Sec, false) + 14.0;
+    fn done(&mut self, s: &State, visible_count: usize) -> f32 {
+        let mut y = self.card_head(None, Key::SetupDoneTitle, Some(Key::SetupDoneSub), 10.0);
         let c = &s.choices;
-        let rows: [(Key, String); 5] = [
+        let items: [(Key, String); 5] = [
             (Key::SetupSumShape, self.tr(style_key(c.style)).to_owned()),
             (Key::SetupSumMascot, self.tr(mascot_key(c.mascot)).to_owned()),
-            // What the panel will show: Pintasan too, unless the ticks match a
-            // base that hides it.
-            (
-                Key::SetupSumFeatures,
-                i18n::setup_feat_count(self.lang, pages_for(&s.pages, &c.ticked).visible().len()),
-            ),
+            (Key::SetupSumFeatures, i18n::setup_feat_count(self.lang, visible_count)),
             (Key::SetupSumOpen, self.tr(open_keys(c.open_mode).0).to_owned()),
             (Key::SetupSumLang, self.tr(Key::SetupLangName).to_owned()),
         ];
-        let label_w = rows
-            .iter()
-            .map(|(k, _)| (self.measure)(self.tr(*k), 14.0, false))
-            .fold(0.0, f32::max);
-        let rh = line_h(14.0);
-        let panel = Rect { x: PAD, y, w: CONTENT_W, h: 12.0 + 5.0 * rh + 4.0 * 4.0 + 12.0 };
-        self.l.panel = Some(panel);
-        let value_x = PAD + 14.0 + label_w + 16.0;
-        for (i, (label, value)) in rows.iter().enumerate() {
-            let ry = y + 12.0 + i as f32 * (rh + 4.0);
-            self.line(Rect { x: PAD + 14.0, y: ry, w: label_w, h: rh }, self.tr(*label), 14.0, false, Ink::Sec, false);
-            let vw = panel.right() - 14.0 - value_x;
-            self.line(Rect { x: value_x, y: ry, w: vw, h: rh }, value, 14.0, true, Ink::Text, false);
+        let chip_h = 30.0;
+        let chip_gap = 6.0;
+        let pad_x = 8.0;
+        let inner_gap = 5.0;
+        let th = line_h(13.0);
+        let mut cx = CARD_X;
+        for (label_key, value) in &items {
+            let label = self.tr(*label_key);
+            let lw = (self.measure)(label, 13.0, false);
+            let vw = (self.measure)(value, 13.0, true);
+            let cw = pad_x + lw + inner_gap + vw + pad_x;
+            if cx > CARD_X && cx + cw > CARD_X + CARD_W {
+                cx = CARD_X;
+                y += chip_h + chip_gap;
+            }
+            let chip = Rect { x: cx, y, w: cw, h: chip_h };
+            self.l.chips.push(chip);
+            let ty = y + (chip_h - th) / 2.0;
+            self.line(Rect { x: cx + pad_x, y: ty, w: lw, h: th }, label, 13.0, false, Ink::Sec, false);
+            self.line(Rect { x: cx + pad_x + lw + inner_gap, y: ty, w: vw, h: th }, value, 13.0, true, Ink::Text, false);
+            cx += cw + chip_gap;
         }
-        y = panel.bottom() + 16.0;
-        let text_x = PAD + 28.0 + 10.0;
-        let text_w = WIN_W - PAD - text_x;
-        for (i, tip) in tips(s).into_iter().enumerate() {
-            let badge = Rect { x: PAD, y, w: 28.0, h: 28.0 };
+        y += chip_h + 10.0;
+
+        let badge_s = 22.0;
+        let text_x = CARD_X + badge_s + 10.0;
+        let text_w = CARD_X + CARD_W - text_x;
+        let tip_list = tips(s);
+        let lh = line_h(13.0);
+        let nh = line_h(12.0);
+        for (i, tip) in tip_list.iter().copied().enumerate() {
+            let badge = Rect { x: CARD_X, y, w: badge_s, h: badge_s };
             self.l.badges.push(badge);
-            let nh = line_h(13.0);
-            self.line(Rect { y: y + (28.0 - nh) / 2.0, h: nh, ..badge }, &(i + 1).to_string(), 13.0, false, Ink::OnIsland, true);
-            let bottom = self.para(text_x, y + 4.0, text_w, self.tr(tip), 14.0, false, Ink::Text, false);
-            y = bottom.max(badge.bottom()) + 10.0;
+            self.line(Rect { y: y + (badge_s - nh) / 2.0, h: nh, ..badge }, &(i + 1).to_string(), 12.0, false, Ink::OnIsland, true);
+            let lines = self.wrap(self.tr(tip), 13.0, false, text_w);
+            let mut cur_y = if lines.len() == 1 { y + (badge_s - lh) / 2.0 } else { y };
+            for line in lines {
+                self.line(Rect { x: text_x, y: cur_y, w: text_w, h: lh }, &line, 13.0, false, Ink::Text, false);
+                cur_y += lh;
+            }
+            y = cur_y.max(badge.bottom()) + if i + 1 < tip_list.len() { 6.0 } else { 10.0 };
         }
-        self.buttons(&[(Hit::Change, Key::SetupChange), (Hit::Start, Key::SetupStart)]);
+
+        let change_w = ((self.measure)(self.tr(Key::SetupChange), 14.0, true) + 32.0).max(64.0);
+        self.button(Hit::Change, Key::SetupChange, CARD_X, y, change_w, 14.0, true, Ink::Text);
+        let start_w = ((self.measure)(self.tr(Key::SetupStart), 14.0, true) + 32.0).max(64.0);
+        self.button(Hit::Start, Key::SetupStart, CARD_X + CARD_W - start_w, y, start_w, 14.0, true, Ink::OnAccent);
+        y + BUTTON_H
     }
 }
 
@@ -508,22 +642,69 @@ pub fn layout(s: &State, measure: &dyn Fn(&str, f32, bool) -> f32) -> Layout {
         l: Layout::default(),
     };
     b.title_bar();
-    match s.screen {
-        Screen::Welcome => b.welcome(),
+    let vis = visible(s);
+    let pill = if s.choices.style == Style::Pill { 1.0 } else { 0.0 };
+    let open = if s.open { 1.0 } else { 0.0 };
+    b.l.notch = notch_rect(pill, open, rows(vis.len()));
+    if matches!(s.screen, Screen::Welcome | Screen::Mascot | Screen::Open | Screen::Done) {
+        b.hit(Hit::Notch, b.l.notch);
+    }
+    if s.screen == Screen::Welcome && !s.tried {
+        b.l.arrow = Some(arrow_rect());
+    }
+
+    let hits_from = b.l.hits.len();
+    let texts_from = b.l.texts.len();
+    let icons_from = b.l.icons.len();
+    let dots_from = b.l.dots.len();
+    let chips_from = b.l.chips.len();
+    let badges_from = b.l.badges.len();
+
+    let y_end = match s.screen {
+        Screen::Welcome => b.welcome(s),
         Screen::Shape => b.shape(),
         Screen::Mascot => b.mascot(),
-        Screen::Features => b.features(),
-        Screen::Open => b.open(),
-        Screen::Done => b.done(s),
+        Screen::Features => b.features(vis.len()),
+        Screen::Open => b.open(s),
+        Screen::Done => b.done(s, vis.len()),
+    };
+
+    let card = card_rect(y_end + CARD_PAD_BOTTOM);
+    b.l.card = card;
+    let dy = card.y;
+    for (_, r) in &mut b.l.hits[hits_from..] {
+        r.y += dy;
     }
+    for t in &mut b.l.texts[texts_from..] {
+        t.rect.y += dy;
+    }
+    for (_, r) in &mut b.l.icons[icons_from..] {
+        r.y += dy;
+    }
+    for (r, _) in &mut b.l.dots[dots_from..] {
+        r.y += dy;
+    }
+    for r in &mut b.l.chips[chips_from..] {
+        r.y += dy;
+    }
+    for r in &mut b.l.badges[badges_from..] {
+        r.y += dy;
+    }
+    if let Some(c) = &mut b.l.count {
+        c.rect.y += dy;
+    }
+    if let Some(t) = &mut b.l.try_line {
+        t.rect.y += dy;
+    }
+
     let mut l = b.l;
     // Secondary text on a hovered or chosen tile's fill falls under 4.5:1:
-    // it takes the text ink there. A ticked feature keeps the card's fill.
+    // it takes the text ink there (feature chips have no secondary text).
     let filled = |h: Hit| s.hover == Some(h) || (selected(s, h) && !matches!(h, Hit::Feature(_)));
     let lit: Vec<Rect> = l
         .hits
         .iter()
-        .filter(|(h, _)| *h != Hit::SkipRest && filled(*h))
+        .filter(|(h, _)| !matches!(h, Hit::SkipRest | Hit::Peek | Hit::Notch) && filled(*h))
         .map(|(_, r)| *r)
         .collect();
     for t in l.texts.iter_mut().filter(|t| t.ink == Ink::Sec) {
@@ -539,15 +720,75 @@ pub fn hit_at(l: &Layout, x: f32, y: f32) -> Option<Hit> {
 }
 
 /// The hit a keyboard user lands on when a screen opens.
-fn first_focus(screen: Screen, c: &Choices) -> Hit {
+fn first_focus(screen: Screen, c: &Choices, tried: bool) -> Hit {
     match screen {
-        Screen::Welcome => Hit::Vale,
+        Screen::Welcome if tried => Hit::Vale,
+        Screen::Welcome => Hit::Peek,
         Screen::Shape => Hit::Shape(c.style),
         Screen::Mascot => Hit::Mascot(c.mascot),
         Screen::Features => Hit::Feature(OFTEN[0]),
         Screen::Open => Hit::Open(c.open_mode),
         Screen::Done => Hit::Start,
     }
+}
+
+fn open_intro(n: &mut State) {
+    n.open = true;
+    n.intro = true;
+    n.tried = true;
+    if n.focus == Some(Hit::Peek) {
+        n.focus = Some(Hit::Vale);
+    }
+}
+
+fn close_panel(n: &mut State) {
+    n.open = false;
+    n.intro = false;
+    if n.screen == Screen::Open {
+        n.try_ok = true;
+    }
+}
+
+/// Updates hover and applies the desk notch's enter and leave rules when `to`
+/// and the old hover differ on `Hit::Notch`.
+pub fn hover(s: &State, to: Option<Hit>) -> State {
+    let mut n = s.clone();
+    n.hover = to;
+    let was = s.hover == Some(Hit::Notch);
+    let now = to == Some(Hit::Notch);
+    if !was && now {
+        if s.screen == Screen::Welcome && !s.tried {
+            open_intro(&mut n);
+        } else if matches!(desk_mode(s), Some(OpenMode::Hover | OpenMode::HoverStay)) {
+            n.open = true;
+        }
+    } else if was && !now && s.open && (s.intro || desk_mode(s) == Some(OpenMode::Hover)) {
+        close_panel(&mut n);
+    }
+    n
+}
+
+/// Releases a mouse press at `(x, y)`: matching `pressed` clicks that hit;
+/// no pressed hit and no hit at `(x, y)`, below the title bar and outside the
+/// card counts as a click outside the desk notch.
+pub fn release(s: &State, l: &Layout, pressed: Option<Hit>, x: f32, y: f32) -> (State, Vec<Event>) {
+    let mut n = State { pressed: None, ..s.clone() };
+    let over = hit_at(l, x, y);
+    if let Some(hit) = pressed {
+        if Some(hit) == over {
+            return click(&n, hit);
+        }
+        return (n, Vec::new());
+    }
+    if over.is_none()
+        && y >= TITLE_H
+        && !l.card.contains(x, y)
+        && n.open
+        && (n.intro || matches!(desk_mode(&n), Some(OpenMode::HoverStay | OpenMode::Click)))
+    {
+        close_panel(&mut n);
+    }
+    (n, Vec::new())
 }
 
 /// What clicking `hit` does: the next state and the events for the island.
@@ -564,6 +805,22 @@ pub fn click(s: &State, hit: Hit) -> (State, Vec<Event>) {
         }
         Hit::Close => events.push(Event::Close),
         Hit::Start => events.push(Event::Finish),
+        Hit::Notch => {
+            if s.screen == Screen::Welcome && !s.tried {
+                open_intro(&mut n);
+            } else if s.screen == Screen::Mascot {
+                if s.choices.mascot.is_some() {
+                    n.pokes = n.pokes.wrapping_add(1);
+                }
+            } else if desk_mode(s) == Some(OpenMode::Click) && !s.open {
+                n.open = true;
+            }
+        }
+        Hit::Peek => {
+            if s.screen == Screen::Welcome && !s.tried {
+                open_intro(&mut n);
+            }
+        }
         Hit::Vale => {
             n.choices = Choices::vale();
             n.screen = Screen::Done;
@@ -584,6 +841,9 @@ pub fn click(s: &State, hit: Hit) -> (State, Vec<Event>) {
         }
         Hit::Open(o) => {
             n.choices.open_mode = o;
+            n.open = false;
+            n.intro = false;
+            n.try_ok = false;
             apply(&mut n, &mut events);
         }
         Hit::SkipRest => {
@@ -613,9 +873,12 @@ pub fn click(s: &State, hit: Hit) -> (State, Vec<Event>) {
         }
     }
     if n.screen != s.screen {
+        n.open = n.screen == Screen::Features;
+        n.intro = false;
+        n.try_ok = false;
         n.hover = None;
         n.pressed = None;
-        n.focus = s.focus.map(|_| first_focus(n.screen, &n.choices));
+        n.focus = s.focus.map(|_| first_focus(n.screen, &n.choices, n.tried));
     }
     (n, events)
 }
@@ -632,8 +895,9 @@ fn group(hit: Hit) -> Option<u8> {
 }
 
 /// A key press: Tab and Shift+Tab move the focus through `l.hits` and wrap,
-/// Enter and Space click it, the arrows pick the next or previous choice in
-/// the focused radio group, Esc closes.
+/// Enter and Space activate it (on the desk notch, toggling the panel or
+/// poking the mascot), the arrows pick the next or previous choice in the
+/// focused radio group, Esc closes.
 /// `repeat`: an auto-repeat of a held key; Enter and Space then do nothing.
 pub fn key(s: &State, l: &Layout, vk: u16, shift: bool, repeat: bool) -> (State, Vec<Event>) {
     let at = s.focus.and_then(|f| l.hits.iter().position(|(h, _)| *h == f));
@@ -651,6 +915,23 @@ pub fn key(s: &State, l: &Layout, vk: u16, shift: bool, repeat: bool) -> (State,
             (n, Vec::new())
         }
         v if v == VK_RETURN.0 || v == VK_SPACE.0 => match s.focus {
+            Some(Hit::Notch) if at.is_some() && !repeat => {
+                let mut n = s.clone();
+                if s.screen == Screen::Welcome && !s.tried {
+                    open_intro(&mut n);
+                } else if s.screen == Screen::Mascot {
+                    if s.choices.mascot.is_some() {
+                        n.pokes = n.pokes.wrapping_add(1);
+                    }
+                } else if desk_mode(s).is_some() {
+                    if n.open {
+                        close_panel(&mut n);
+                    } else {
+                        n.open = true;
+                    }
+                }
+                (n, Vec::new())
+            }
             Some(f) if at.is_some() && !repeat => click(s, f),
             _ => (s.clone(), Vec::new()),
         },
@@ -730,15 +1011,78 @@ mod tests {
         Screen::Done,
     ];
 
+    fn tried(screen: Screen) -> State {
+        State { tried: true, ..state(screen) }
+    }
+
+    fn in_card(l: &Layout, r: Rect) -> bool {
+        r.x >= l.card.x && r.y >= l.card.y && r.right() <= l.card.right() && r.bottom() <= l.card.bottom()
+    }
+
+    /// A point on the desk: below the title bar, outside the card and the notch.
+    fn desk_point(l: &Layout) -> (f32, f32) {
+        (8.0, l.card.y - 8.0)
+    }
+
+    #[test]
+    fn welcome_asks_to_try_the_notch_first() {
+        let s = state(Screen::Welcome);
+        let l = lay(&s);
+        assert_eq!(hits(&s), vec![Hit::Lang(Lang::Id), Hit::Lang(Lang::En), Hit::Close, Hit::Notch, Hit::Peek]);
+        assert!(l.arrow.is_some());
+        assert_eq!(rect(&l, Hit::Notch), l.notch);
+    }
+
+    #[test]
+    fn pointing_at_the_notch_opens_it_and_moves_the_card_on() {
+        let s = hover(&state(Screen::Welcome), Some(Hit::Notch));
+        assert!(s.open && s.intro && s.tried);
+        assert!(hits(&s).contains(&Hit::Vale) && lay(&s).arrow.is_none());
+        let s = hover(&s, None);
+        assert!(!s.open && s.tried);
+    }
+
+    #[test]
+    fn the_keyboard_opens_the_notch_too() {
+        let (s, events) = click(&state(Screen::Welcome), Hit::Peek);
+        assert!(s.open && s.tried && events.is_empty());
+        let f = State { focus: Some(Hit::Notch), ..state(Screen::Welcome) };
+        let (s, _) = key(&f, &lay(&f), VK_RETURN.0, false, false);
+        assert!(s.open && s.tried);
+    }
+
+    #[test]
+    fn opening_the_intro_moves_focus_off_peek() {
+        let s = State { focus: Some(Hit::Peek), ..state(Screen::Welcome) };
+        let hovered = hover(&s, Some(Hit::Notch));
+        assert_eq!(hovered.focus, Some(Hit::Vale));
+        let (done, events) = key(&hovered, &lay(&hovered), VK_RETURN.0, false, false);
+        assert_eq!(done.screen, Screen::Done);
+        assert_eq!(events, vec![Event::Apply(Choices::vale())]);
+        assert_eq!(click(&s, Hit::Notch).0.focus, Some(Hit::Vale));
+    }
+
+    #[test]
+    fn coming_back_to_welcome_skips_the_try() {
+        let s = click(&tried(Screen::Welcome), Hit::Own).0;
+        let back = click(&s, Hit::Back).0;
+        assert_eq!(back.screen, Screen::Welcome);
+        assert!(back.tried && hits(&back).contains(&Hit::Vale));
+        let en = click(&back, Hit::Lang(Lang::En)).0;
+        assert!(en.tried);
+        let before = click(&state(Screen::Welcome), Hit::Lang(Lang::En)).0;
+        assert!(!before.tried && hits(&before).contains(&Hit::Peek));
+    }
+
     #[test]
     fn welcome_offers_vale_first_then_own() {
-        let s = state(Screen::Welcome);
+        let s = tried(Screen::Welcome);
         assert_eq!(
-            &hits(&s)[..5],
-            &[Hit::Lang(Lang::Id), Hit::Lang(Lang::En), Hit::Close, Hit::Vale, Hit::Own]
+            hits(&s),
+            vec![Hit::Lang(Lang::Id), Hit::Lang(Lang::En), Hit::Close, Hit::Notch, Hit::Vale, Hit::Own]
         );
         let l = lay(&s);
-        assert!(rect(&l, Hit::Vale).bottom() <= rect(&l, Hit::Own).y);
+        assert!(rect(&l, Hit::Vale).right() <= rect(&l, Hit::Own).x);
     }
 
     #[test]
@@ -790,59 +1134,200 @@ mod tests {
     }
 
     #[test]
-    fn every_hit_is_inside_the_window() {
+    fn the_desk_notch_follows_the_open_mode() {
+        for mode in [OpenMode::Hover, OpenMode::HoverStay, OpenMode::Click] {
+            let mut s = state(Screen::Done);
+            s.choices.open_mode = mode;
+            let l = lay(&s);
+            let (dx, dy) = desk_point(&l);
+            let entered = hover(&s, Some(Hit::Notch));
+            assert_eq!(entered.open, mode != OpenMode::Click, "{mode:?}");
+            let left = hover(&entered, None);
+            assert_eq!(left.open, mode == OpenMode::HoverStay, "{mode:?}");
+            let clicked = click(&entered, Hit::Notch).0;
+            assert!(clicked.open, "{mode:?}");
+            let outside = release(&clicked, &lay(&clicked), None, dx, dy).0;
+            assert_eq!(outside.open, mode == OpenMode::Hover && clicked.open, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_card_is_not_outside() {
+        let mut s = state(Screen::Done);
+        s.choices.open_mode = OpenMode::HoverStay;
+        let s = hover(&s, Some(Hit::Notch));
+        let l = lay(&s);
+        let inside_card = (l.card.x + 4.0, l.card.y + 4.0);
+        assert!(hit_at(&l, inside_card.0, inside_card.1).is_none());
+        assert!(release(&s, &l, None, inside_card.0, inside_card.1).0.open);
+    }
+
+    #[test]
+    fn step_four_confirms_a_try_in_each_mode() {
+        let at = |mode| {
+            let mut s = state(Screen::Open);
+            s.choices.open_mode = mode;
+            s
+        };
+        let s = hover(&hover(&at(OpenMode::Hover), Some(Hit::Notch)), None);
+        assert!(s.try_ok);
+        let s = hover(&at(OpenMode::HoverStay), Some(Hit::Notch));
+        let (dx, dy) = desk_point(&lay(&s));
+        assert!(release(&s, &lay(&s), None, dx, dy).0.try_ok);
+        let s = click(&at(OpenMode::Click), Hit::Notch).0;
+        assert!(s.open && release(&s, &lay(&s), None, dx, dy).0.try_ok);
+        let k = State { focus: Some(Hit::Notch), ..at(OpenMode::Hover) };
+        let once = key(&k, &lay(&k), VK_RETURN.0, false, false).0;
+        assert!(once.open && !once.try_ok);
+        let twice = key(&once, &lay(&once), VK_RETURN.0, false, false).0;
+        assert!(!twice.open && twice.try_ok);
+        let (picked, _) = click(&twice, Hit::Open(OpenMode::Click));
+        assert!(!picked.try_ok && !picked.open);
+        assert_eq!(click(&at(OpenMode::Hover), Hit::Next).0.screen, Screen::Done);
+    }
+
+    #[test]
+    fn leaving_the_window_counts_as_leaving_the_notch() {
+        let s = hover(&state(Screen::Open), Some(Hit::Notch));
+        let gone = hover(&s, None);
+        assert!(!gone.open && gone.try_ok);
+    }
+
+    #[test]
+    fn the_try_line_names_the_mode_then_confirms() {
+        let s = state(Screen::Open);
+        assert_eq!(lay(&s).try_line.unwrap().text, text(Lang::Id, Key::SetupTryHover));
+        let ok = State { try_ok: true, ..s };
+        let line = lay(&ok).try_line.unwrap();
+        assert_eq!((line.text.as_str(), line.ink), (text(Lang::Id, Key::SetupTryDone), Ink::Tag));
+    }
+
+    #[test]
+    fn features_keep_the_panel_open_and_ignore_the_pointer() {
+        let s = click(&state(Screen::Mascot), Hit::Next).0;
+        assert!(s.open);
+        assert!(!hits(&s).contains(&Hit::Notch));
+        assert!(!click(&s, Hit::Next).0.open);
+        assert!(!hits(&state(Screen::Shape)).contains(&Hit::Notch));
+    }
+
+    #[test]
+    fn clicking_the_notch_on_the_mascot_step_says_hi() {
+        let s = state(Screen::Mascot);
+        assert_eq!(click(&s, Hit::Notch).0.pokes, 1);
+        let none = click(&s, Hit::Mascot(None)).0;
+        assert_eq!(click(&none, Hit::Notch).0.pokes, 0);
+    }
+
+    #[test]
+    fn tiles_counter_and_summary_count_the_same_pages() {
+        // Pintasan hidden in the saved pages, every feature ticked: 15 pages.
+        let mut saved = PanelPages::fresh().to_saved();
+        saved.iter_mut().find(|e| e.page == crate::pages::page_name(Page::Shortcuts)).unwrap().on = false;
+        let pages = PanelPages::from_saved(&saved);
+        let all: Vec<Page> = super::super::choices::pickable().collect();
+        let s = State {
+            pages,
+            choices: Choices { ticked: all, ..Choices::vale() },
+            ..state(Screen::Features)
+        };
+        let n = visible(&s).len();
+        assert_eq!(lay(&s).count.unwrap().text, i18n::setup_feat_short(Lang::Id, n));
+        assert_eq!(lay(&s).notch, crate::setup::desk::notch_rect(0.0, 1.0, crate::setup::desk::rows(n)));
+        let done = State { screen: Screen::Done, ..s };
+        let want = i18n::setup_feat_count(Lang::Id, n);
+        assert!(lay(&done).texts.iter().any(|t| t.text == want));
+    }
+
+    #[test]
+    fn the_vale_option_names_vales_own_defaults() {
+        let mut s = tried(Screen::Welcome);
+        s.choices = Choices { style: Style::Pill, mascot: None, ..Choices::vale() };
+        let vale = Choices::vale();
+        let n = visible(&State { choices: vale.clone(), ..s.clone() }).len();
+        let want = i18n::setup_vale_short(Lang::Id, text(Lang::Id, Key::StyleNotch), text(Lang::Id, Key::MascotCat), n);
+        let l = lay(&s);
+        let r = rect(&l, Hit::Vale);
+        let desc = l
+            .texts
+            .iter()
+            .filter(|t| !t.bold && r.contains(t.rect.x + 0.5, t.rect.y + 0.5))
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(desc, want, "{:?}", l.texts);
+    }
+
+    /// Both languages, a first run (four tips), 15 pages, the pill, Vale's and
+    /// the longest mascot/open-mode names, a narrow and a wide font: every
+    /// card sits 14 dip above the bottom, holds all its hits and texts, and
+    /// stays clear of the panel open above it (except when the synthetic wide
+    /// test font wraps Done En summary chips onto a third row; real DM Sans
+    /// and JetBrains Mono stay at two rows in `window.rs`).
+    #[test]
+    fn every_card_clears_an_open_panel() {
+        let wide = |t: &str, size: f32, bold: bool| measure(t, size, bold) / 0.55 * 0.7;
+        let fonts: [(&dyn Fn(&str, f32, bool) -> f32, bool); 2] = [(&measure, false), (&wide, true)];
+        let all: Vec<Page> = super::super::choices::pickable().collect();
+        let mascots = [Some(Mascot::Cat), Some(Mascot::Falk), None];
+        let modes = [OpenMode::Hover, OpenMode::HoverStay];
         for screen in SCREENS {
             for lang in [Lang::Id, Lang::En] {
-                let s = State { lang, ..state(screen) };
-                let l = lay(&s);
-                for (hit, r) in &l.hits {
-                    assert!(
-                        r.x >= 0.0 && r.y >= 0.0 && r.right() <= WIN_W && r.bottom() <= WIN_H,
-                        "{screen:?} {lang:?} {hit:?} {r:?}"
-                    );
-                }
-                for (i, (a, ra)) in l.hits.iter().enumerate() {
-                    for (b, rb) in &l.hits[i + 1..] {
-                        let apart = ra.right() <= rb.x
-                            || rb.right() <= ra.x
-                            || ra.bottom() <= rb.y
-                            || rb.bottom() <= ra.y;
-                        assert!(apart, "{screen:?} {lang:?} {a:?} overlaps {b:?}");
+                for mascot in mascots {
+                    for open_mode in modes {
+                        for (m, is_wide) in fonts {
+                            let mut s = State { lang, tried: true, ..state(screen) };
+                            s.choices = Choices { style: Style::Pill, mascot, ticked: all.clone(), open_mode };
+                            let l = layout(&s, m);
+                            let what = format!("{screen:?} {lang:?} {mascot:?} {open_mode:?}");
+                            assert_eq!(l.card.bottom(), WIN_H - 14.0, "{what}");
+                            let mut ys: Vec<i32> = l.chips.iter().map(|c| c.y.round() as i32).collect();
+                            ys.sort_unstable();
+                            ys.dedup();
+                            if !(is_wide && ys.len() > 2) {
+                                let open = crate::setup::desk::notch_rect(
+                                    1.0,
+                                    1.0,
+                                    crate::setup::desk::rows(visible(&s).len()),
+                                );
+                                assert!(
+                                    l.card.y >= open.bottom() + 8.0,
+                                    "{what}: card {} panel {}",
+                                    l.card.y,
+                                    open.bottom()
+                                );
+                            }
+                            for (hit, r) in l.hits.iter().filter(|(h, _)| !matches!(h, Hit::Lang(_) | Hit::Close | Hit::Notch)) {
+                                assert!(in_card(&l, *r), "{what} {hit:?} {r:?}");
+                            }
+                            for t in l.texts.iter().filter(|t| t.rect.y >= TITLE_H) {
+                                assert!(in_card(&l, t.rect), "{what} {:?} {:?}", t.text, t.rect);
+                            }
+                        }
                     }
                 }
-                for t in &l.texts {
-                    assert!(t.rect.x >= 0.0 && t.rect.right() <= WIN_W, "{:?} {:?}", t.text, t.rect);
-                }
-                body_fits(&l, &format!("{screen:?} {lang:?}"));
-            }
-        }
-    }
-
-    fn is_footer(hit: Hit) -> bool {
-        matches!(hit, Hit::SkipRest | Hit::Back | Hit::Next | Hit::Change | Hit::Start)
-    }
-
-    /// Every hit and text outside the footer buttons ends above the footer.
-    fn body_fits(l: &Layout, what: &str) {
-        let footer: Vec<Rect> = l.hits.iter().filter(|(h, _)| is_footer(*h)).map(|(_, r)| *r).collect();
-        let inside = |r: Rect, f: &Rect| r.x >= f.x && r.y >= f.y && r.right() <= f.right() && r.bottom() <= f.bottom();
-        for (hit, r) in l.hits.iter().filter(|(h, _)| !is_footer(*h)) {
-            assert!(r.bottom() <= FOOT_Y, "{what} {hit:?} {r:?}");
-        }
-        for t in &l.texts {
-            if !footer.iter().any(|f| inside(t.rect, f)) {
-                assert!(t.rect.bottom() <= FOOT_Y, "{what} {:?} {:?}", t.text, t.rect);
             }
         }
     }
 
     #[test]
-    fn every_screen_fits_a_wider_font() {
-        let wide = |t: &str, size: f32, bold: bool| measure(t, size, bold) / 0.55 * 0.7;
+    fn no_two_hits_overlap() {
         for screen in SCREENS {
             for lang in [Lang::Id, Lang::En] {
-                let s = State { lang, ..state(screen) };
-                body_fits(&layout(&s, &wide), &format!("{screen:?} {lang:?}"));
+                for s in [State { lang, ..state(screen) }, State { lang, ..tried(screen) }] {
+                    let l = lay(&s);
+                    for (i, (a, ra)) in l.hits.iter().enumerate() {
+                        for (b, rb) in &l.hits[i + 1..] {
+                            let apart = ra.right() <= rb.x || rb.right() <= ra.x || ra.bottom() <= rb.y || rb.bottom() <= ra.y;
+                            assert!(apart, "{screen:?} {lang:?} {a:?} overlaps {b:?}");
+                        }
+                    }
+                    if let Some(c) = &l.count {
+                        let next = rect(&l, Hit::Next);
+                        let skip = rect(&l, Hit::SkipRest);
+                        assert!(c.rect.x >= skip.right() && c.rect.right() <= next.x, "{lang:?} counter {:?}", c.rect);
+                    }
+                }
             }
         }
     }
@@ -850,7 +1335,7 @@ mod tests {
     #[test]
     fn the_recommended_tag_clears_its_bold_title() {
         for lang in [Lang::Id, Lang::En] {
-            let l = lay(&State { lang, ..state(Screen::Welcome) });
+            let l = lay(&State { lang, ..tried(Screen::Welcome) });
             let find = |key: Key| l.texts.iter().find(|t| t.text == text(lang, key)).expect("drawn");
             let (title, tag) = (find(Key::SetupValeTitle), find(Key::SetupRecommended));
             assert!(title.bold);
@@ -864,9 +1349,21 @@ mod tests {
         l.texts.iter().find(|t| t.text == s).expect("drawn").ink
     }
 
+    fn desc_inks(l: &Layout, hit: Hit) -> (String, Vec<Ink>) {
+        let r = rect(l, hit);
+        let lines: Vec<&Text> = l
+            .texts
+            .iter()
+            .filter(|t| !t.bold && r.contains(t.rect.x + 0.5, t.rect.y + 0.5))
+            .collect();
+        let joined = lines.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ");
+        let inks = lines.iter().map(|t| t.ink).collect();
+        (joined, inks)
+    }
+
     #[test]
     fn the_language_labels_and_the_tag_use_their_inks() {
-        let l = lay(&state(Screen::Welcome));
+        let l = lay(&tried(Screen::Welcome));
         assert_eq!(ink_of(&l, "ID"), Ink::Text);
         assert_eq!(ink_of(&l, "EN"), Ink::Text);
         assert_eq!(ink_of(&l, text(Lang::Id, Key::SetupRecommended)), Ink::Tag);
@@ -874,26 +1371,29 @@ mod tests {
 
     #[test]
     fn a_hovered_or_chosen_tile_draws_its_description_in_text_ink() {
-        let notch = text(Lang::Id, Key::SetupNotchDesc);
-        let pill = text(Lang::Id, Key::SetupPillDesc);
         let s = state(Screen::Shape);
         let l = lay(&s);
-        assert_eq!(ink_of(&l, notch), Ink::Text);
-        assert_eq!(ink_of(&l, pill), Ink::Sec);
+        let (nt, ni) = desc_inks(&l, Hit::Shape(Style::Notch));
+        assert_eq!(nt, text(Lang::Id, Key::SetupNotchDesc));
+        assert!(!ni.is_empty() && ni.iter().all(|i| *i == Ink::Text));
+        let (pt, pi) = desc_inks(&l, Hit::Shape(Style::Pill));
+        assert_eq!(pt, text(Lang::Id, Key::SetupPillDesc));
+        assert!(!pi.is_empty() && pi.iter().all(|i| *i == Ink::Sec));
         let l = lay(&State { hover: Some(Hit::Shape(Style::Pill)), ..s });
-        assert_eq!(ink_of(&l, pill), Ink::Text);
+        let (_, pi) = desc_inks(&l, Hit::Shape(Style::Pill));
+        assert!(pi.iter().all(|i| *i == Ink::Text));
+
         let s = state(Screen::Open);
-        let hover = text(Lang::Id, Key::SetupHoverDesc);
-        let click = text(Lang::Id, Key::SetupClickDesc);
-        assert_eq!(ink_of(&lay(&s), hover), Ink::Text);
-        assert_eq!(ink_of(&lay(&s), click), Ink::Sec);
+        let l = lay(&s);
+        let (ht, hi) = desc_inks(&l, Hit::Open(OpenMode::Hover));
+        assert_eq!(ht, text(Lang::Id, Key::SetupHoverDesc));
+        assert!(!hi.is_empty() && hi.iter().all(|i| *i == Ink::Text));
+        let (ct, ci) = desc_inks(&l, Hit::Open(OpenMode::Click));
+        assert_eq!(ct, text(Lang::Id, Key::SetupClickDesc));
+        assert!(!ci.is_empty() && ci.iter().all(|i| *i == Ink::Sec));
         let l = lay(&State { hover: Some(Hit::Open(OpenMode::Click)), ..s });
-        assert_eq!(ink_of(&l, click), Ink::Text);
-        let s = state(Screen::Features);
-        let calendar = text(Lang::Id, Key::SetupFeatCalendar);
-        assert_eq!(ink_of(&lay(&s), calendar), Ink::Sec);
-        let l = lay(&State { hover: Some(Hit::Feature(Page::Calendar)), ..s });
-        assert_eq!(ink_of(&l, calendar), Ink::Text);
+        let (_, ci) = desc_inks(&l, Hit::Open(OpenMode::Click));
+        assert!(ci.iter().all(|i| *i == Ink::Text));
     }
 
     #[test]
@@ -921,7 +1421,7 @@ mod tests {
             assert_eq!(feats.len(), 14, "{lang:?}");
             assert!(!feats.iter().any(|(h, _)| *h == Hit::Feature(Page::Shortcuts)));
             for (hit, r) in feats {
-                assert!(r.bottom() <= FOOT_Y, "{lang:?} {hit:?} {r:?}");
+                assert!(in_card(&l, r), "{lang:?} {hit:?} {r:?}");
             }
         }
     }
@@ -930,6 +1430,7 @@ mod tests {
     fn tab_follows_the_screen_and_esc_closes() {
         let s = state(Screen::Welcome);
         let l = lay(&s);
+        assert_eq!(hits(&s), vec![Hit::Lang(Lang::Id), Hit::Lang(Lang::En), Hit::Close, Hit::Notch, Hit::Peek]);
         let first = l.hits[0].0;
         let last = l.hits[l.hits.len() - 1].0;
         let (s1, events) = key(&s, &l, VK_TAB.0, false, false);
@@ -939,8 +1440,8 @@ mod tests {
         assert_eq!(s2.focus, Some(last));
         let (s3, _) = key(&s2, &l, VK_TAB.0, false, false);
         assert_eq!(s3.focus, Some(first));
-        let own = State { focus: Some(Hit::Own), ..s.clone() };
-        assert_eq!(key(&own, &l, VK_RETURN.0, false, false).0.screen, Screen::Shape);
+        let own = State { focus: Some(Hit::Own), ..tried(Screen::Welcome) };
+        assert_eq!(key(&own, &lay(&own), VK_RETURN.0, false, false).0.screen, Screen::Shape);
         let (_, events) = key(&s, &l, VK_ESCAPE.0, false, false);
         assert_eq!(events, vec![Event::Close]);
     }

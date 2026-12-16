@@ -1,0 +1,800 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vale: setup pertama kali v2, tiga arah (mockup)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&display=swap" rel="stylesheet">
+<style>
+  /* Vale's Settings palette (src/theme.rs, Terracotta accent), primary_fill and
+     tag_colors from settings_controls.rs. The island is Espresso in both themes. */
+  :root {
+    --bg: #F4EEE6; --card: #FFFBF5; --text: #221A14; --sec: #786A5C;
+    --line: rgba(34,26,20,.10); --btn: #EFE6DA; --btn-h: #EADFD1;
+    --acc: #C9542B; --pri: #B04B28; --pri-h: #9E4323; --on-pri: #FFFBF5;
+    --tag: #9F4625; --sel: rgba(201,84,43,.12); --hov: #FFF5EA; --sec2: #6B5D50; /* secondary text on the accent wash and the stage (4.5:1) */
+    --stage: #E8DED1; --wall: #55606B;
+    --isl: #17120F; --isl-tx: #F4EDE4; --isl-sec: #A89A8B; --isl-edge: transparent;
+    /* mascot coats, the site's defaults (= Vale's first coats) */
+    --coat: #E2683C; --earl: #E2683C; --earr: #E2683C; --eye: #17120F; --rim: transparent; --pa: 0;
+    --fk-body: #F1E4A2; --fk-face: #F6D04A; --fk-crest: #F6D04A; --fk-cheek: #EC6B3A;
+    --oc-body: #E87C8E; --oc-spot: #BE6674;
+    --cg-head: #F5873A; --cg-earr: #F5873A; --cg-inner: #FFC2A2; --cg-inr: #FFC2A2;
+    --cg-fold: #D37432; --cg-white: #FFFAF3; --cg-blush: #EF745A; --cg-patch: #4A5168; --cg-pa: 0;
+  }
+  html[data-theme="dark"] {
+    --bg: #1E1814; --card: #272019; --text: #F4EDE4; --sec: #A89A8B;
+    --line: rgba(244,237,228,.09); --btn: #33291F; --btn-h: #3D3227;
+    --acc: #E2683C; --pri: #E2683C; --pri-h: #EC7A50; --on-pri: #17120F;
+    --tag: #E68966; --sel: rgba(226,104,60,.16); --hov: #2E261E; --sec2: #A89A8B;
+    --stage: #120E0B; --wall: #2C333A; --isl-edge: rgba(244,237,228,.16);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "DM Sans", system-ui, sans-serif; }
+  .sprite { position: absolute; width: 0; height: 0; }
+  header.page, main, footer.page { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+  header.page { padding-top: 28px; }
+  h1 { font-size: 30px; line-height: 1.15; margin: 0 0 6px; letter-spacing: -.01em; }
+  .lead { color: var(--sec); margin: 0 0 14px; max-width: 72ch; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+  /* reviewer controls */
+  .ctl { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; margin: 0 0 14px; }
+  .ctl .grp-l { color: var(--sec); font-size: 14px; margin-right: 6px; }
+  .ctl > div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+  .pick { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 6px 12px; min-height: 40px; font-size: 14px; }
+  .pick:hover { background: var(--btn); }
+  .pick[aria-pressed="true"] { border-color: var(--acc); color: var(--tag); font-weight: 500; background: var(--sel); }
+
+  /* desktop: wallpaper, the real notch, the window */
+  .desk { background: var(--wall); border-radius: 14px; padding: 0 16px 36px; position: relative; overflow: hidden; }
+  .notch-row { height: 70px; display: flex; justify-content: center; }
+  .isl { background: var(--isl); color: var(--isl-tx); display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 14px; width: 210px; height: 36px; box-shadow: 0 0 0 1px var(--isl-edge); }
+  .isl, .bignotch, .mnotch { transition: border-radius .22s cubic-bezier(.3,.7,.2,1), margin-top .22s cubic-bezier(.3,.7,.2,1), top .22s cubic-bezier(.3,.7,.2,1); }
+  .isl.notch { border-radius: 0 0 14px 14px; margin-top: 0; }
+  .isl.pill { border-radius: 99px; margin-top: 10px; }
+  .clk { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .m { width: 24px; height: 24px; display: grid; place-items: center; }
+  .m svg, .bm svg, .mface svg, .mm svg { width: 100%; height: 100%; overflow: visible; display: block; }
+  .notch-cap { position: absolute; top: 44px; left: 0; right: 0; text-align: center; color: #F4EDE4; font-size: 12px; opacity: .9; margin: 0; }
+
+  .win { background: var(--card); border-radius: 10px; width: 640px; max-width: 100%; height: 620px; margin: 0 auto; box-shadow: 0 18px 40px rgba(0,0,0,.30); /* the one raised surface: a real window over the desktop */ display: flex; flex-direction: column; overflow: hidden; }
+  .bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 6px 16px; border-bottom: 1px solid var(--line); flex: none; }
+  .bar b { font-size: 13px; font-weight: 500; }
+  .bar-r { display: flex; gap: 8px; align-items: center; }
+  .seg { display: inline-flex; background: var(--btn); border-radius: 8px; padding: 2px; }
+  .seg button { border: 0; background: transparent; border-radius: 6px; padding: 4px 10px; min-height: 32px; font-size: 13px; color: var(--sec); }
+  .seg button[aria-pressed="true"] { background: var(--pri); color: var(--on-pri); font-weight: 500; }
+  .x { border: 0; background: transparent; width: 40px; height: 36px; border-radius: 6px; font-size: 18px; color: var(--sec); }
+  .x:hover { background: #E81123; color: #fff; }
+  .wmain { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+  .content { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+  .pane { padding: 20px 28px 6px; }
+
+  .step-no { color: var(--sec); font-size: 13px; margin: 0 0 2px; }
+  h2 { font-size: 24px; line-height: 1.2; margin: 0 0 4px; }
+  .sub { color: var(--sec); margin: 0 0 16px; max-width: 54ch; }
+  .hello { font-size: 30px; line-height: 1.15; margin: 0 0 6px; }
+
+  .foot { display: flex; justify-content: space-between; align-items: center; padding: 10px 28px 16px; gap: 12px; flex: none; }
+  .foot .r { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .prog { display: flex; gap: 4px; }
+  .prog i { width: 22px; height: 4px; border-radius: 2px; background: var(--btn-h); position: relative; overflow: hidden; }
+  .prog i::after { content: ""; position: absolute; inset: 0; background: var(--pri); transform: scaleX(0); transform-origin: left; transition: transform .26s ease-out; }
+  .prog i.done::after, .prog i.on::after { transform: scaleX(1); }
+  .prog i.on { width: 34px; transition: width .26s ease-out; }
+  .btn { border: 0; border-radius: 8px; padding: 10px 18px; min-height: 44px; font-weight: 500; transition: background-color .12s, transform .08s; }
+  .btn:active { transform: scale(.97); }
+  .btn.pri { background: var(--pri); color: var(--on-pri); }
+  .btn.pri:hover { background: var(--pri-h); }
+  .btn.ghost { background: var(--btn); }
+  .btn.ghost:hover { background: var(--btn-h); }
+  .btn.link { background: transparent; color: var(--sec); padding: 10px 6px; }
+  .btn.link:hover { color: var(--text); text-decoration: underline; }
+
+  /* welcome choices */
+  .choices { display: grid; gap: 10px; }
+  .choice { text-align: left; border: 2px solid var(--line); background: var(--card); border-radius: 12px; padding: 14px 18px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; min-height: 44px; transition: border-color .12s, background-color .12s, transform .08s; }
+  .choice:hover { border-color: color-mix(in srgb, var(--acc) 50%, transparent); background: var(--hov); }
+  .choice:active { transform: scale(.99); }
+  .choice strong { font-size: 18px; }
+  .choice .d { color: var(--sec); grid-column: 1; }
+  .choice .go { grid-row: 1 / span 2; grid-column: 2; align-self: center; color: var(--sec); font-size: 22px; transition: transform .16s; }
+  .choice:hover .go { transform: translateX(3px); }
+  .choice.rec { border-color: var(--acc); }
+  .tag { display: inline-block; margin-left: 8px; font-size: 12px; font-weight: 500; color: var(--tag); background: var(--sel); border-radius: 5px; padding: 1px 7px; vertical-align: 3px; }
+
+  /* option tiles */
+  .opts { display: grid; gap: 10px; }
+  .opts.two { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .opts.five { grid-template-columns: repeat(5, minmax(0,1fr)); }
+  .opt { border: 2px solid var(--line); background: var(--card); border-radius: 10px; padding: 12px; text-align: left; display: flex; flex-direction: column; gap: 6px; min-height: 44px; transition: border-color .14s, background-color .14s, transform .08s; }
+  .opt:hover { background: var(--hov); }
+  .opt:active { transform: scale(.98); }
+  .opt[aria-checked="true"] { border-color: var(--acc); background: var(--sel); }
+  .opt .n { font-weight: 500; }
+  .opt .d { color: var(--sec); font-size: 13px; }
+  .opt[aria-checked="true"] .d { color: var(--sec2); }
+  .opts.five .opt { align-items: center; text-align: center; padding: 12px 4px 10px; }
+  .pic { background: var(--wall); border-radius: 6px; height: 64px; display: flex; justify-content: center; }
+  .pic .mini { background: var(--isl); width: 92px; height: 20px; box-shadow: 0 0 0 1px var(--isl-edge); transition: border-radius .22s, margin-top .22s; }
+  .pic .mini.notch { border-radius: 0 0 9px 9px; }
+  .pic .mini.pill { border-radius: 99px; margin-top: 9px; }
+  .mface { width: 48px; height: 48px; display: grid; place-items: center; }
+  .mface .none { width: 30px; height: 30px; border-radius: 50%; border: 2px dashed var(--sec); }
+  .row-opt { flex-direction: row; align-items: center; gap: 12px; }
+  .radio { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--sec); flex: none; transition: border-width .14s, border-color .14s; }
+  .opt[aria-checked="true"] .radio { border: 6px solid var(--pri); }
+
+  /* features */
+  .grp { font-size: 13px; color: var(--sec); margin: 0 0 6px; font-weight: 500; }
+  .feats { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px 10px; margin-bottom: 10px; }
+  .feat { display: flex; gap: 10px; align-items: center; border-radius: 8px; padding: 6px 10px 6px 6px; border: 1px solid var(--line); background: var(--card); text-align: left; min-height: 44px; transition: background-color .12s; }
+  .feat:hover { background: var(--hov); }
+  .fi { width: 30px; height: 30px; border-radius: 7px; background: var(--btn); color: var(--sec); display: grid; place-items: center; flex: none; transition: background-color .16s, color .16s; }
+  .fi svg { width: 18px; height: 18px; }
+  .feat[aria-checked="true"] .fi { background: var(--sel); color: var(--tag); }
+  .feat .tx { flex: 1; min-width: 0; }
+  .feat .n { font-weight: 500; display: block; line-height: 1.25; }
+  .feat .d { color: var(--sec); font-size: 12.5px; display: block; line-height: 1.3; }
+  .box { width: 20px; height: 20px; border-radius: 5px; border: 2px solid var(--sec); flex: none; display: grid; place-items: center; transition: background-color .12s, border-color .12s; }
+  .box svg { width: 14px; height: 14px; stroke: var(--on-pri); stroke-width: 2.6; fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 20; stroke-dashoffset: 20; }
+  .feat[aria-checked="true"] .box { background: var(--pri); border-color: var(--pri); }
+  .feat[aria-checked="true"] .box svg { stroke-dashoffset: 0; transition: stroke-dashoffset .16s ease-out .04s; }
+  /* the features screen holds 14 rows without scrolling */
+  .pane.dense { padding-top: 14px; }
+  .pane.dense .sub { margin-bottom: 10px; }
+  .pane.dense .grp { margin-bottom: 4px; }
+  .pane.dense .feats, .pane.dense .chips { gap: 5px 10px; margin-bottom: 8px; }
+  .pane.dense .feat { min-height: 40px; padding: 3px 8px 3px 4px; }
+  .pane.dense .fi { width: 28px; height: 28px; }
+  .pane.dense .feat .n { line-height: 1.2; }
+  .pane.dense .feat .d { font-size: 12px; line-height: 1.2; }
+  .split .pane.dense .sub { font-size: 14px; line-height: 1.4; }
+  .split .pane.dense .feat { min-height: 36px; }
+  .row-opt { padding: 10px 12px; }
+  .hdr-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+
+  /* done */
+  .sum { display: grid; grid-template-columns: repeat(2, max-content 1fr); gap: 4px 14px; margin: 0 0 14px; padding: 10px 14px; background: var(--bg); border-radius: 8px; }
+  .sum dt { color: var(--sec); }
+  .sum dd { margin: 0; font-weight: 500; }
+  .tips { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+  .tips li { display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; }
+  .tips .ic { width: 26px; height: 26px; border-radius: 7px; background: var(--isl); color: var(--isl-tx); display: grid; place-items: center; font-size: 12px; box-shadow: 0 0 0 1px var(--isl-edge); }
+
+  /* ---------- A: the stage, Vale's notch blown up ---------- */
+  .stage { position: relative; flex: none; background: var(--stage); overflow: hidden; height: 136px; transition: height .24s cubic-bezier(.3,.7,.2,1); border-bottom: 1px solid var(--line); }
+  .stage.gone { height: 0; border-bottom-width: 0; }
+  .bignotch { position: absolute; left: 50%; top: 0; transform: translateX(-50%); width: 264px; height: 62px; background: var(--isl); color: var(--isl-tx); display: flex; align-items: center; justify-content: space-between; padding: 0 22px 0 18px; box-shadow: 0 0 0 1px var(--isl-edge); z-index: 2; }
+  .bignotch.notch { border-radius: 0 0 24px 24px; top: 0; }
+  .bignotch.pill { border-radius: 99px; top: 14px; }
+  .bm { width: 50px; height: 50px; transition: transform .2s ease-out; }
+  .bm.empty { width: 0; }
+  .bt { font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; overflow: hidden; height: 30px; line-height: 30px; }
+  .bt span { display: block; }
+  .bpanel { position: absolute; left: 50%; transform: translateX(-50%); width: 300px; top: 70px; height: 0; background: var(--isl); border-radius: 16px; box-shadow: 0 0 0 1px var(--isl-edge); overflow: hidden; display: flex; align-items: center; justify-content: center; gap: 8px; z-index: 1; transition: height .22s cubic-bezier(.3,.7,.2,1), opacity .18s; opacity: 0; }
+  .bignotch.pill ~ .bpanel { top: 84px; }
+  .bpanel.open { height: 58px; opacity: 1; }
+  .dk { width: 32px; height: 32px; border-radius: 8px; background: rgba(244,237,228,.08); color: var(--isl-tx); display: grid; place-items: center; }
+  .dk svg { width: 18px; height: 18px; }
+  .cursor { position: absolute; left: 0; top: 0; width: 22px; height: 22px; z-index: 3; pointer-events: none; opacity: 0; }
+  .ring { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 2px solid var(--acc); border-radius: 50%; z-index: 3; pointer-events: none; opacity: 0; }
+  .stage-cap { position: absolute; left: 0; right: 0; bottom: 8px; text-align: center; font-size: 12px; color: var(--sec2); margin: 0; }
+  .minin { display: inline-flex; align-items: center; gap: 8px; background: var(--isl); color: var(--isl-tx); border-radius: 0 0 14px 14px; height: 34px; padding: 0 14px 0 10px; flex: none; margin-top: -20px; box-shadow: 0 0 0 1px var(--isl-edge); }
+  .minin .mm { width: 24px; height: 24px; }
+  .minin .cnt { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; overflow: hidden; height: 20px; line-height: 20px; }
+  .minin .cnt span { display: block; }
+
+  /* ---------- B: the mini monitor ---------- */
+  .split { display: grid; grid-template-columns: 232px 1fr; flex: 1; min-height: 0; }
+  .mon { background: var(--wall); position: relative; overflow: hidden; margin: 14px 0 14px 14px; border-radius: 10px; }
+  .mnotch { position: absolute; left: 50%; transform: translateX(-50%); top: 0; width: 150px; height: 30px; background: var(--isl); color: var(--isl-tx); display: flex; align-items: center; justify-content: space-between; padding: 0 12px 0 9px; box-shadow: 0 0 0 1px var(--isl-edge); z-index: 2; }
+  .mnotch.notch { border-radius: 0 0 12px 12px; top: 0; }
+  .mnotch.pill { border-radius: 99px; top: 8px; }
+  .mnotch .mm { width: 22px; height: 22px; }
+  .mnotch .clk { font-size: 12px; }
+  .mpanel { position: absolute; left: 12px; right: 12px; top: 36px; background: var(--isl); border-radius: 14px; box-shadow: 0 0 0 1px var(--isl-edge); padding: 10px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; align-content: start; transform-origin: top center; transition: transform .22s cubic-bezier(.3,.7,.2,1), opacity .18s; }
+  .mnotch.pill ~ .mpanel { top: 44px; }
+  .mpanel.shut { transform: scaleY(.2); opacity: 0; }
+  .mpanel .dk { width: 100%; height: 38px; }
+  .mdesc { position: absolute; left: 12px; right: 12px; bottom: 12px; background: rgba(23,18,15,.85); color: #F4EDE4; border-radius: 8px; padding: 8px 10px; font-size: 12.5px; line-height: 1.35; margin: 0; min-height: 52px; }
+  .mdesc b { display: block; font-weight: 500; }
+  .split .pane { padding: 18px 22px 6px 20px; }
+  .chips { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px; margin-bottom: 10px; }
+  .chips .feat { padding: 4px 8px 4px 4px; min-height: 40px; gap: 8px; }
+  .chips .fi { width: 28px; height: 28px; }
+  .chips .n { font-size: 14px; }
+  .split .opts.five { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .split .opts.two { grid-template-columns: minmax(0,1fr); }
+  .split .opts.two .opt { flex-direction: row; align-items: center; }
+  .split .opts.two .pic { width: 104px; flex: none; }
+
+  /* notes under the desk */
+  .notes { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px 32px; margin: 22px 0 8px; }
+  .notes h3 { font-size: 17px; margin: 0 0 4px; }
+  .notes h4 { font-size: 14px; margin: 14px 0 2px; }
+  .notes p, .notes li { color: var(--sec); margin: 0; }
+  .notes ul { margin: 4px 0 0; padding-left: 18px; }
+  .notes li { margin: 2px 0; }
+  .notes b { color: var(--text); font-weight: 500; }
+  .toast { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: var(--isl); color: var(--isl-tx); font-size: 13px; padding: 8px 14px; border-radius: 8px; max-width: calc(100% - 32px); text-align: center; margin: 0; box-shadow: 0 0 0 1px var(--isl-edge); }
+  .toast[hidden] { display: none; }
+  footer.page { color: var(--sec); font-size: 13px; padding: 16px 16px 40px; }
+
+  /* motion off: Windows "Animation effects" off, or prefers-reduced-motion */
+  html[data-motion="off"] *, html[data-motion="off"] *::after { transition: none !important; }
+
+  @media (max-width: 700px) {
+    .win { height: auto; min-height: 620px; }
+    .pane { padding: 18px 16px 6px; }
+    .foot { padding: 12px 16px 16px; flex-wrap: wrap; }
+    .opts.five { grid-template-columns: repeat(3, minmax(0,1fr)); }
+    .feats, .notes, .chips { grid-template-columns: minmax(0,1fr); }
+    .split { grid-template-columns: minmax(0,1fr); }
+    .mon { height: 220px; margin: 12px 12px 0; }
+    .bignotch { width: 220px; }
+    .sum { grid-template-columns: max-content 1fr; }
+  }
+</style>
+</head>
+<body>
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="i-calendar" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="3" y="5" width="18" height="16" rx="3"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></g><g fill="currentColor"><circle cx="8" cy="14" r="1.1"/><circle cx="12" cy="14" r="1.1"/><circle cx="16" cy="14" r="1.1"/></g></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><circle cx="12" cy="13" r="8"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 13V9M10 2.5h4M18.5 6l1.2-1.2"/></g></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 21h4"/></g></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><path d="M5 3.5h10l4 4V20.5H5z"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h10l4 4V20.5H5z"/><path d="M15 3.5v4h4M8 12h8M8 16h5"/></g></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><circle cx="6.5" cy="18" r="2.5"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/><path d="M9 9.5l11-2"/></g></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6M18.2 6.6a8 8 0 0 1 0 10.8"/></g></symbol>
+  <symbol id="i-clipboard" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="5" y="5" width="14" height="16" rx="3"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="9" y="3" width="6" height="4" rx="1.5"/><path d="M9 12h6M9 16h4"/></g></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><path d="M3 13l3.2-7.5h11.6L21 13v5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13l3.2-7.5h11.6L21 13v5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/><path d="M3 13h4.5l1.2 2.5h6.6l1.2-2.5H21"/></g></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4h7l4 4v12H7z"/><path d="M14 4v4h4"/></g></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/></g></symbol>
+  <symbol id="i-usb" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v5H9zM7 8h10v8a5 5 0 0 1-10 0z"/></g><g fill="currentColor"><circle cx="11" cy="5" r="1.1"/><circle cx="13" cy="5" r="1.1"/></g></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="3" y="5" width="18" height="14" rx="3"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10l3 2.5L7 15M12.5 15H17"/></g></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="4" y="4" width="7" height="7" rx="2"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></g></symbol>
+  <symbol id="i-layout" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><rect x="3" y="4.5" width="18" height="15" rx="3"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M12 4.5v15M3 12h18"/></g></symbol>
+  <symbol id="i-rec" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><circle cx="12" cy="12" r="9"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/></g><circle cx="12" cy="12" r="3.6" fill="currentColor"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><g fill="currentColor" fill-opacity=".38" stroke="none"><path d="M3 9h4l1.6-2.5h6.8L17 9h4v10H3z"/></g><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5h3l1.5-2.2h7L17 8.5h3a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.3"/></g></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></g></symbol>
+  <symbol id="l-cols2" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="14.25" height="18" rx="1.5"/><rect x="16.75" y="1" width="14.25" height="18" rx="1.5"/></g></symbol>
+  <symbol id="l-cols3" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="9" height="18" rx="1.5"/><rect x="11.5" y="1" width="9" height="18" rx="1.5"/><rect x="22" y="1" width="9" height="18" rx="1.5"/></g></symbol>
+  <symbol id="l-main2" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="19" height="18" rx="1.5"/><rect x="21.5" y="1" width="9.5" height="8.25" rx="1.5"/><rect x="21.5" y="10.75" width="9.5" height="8.25" rx="1.5"/></g></symbol>
+  <symbol id="l-grid4" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="14.25" height="8.25" rx="1.5"/><rect x="16.75" y="1" width="14.25" height="8.25" rx="1.5"/><rect x="1" y="10.75" width="14.25" height="8.25" rx="1.5"/><rect x="16.75" y="10.75" width="14.25" height="8.25" rx="1.5"/></g></symbol>
+  <symbol id="l-two-thirds" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="19" height="18" rx="1.5"/><rect x="21.5" y="1" width="9.5" height="18" rx="1.5"/></g></symbol>
+  <symbol id="l-main3" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="19" height="18" rx="1.5"/><rect x="21.5" y="1" width="9.5" height="5" rx="1.5"/><rect x="21.5" y="7.5" width="9.5" height="5" rx="1.5"/><rect x="21.5" y="14" width="9.5" height="5" rx="1.5"/></g></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></g></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></g></symbol>
+  <symbol id="l-top2" viewBox="0 0 32 20"><g fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1" width="30" height="8.25" rx="1.5"/><rect x="1" y="10.75" width="14.25" height="8.25" rx="1.5"/><rect x="16.75" y="10.75" width="14.25" height="8.25" rx="1.5"/></g></symbol>
+  <clipPath id="cat-headclip"><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z"/></clipPath>
+  <symbol id="cat-idle" viewBox="0 0 256 256"><g fill="none" stroke-linejoin="round" style="stroke:var(--rim)"><path d="M22 157L36 32.5L105 106Z" stroke-width="33"/><path d="M234 157L220 32.5L151 106Z" stroke-width="33"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" stroke-width="10"/></g><path d="M22 157L36 32.5L105 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earl);stroke:var(--earl)"/><path d="M234 157L220 32.5L151 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earr);stroke:var(--earr)"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" style="fill:var(--coat)"/><g clip-path="url(#cat-headclip)" style="opacity:var(--pa)"><circle cx="60" cy="118" r="62" fill="#E2683C"/><circle cx="214" cy="226" r="46" fill="#2B2420"/></g><rect x="78" y="147.5" width="26" height="46" rx="13" style="fill:var(--eye)"/><rect x="152" y="147.5" width="26" height="46" rx="13" style="fill:var(--eye)"/></symbol>
+  <symbol id="cat-happy" viewBox="0 0 256 256"><g fill="none" stroke-linejoin="round" style="stroke:var(--rim)"><path d="M22 157L36 32.5L105 106Z" stroke-width="33"/><path d="M234 157L220 32.5L151 106Z" stroke-width="33"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" stroke-width="10"/></g><path d="M22 157L36 32.5L105 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earl);stroke:var(--earl)"/><path d="M234 157L220 32.5L151 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earr);stroke:var(--earr)"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" style="fill:var(--coat)"/><g clip-path="url(#cat-headclip)" style="opacity:var(--pa)"><circle cx="60" cy="118" r="62" fill="#E2683C"/><circle cx="214" cy="226" r="46" fill="#2B2420"/></g><path d="M76 176Q91 150 106 176M150 176Q165 150 180 176" fill="none" stroke-width="14" stroke-linecap="round" style="stroke:var(--eye)"/></symbol>
+  <symbol id="cat-sleep" viewBox="0 0 256 256"><g fill="none" stroke-linejoin="round" style="stroke:var(--rim)"><path d="M22 157L36 32.5L105 106Z" stroke-width="33"/><path d="M234 157L220 32.5L151 106Z" stroke-width="33"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" stroke-width="10"/></g><path d="M22 157L36 32.5L105 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earl);stroke:var(--earl)"/><path d="M234 157L220 32.5L151 106Z" stroke-width="23" stroke-linejoin="round" style="fill:var(--earr);stroke:var(--earr)"/><path d="M13 216.5V175Q13 97 128 97Q243 97 243 175V216.5Q243 235 224.6 235H31.4Q13 235 13 216.5Z" style="fill:var(--coat)"/><g clip-path="url(#cat-headclip)" style="opacity:var(--pa)"><circle cx="60" cy="118" r="62" fill="#E2683C"/><circle cx="214" cy="226" r="46" fill="#2B2420"/></g><path d="M72 172Q91 192 110 172M146 172Q165 192 184 172" fill="none" stroke-width="14" stroke-linecap="round" style="stroke:var(--eye)"/></symbol>
+  <clipPath id="falk-clip"><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z"/></clipPath>
+  <symbol id="falk-idle" viewBox="0 0 256 256"><g transform="rotate(10 128 108)" style="fill:var(--fk-crest)"><ellipse cx="128" cy="104" rx="22" ry="16"/><path d="M112 108Q107.2 76.2 108 44Q84.8 77.6 112 108Z"/><path d="M122 104Q123.9 56.6 140 12Q98.8 51.7 122 104Z"/><path d="M132 104Q143.4 61 168 24Q120.1 50.5 132 104Z"/><path d="M142 108Q160.2 79.7 184 56Q144 66.7 142 108Z"/></g><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z" style="fill:var(--fk-body)"/><ellipse cx="128" cy="132" rx="88" ry="68" clip-path="url(#falk-clip)" style="fill:var(--fk-face)"/><circle cx="62" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><circle cx="194" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><g fill="#17120F"><rect x="84.8" y="140" width="22.4" height="40" rx="11.2"/><rect x="148.8" y="140" width="22.4" height="40" rx="11.2"/></g><path d="M117.6 176.8Q128 169.6 138.4 176.8Q137.6 193.6 128 199.2Q118.4 193.6 117.6 176.8Z" fill="#D9978F"/></symbol>
+  <symbol id="falk-happy" viewBox="0 0 256 256"><g transform="rotate(10 128 108)" style="fill:var(--fk-crest)"><ellipse cx="128" cy="104" rx="22" ry="16"/><path d="M112 108Q107.2 76.2 108 44Q84.8 77.6 112 108Z"/><path d="M122 104Q123.9 56.6 140 12Q98.8 51.7 122 104Z"/><path d="M132 104Q143.4 61 168 24Q120.1 50.5 132 104Z"/><path d="M142 108Q160.2 79.7 184 56Q144 66.7 142 108Z"/></g><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z" style="fill:var(--fk-body)"/><ellipse cx="128" cy="132" rx="88" ry="68" clip-path="url(#falk-clip)" style="fill:var(--fk-face)"/><circle cx="62" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><circle cx="194" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><path d="M80.8 167.2q15.2 -21.6 30.4 0M144.8 167.2q15.2 -21.6 30.4 0" fill="none" stroke="#17120F" stroke-width="9.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M117.6 176.8Q128 169.6 138.4 176.8Q137.6 193.6 128 199.2Q118.4 193.6 117.6 176.8Z" fill="#D9978F"/></symbol>
+  <symbol id="falk-sleep" viewBox="0 0 256 256"><g transform="rotate(10 128 108)" style="fill:var(--fk-crest)"><ellipse cx="128" cy="104" rx="22" ry="16"/><path d="M112 108Q107.2 76.2 108 44Q84.8 77.6 112 108Z"/><path d="M122 104Q123.9 56.6 140 12Q98.8 51.7 122 104Z"/><path d="M132 104Q143.4 61 168 24Q120.1 50.5 132 104Z"/><path d="M142 108Q160.2 79.7 184 56Q144 66.7 142 108Z"/></g><path d="M36 172Q36 88 128 88Q220 88 220 172Q220 228 128 228Q36 228 36 172Z" style="fill:var(--fk-body)"/><ellipse cx="128" cy="132" rx="88" ry="68" clip-path="url(#falk-clip)" style="fill:var(--fk-face)"/><circle cx="62" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><circle cx="194" cy="178" r="17.6" style="fill:var(--fk-cheek)"/><path d="M81.6 160q14.4 13.6 28.8 0M145.6 160q14.4 13.6 28.8 0" fill="none" stroke="#17120F" stroke-width="8.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M117.6 176.8Q128 169.6 138.4 176.8Q137.6 193.6 128 199.2Q118.4 193.6 117.6 176.8Z" fill="#D9978F"/></symbol>
+  <symbol id="octo-idle" viewBox="0 0 256 256"><path d="M76 168Q32 204 12 216q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M96 180Q60 228 38 230q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M116 184Q108 232 84 234q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M180 168Q224 204 244 216q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M160 180Q196 228 218 230q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M140 184Q148 232 172 234q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8" fill="none" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--oc-body)"/><g style="fill:color-mix(in srgb, var(--oc-body), #fff 55%)"><circle cx="34.9" cy="206.7" r="3.4"/><circle cx="21" cy="216.6" r="3.4"/><circle cx="60.6" cy="225.3" r="3.4"/><circle cx="47.4" cy="233.8" r="3.4"/><circle cx="102.4" cy="229.3" r="3.4"/><circle cx="93" cy="237.8" r="3.4"/><circle cx="221.1" cy="206.7" r="3.4"/><circle cx="235" cy="216.6" r="3.4"/><circle cx="195.4" cy="225.3" r="3.4"/><circle cx="208.6" cy="233.8" r="3.4"/><circle cx="153.6" cy="229.3" r="3.4"/><circle cx="163" cy="237.8" r="3.4"/></g><path d="M128 36C200 36 220 100 200 148Q188 180 160 184H96Q68 180 56 148C36 100 56 36 128 36Z" style="fill:var(--oc-body)"/><g style="fill:var(--oc-spot)"><circle cx="88" cy="80" r="8.8"/><circle cx="160" cy="60" r="6.4"/><circle cx="180" cy="96" r="5.2"/></g><g transform="translate(0 -12)"><g fill="#17120F"><rect x="84.8" y="140" width="22.4" height="40" rx="11.2"/><rect x="148.8" y="140" width="22.4" height="40" rx="11.2"/></g></g></symbol>
+  <symbol id="octo-happy" viewBox="0 0 256 256"><path d="M76 168Q32 204 12 216q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M96 180Q60 228 38 230q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M116 184Q108 232 84 234q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M180 168Q224 204 244 216q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M160 180Q196 228 218 230q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M140 184Q148 232 172 234q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8" fill="none" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--oc-body)"/><g style="fill:color-mix(in srgb, var(--oc-body), #fff 55%)"><circle cx="34.9" cy="206.7" r="3.4"/><circle cx="21" cy="216.6" r="3.4"/><circle cx="60.6" cy="225.3" r="3.4"/><circle cx="47.4" cy="233.8" r="3.4"/><circle cx="102.4" cy="229.3" r="3.4"/><circle cx="93" cy="237.8" r="3.4"/><circle cx="221.1" cy="206.7" r="3.4"/><circle cx="235" cy="216.6" r="3.4"/><circle cx="195.4" cy="225.3" r="3.4"/><circle cx="208.6" cy="233.8" r="3.4"/><circle cx="153.6" cy="229.3" r="3.4"/><circle cx="163" cy="237.8" r="3.4"/></g><path d="M128 36C200 36 220 100 200 148Q188 180 160 184H96Q68 180 56 148C36 100 56 36 128 36Z" style="fill:var(--oc-body)"/><g style="fill:var(--oc-spot)"><circle cx="88" cy="80" r="8.8"/><circle cx="160" cy="60" r="6.4"/><circle cx="180" cy="96" r="5.2"/></g><g transform="translate(0 -12)"><path d="M80.8 167.2q15.2 -21.6 30.4 0M144.8 167.2q15.2 -21.6 30.4 0" fill="none" stroke="#17120F" stroke-width="9.6" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+  <symbol id="octo-sleep" viewBox="0 0 256 256"><path d="M76 168Q32 204 12 216q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M96 180Q60 228 38 230q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8M116 184Q108 232 84 234q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M180 168Q224 204 244 216q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M160 180Q196 228 218 230q13.6 0.8 12.8 -12.8q-0.8 -9.6 -9.6 -8.8M140 184Q148 232 172 234q-13.6 0.8 -12.8 -12.8q-0.8 -9.6 9.6 -8.8" fill="none" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--oc-body)"/><g style="fill:color-mix(in srgb, var(--oc-body), #fff 55%)"><circle cx="34.9" cy="206.7" r="3.4"/><circle cx="21" cy="216.6" r="3.4"/><circle cx="60.6" cy="225.3" r="3.4"/><circle cx="47.4" cy="233.8" r="3.4"/><circle cx="102.4" cy="229.3" r="3.4"/><circle cx="93" cy="237.8" r="3.4"/><circle cx="221.1" cy="206.7" r="3.4"/><circle cx="235" cy="216.6" r="3.4"/><circle cx="195.4" cy="225.3" r="3.4"/><circle cx="208.6" cy="233.8" r="3.4"/><circle cx="153.6" cy="229.3" r="3.4"/><circle cx="163" cy="237.8" r="3.4"/></g><path d="M128 36C200 36 220 100 200 148Q188 180 160 184H96Q68 180 56 148C36 100 56 36 128 36Z" style="fill:var(--oc-body)"/><g style="fill:var(--oc-spot)"><circle cx="88" cy="80" r="8.8"/><circle cx="160" cy="60" r="6.4"/><circle cx="180" cy="96" r="5.2"/></g><g transform="translate(0 -12)"><path d="M81.6 160q14.4 13.6 28.8 0M145.6 160q14.4 13.6 28.8 0" fill="none" stroke="#17120F" stroke-width="8.8" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+  <clipPath id="corgi-clip"><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z"/></clipPath>
+  <symbol id="corgi-idle" viewBox="0 0 256 256" overflow="visible"><g class="cg-el"><path d="M40 152C28 112 32 60 48 38Q58 26 68.8 36.8C90 58 106 80 116 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-head);stroke:var(--cg-head)"/><path d="M54.4 130C46 104 47.2 70 55.2 56Q60 49.6 65.6 55.2C80 70 92 88 98.4 112Z" style="fill:var(--cg-inner)"/></g><g class="cg-er"><path d="M216 152C228 112 226.4 84 221.6 66.4L194.4 54.4C176 72 152 88 140 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-earr);stroke:var(--cg-earr)"/><path d="M201.6 130C210 104 210.4 86 208 74.4L194.4 68C182.4 82.4 165.6 94.4 157.6 112Z" style="fill:var(--cg-inr)"/><path d="M221.6 66.4L194.4 54.4C208 46.4 230 52 247.2 79.2Q253.6 90.4 244 93.6C236 93.6 229.6 80 221.6 66.4Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-fold);stroke:var(--cg-fold)"/></g><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z" style="fill:var(--cg-head)"/><g clip-path="url(#corgi-clip)" style="fill:var(--cg-patch);opacity:var(--cg-pa)"><ellipse cx="60" cy="132" rx="26" ry="18.4" transform="rotate(-20 60 132)"/><ellipse cx="196" cy="148" rx="14.4" ry="11.2"/><ellipse cx="178" cy="122" rx="9.6" ry="7.2"/></g><g style="fill:var(--cg-blush)"><ellipse cx="54.4" cy="196.8" rx="15.2" ry="9.6"/><ellipse cx="201.6" cy="196.8" rx="15.2" ry="9.6"/></g><g clip-path="url(#corgi-clip)" style="fill:var(--cg-white)"><path d="M116 104Q128 98.4 140 104L141.6 160Q136 178.4 128 178.4Q120 178.4 114.4 160Z"/><ellipse cx="128" cy="190.4" rx="20" ry="18"/><circle cx="100.8" cy="212" r="29.6"/><circle cx="155.2" cy="212" r="29.6"/><ellipse cx="128" cy="238" rx="68" ry="18"/></g><path d="M128 195.2V201.6M117.2 200.8Q122.6 208 128 201.6Q133.4 208 138.8 200.8" fill="none" stroke="#33231C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M118.8 184.8Q128 180.4 137.2 184.8Q138 192 128 196Q118 192 118.8 184.8Z" fill="#33231C"/><g fill="#17120F"><rect x="84.8" y="140" width="22.4" height="40" rx="11.2"/><rect x="148.8" y="140" width="22.4" height="40" rx="11.2"/></g></symbol>
+  <symbol id="corgi-happy" viewBox="0 0 256 256" overflow="visible"><g class="cg-el" transform="rotate(-6 76 124)"><path d="M40 152C28 112 32 60 48 38Q58 26 68.8 36.8C90 58 106 80 116 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-head);stroke:var(--cg-head)"/><path d="M54.4 130C46 104 47.2 70 55.2 56Q60 49.6 65.6 55.2C80 70 92 88 98.4 112Z" style="fill:var(--cg-inner)"/></g><g class="cg-er" transform="rotate(6 180 124)"><path d="M216 152C228 112 226.4 84 221.6 66.4L194.4 54.4C176 72 152 88 140 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-earr);stroke:var(--cg-earr)"/><path d="M201.6 130C210 104 210.4 86 208 74.4L194.4 68C182.4 82.4 165.6 94.4 157.6 112Z" style="fill:var(--cg-inr)"/><path d="M221.6 66.4L194.4 54.4C208 46.4 230 52 247.2 79.2Q253.6 90.4 244 93.6C236 93.6 229.6 80 221.6 66.4Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-fold);stroke:var(--cg-fold)"/></g><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z" style="fill:var(--cg-head)"/><g clip-path="url(#corgi-clip)" style="fill:var(--cg-patch);opacity:var(--cg-pa)"><ellipse cx="60" cy="132" rx="26" ry="18.4" transform="rotate(-20 60 132)"/><ellipse cx="196" cy="148" rx="14.4" ry="11.2"/><ellipse cx="178" cy="122" rx="9.6" ry="7.2"/></g><g style="fill:var(--cg-blush)"><ellipse cx="54.4" cy="196.8" rx="15.2" ry="9.6"/><ellipse cx="201.6" cy="196.8" rx="15.2" ry="9.6"/></g><g clip-path="url(#corgi-clip)" style="fill:var(--cg-white)"><path d="M116 104Q128 98.4 140 104L141.6 160Q136 178.4 128 178.4Q120 178.4 114.4 160Z"/><ellipse cx="128" cy="190.4" rx="20" ry="18"/><circle cx="100.8" cy="212" r="29.6"/><circle cx="155.2" cy="212" r="29.6"/><ellipse cx="128" cy="238" rx="68" ry="18"/></g><path d="M123.6 205.6Q128 204.4 132.4 205.6Q133.6 217.6 128 218.4Q122.4 217.6 123.6 205.6Z" fill="#E8818F"/><path d="M128 195.2V201.6M117.2 200.8Q122.6 208 128 201.6Q133.4 208 138.8 200.8" fill="none" stroke="#33231C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M118.8 184.8Q128 180.4 137.2 184.8Q138 192 128 196Q118 192 118.8 184.8Z" fill="#33231C"/><path d="M80.8 167.2q15.2 -21.6 30.4 0M144.8 167.2q15.2 -21.6 30.4 0" fill="none" stroke="#17120F" stroke-width="9.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="corgi-sleep" viewBox="0 0 256 256" overflow="visible"><g transform="translate(0 6)"><g class="cg-el" transform="rotate(-24 76 124)"><path d="M40 152C28 112 32 60 48 38Q58 26 68.8 36.8C90 58 106 80 116 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-head);stroke:var(--cg-head)"/><path d="M54.4 130C46 104 47.2 70 55.2 56Q60 49.6 65.6 55.2C80 70 92 88 98.4 112Z" style="fill:var(--cg-inner)"/></g><g class="cg-er" transform="rotate(24 180 124)"><path d="M216 152C228 112 226.4 84 221.6 66.4L194.4 54.4C176 72 152 88 140 112Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-earr);stroke:var(--cg-earr)"/><path d="M201.6 130C210 104 210.4 86 208 74.4L194.4 68C182.4 82.4 165.6 94.4 157.6 112Z" style="fill:var(--cg-inr)"/><path d="M221.6 66.4L194.4 54.4C208 46.4 230 52 247.2 79.2Q253.6 90.4 244 93.6C236 93.6 229.6 80 221.6 66.4Z" stroke-width="10" stroke-linejoin="round" style="fill:var(--cg-fold);stroke:var(--cg-fold)"/></g><path d="M28 176Q28 106 128 106Q228 106 228 176Q228 204 204 220Q176 234 128 234Q80 234 52 220Q28 204 28 176Z" style="fill:var(--cg-head)"/><g clip-path="url(#corgi-clip)" style="fill:var(--cg-patch);opacity:var(--cg-pa)"><ellipse cx="60" cy="132" rx="26" ry="18.4" transform="rotate(-20 60 132)"/><ellipse cx="196" cy="148" rx="14.4" ry="11.2"/><ellipse cx="178" cy="122" rx="9.6" ry="7.2"/></g><g style="fill:var(--cg-blush)"><ellipse cx="54.4" cy="196.8" rx="15.2" ry="9.6"/><ellipse cx="201.6" cy="196.8" rx="15.2" ry="9.6"/></g><g clip-path="url(#corgi-clip)" style="fill:var(--cg-white)"><path d="M116 104Q128 98.4 140 104L141.6 160Q136 178.4 128 178.4Q120 178.4 114.4 160Z"/><ellipse cx="128" cy="190.4" rx="20" ry="18"/><circle cx="100.8" cy="212" r="29.6"/><circle cx="155.2" cy="212" r="29.6"/><ellipse cx="128" cy="238" rx="68" ry="18"/></g><path d="M128 195.2V201.6M117.2 200.8Q122.6 208 128 201.6Q133.4 208 138.8 200.8" fill="none" stroke="#33231C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M118.8 184.8Q128 180.4 137.2 184.8Q138 192 128 196Q118 192 118.8 184.8Z" fill="#33231C"/><path d="M81.6 160q14.4 13.6 28.8 0M145.6 160q14.4 13.6 28.8 0" fill="none" stroke="#17120F" stroke-width="8.8" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+</svg>
+<svg class="sprite" aria-hidden="true" focusable="false"><symbol id="i-check" viewBox="0 0 14 14"><path d="M2.5 7.5l3 3 6-7"/></symbol>
+<symbol id="i-cursor" viewBox="0 0 22 22"><path d="M4 2.5v15.2l4.1-3.9 2.7 6.1 2.9-1.3-2.7-6h5.7z" fill="#FFFBF5" stroke="#17120F" stroke-width="1.4" stroke-linejoin="round"/></symbol></svg>
+
+<header class="page">
+  <h1>Setup Vale v2: tiga arah</h1>
+  <p class="lead">Mockup yang bisa diklik. Pilih arah, lalu klik pilihan di jendela. Notch di atas desktop ikut berubah seperti di Vale. Coba juga tema Gelap dan "Animasi Windows: Mati" untuk melihat versi tanpa gerak.</p>
+  <div class="ctl">
+    <div role="group" aria-label="Arah desain"><span class="grp-l">Arah</span>
+      <button class="pick" data-dir="A" aria-pressed="true">A. Panggung maskot (saran)</button>
+      <button class="pick" data-dir="B" aria-pressed="false">B. Monitor mini</button>
+      <button class="pick" data-dir="C" aria-pressed="false">C. Rapi dan halus</button>
+    </div>
+    <div role="group" aria-label="Tema"><span class="grp-l">Tema</span>
+      <button class="pick" data-theme="light" aria-pressed="true">Terang</button>
+      <button class="pick" data-theme="dark" aria-pressed="false">Gelap</button>
+    </div>
+    <div role="group" aria-label="Animasi Windows"><span class="grp-l">Animasi Windows</span>
+      <button class="pick" data-motion="on" aria-pressed="true">Nyala</button>
+      <button class="pick" data-motion="off" aria-pressed="false">Mati</button>
+    </div>
+    <div role="group" aria-label="Lompat ke layar"><span class="grp-l">Layar</span>
+      <button class="pick" data-go="0">Sambutan</button>
+      <button class="pick" data-go="1">Bentuk</button>
+      <button class="pick" data-go="2">Maskot</button>
+      <button class="pick" data-go="3">Fitur</button>
+      <button class="pick" data-go="4">Cara buka</button>
+      <button class="pick" data-go="5">Siap</button>
+      <button class="pick" id="replay">Putar lagi</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="desk">
+    <div class="notch-row"><div id="isl" class="isl notch" aria-label="Notch Vale"><span class="m" id="islM"></span><span class="clk">09.41</span></div></div>
+    <p class="notch-cap" id="notchCap"></p>
+    <section class="win" aria-labelledby="winTitle">
+      <div class="bar">
+        <b id="winTitle" data-t="win">Setup Vale</b>
+        <div class="bar-r">
+          <div class="seg" role="group" aria-label="Bahasa">
+            <button data-lang="id" aria-pressed="true">ID</button>
+            <button data-lang="en" aria-pressed="false">EN</button>
+          </div>
+          <button class="x" id="close" aria-label="Tutup">✕</button>
+        </div>
+      </div>
+      <div class="wmain" id="wmain"></div>
+    </section>
+    <p class="toast" id="toast" role="status" hidden></p>
+  </div>
+  <div class="notes" id="notes"></div>
+</main>
+
+<footer class="page">Gambar maskot di sini diambil dari situs Vale (sama dengan gambar di app). Gerak maskot di mockup hanya mendekati; di Vale gerakannya memakai animasi maskot yang sudah ada (sapa, lompat, merona, kibas telinga).</footer>
+
+<script>
+const T = {
+  id: {
+    win: "Setup Vale", hello: "Halo, ini Vale.", helloSub: "Vale tinggal di atas layar. Mau langsung pakai, atau atur dulu?",
+    defT: "Pakai setelan Vale", rec: "Disarankan", defD: "Notch, maskot kucing, panel terbuka saat kursor lewat. Bisa diubah kapan saja di Pengaturan.",
+    ownT: "Atur sendiri", ownD: "Pilih bentuk, maskot, fitur dan cara buka. 4 langkah singkat.",
+    stepOf: "Langkah {n} dari 4", back: "Kembali", next: "Lanjut", skip: "Pakai setelan Vale untuk sisanya",
+    shapeT: "Bentuk notch", shapeS: "Notch menempel di tepi atas layar. Pill melayang sedikit di bawahnya.",
+    notch: "Notch", notchD: "Menempel di atas", pill: "Pill", pillD: "Melayang",
+    mascT: "Teman di notch", mascS: "Maskot menemani di notch: berkedip, tidur, dan menyapa. Warna dan aksesorinya bisa diatur nanti.",
+    cat: "Kucing", falk: "Falk", oct: "Gurita", corgi: "Corgi", none: "Tanpa maskot",
+    featT: "Fitur yang dipakai", featS: "Pintasan selalu ada. Yang dicentang tampil di panel, yang lain bisa dinyalakan nanti di Pengaturan → Panel.",
+    often: "Sering dipakai", more: "Lainnya",
+    openT: "Cara membuka panel", openS: "Panel berisi fitur yang kamu pilih. Pilih cara membukanya.",
+    hover: "Hover", hoverD: "Terbuka saat kursor di atas notch, tertutup saat kursor pergi.",
+    stay: "Hover & tetap", stayD: "Terbuka saat kursor lewat, tetap terbuka sampai kamu klik di luar.",
+    click: "Klik", clickD: "Terbuka saat notch diklik, tertutup saat klik di luar.",
+    doneT: "Vale siap dipakai", doneS: "Ini setelanmu. Semuanya bisa diubah lagi kapan saja.",
+    sShape: "Bentuk", sMasc: "Maskot", sFeat: "Fitur", sOpen: "Cara buka", sLang: "Bahasa", feats: "{n} fitur di panel", featsShort: "{n} fitur",
+    tip1hover: "Arahkan kursor ke notch di atas layar untuk membuka panel.",
+    tip1click: "Klik notch di atas layar untuk membuka panel.",
+    tip2: "Klik kanan ikon Vale di tray untuk membuka Pengaturan.",
+    tip3: "Mau ubah lagi? Pilih \"Setup ulang\" di menu tray, atau Pengaturan → Umum.",
+    tip4: "Setelah ini Windows meminta izin notifikasi. Izinkan supaya notifikasi muncul di notch.",
+    start: "Mulai pakai Vale", change: "Ubah pilihan",
+    cap: "Notch kamu", closed: "Ditutup: pilihan kembali seperti saat setup dibuka.", started: "Selesai. Jendela setup tertutup.",
+    langName: "Indonesia", lookUp: "Notch aslinya di atas layar ikut berubah.",
+    F: { pintasan: ["Pintasan", "Tombol cepat ke semua fitur"],
+      kalender: ["Kalender", "Jadwal hari ini dan minggu ini"], pengingat: ["Pengingat", "Muncul di notch saat waktunya"],
+      catatan: ["Catatan", "Tulis cepat, bisa ditempel"], pomodoro: ["Pomodoro", "Timer fokus dan istirahat"],
+      musik: ["Musik", "Lagu yang diputar, dengan lirik"], clipboard: ["Clipboard", "Riwayat yang kamu salin"],
+      notifikasi: ["Notifikasi", "Riwayat notifikasi Windows"], rak: ["Rak berkas", "Tempat menaruh file sebentar"],
+      rekam: ["Rekam", "Rekam rapat dan layar"], mixer: ["Mixer", "Volume tiap aplikasi"],
+      sistem: ["Sistem", "CPU, RAM dan disk"], perangkat: ["Perangkat", "Flashdisk dan disk eksternal"],
+      cli: ["CLI", "Terminal kecil di notch"], susun: ["Susun", "Atur posisi jendela"] }
+  },
+  en: {
+    win: "Vale setup", hello: "Hi, this is Vale.", helloSub: "Vale lives at the top of your screen. Start right away, or set it up first?",
+    defT: "Use Vale's setup", rec: "Recommended", defD: "A notch, the cat mascot, the panel opens when the pointer passes. Change anything later in Settings.",
+    ownT: "Set it up myself", ownD: "Pick the shape, mascot, features and how it opens. 4 short steps.",
+    stepOf: "Step {n} of 4", back: "Back", next: "Next", skip: "Use Vale's setup for the rest",
+    shapeT: "Notch shape", shapeS: "A notch hangs from the top edge. A pill floats just below it.",
+    notch: "Notch", notchD: "Hangs from the top", pill: "Pill", pillD: "Floats",
+    mascT: "A friend in the notch", mascS: "The mascot keeps you company: it blinks, sleeps and greets you. Colours and accessories can be set later.",
+    cat: "Cat", falk: "Cockatiel", oct: "Octopus", corgi: "Corgi", none: "No mascot",
+    featT: "Features you use", featS: "Shortcuts is always there. Ticked ones show on the panel; turn the rest on later in Settings → Panel.",
+    often: "Most used", more: "More",
+    openT: "How the panel opens", openS: "The panel holds the features you picked. Choose how it opens.",
+    hover: "Hover", hoverD: "Opens while the pointer is on the notch, closes when it leaves.",
+    stay: "Hover & stay", stayD: "Opens when the pointer passes, stays until you click outside.",
+    click: "Click", clickD: "Opens when you click the notch, closes on a click outside.",
+    doneT: "Vale is ready", doneS: "Here is your setup. You can change all of it any time.",
+    sShape: "Shape", sMasc: "Mascot", sFeat: "Features", sOpen: "Opens by", sLang: "Language", feats: "{n} features on the panel", featsShort: "{n} features",
+    tip1hover: "Move the pointer to the notch at the top of the screen to open the panel.",
+    tip1click: "Click the notch at the top of the screen to open the panel.",
+    tip2: "Right-click Vale's tray icon to open Settings.",
+    tip3: "Want to change it? Pick \"Run setup again\" in the tray menu, or Settings → General.",
+    tip4: "Next, Windows asks for access to notifications. Allow it so they show in the notch.",
+    start: "Start using Vale", change: "Change choices",
+    cap: "Your notch", closed: "Closed: your choices went back to how they were.", started: "Done. The setup window closed.",
+    langName: "English", lookUp: "The real notch at the top of the screen changes too.",
+    F: { pintasan: ["Shortcuts", "Quick buttons to every feature"],
+      kalender: ["Calendar", "Today's and this week's events"], pengingat: ["Reminders", "Show in the notch when due"],
+      catatan: ["Notes", "Quick notes, can stick"], pomodoro: ["Pomodoro", "Focus and break timer"],
+      musik: ["Music", "What's playing, with lyrics"], clipboard: ["Clipboard", "History of what you copy"],
+      notifikasi: ["Notifications", "Windows notification history"], rak: ["File shelf", "A place to park files"],
+      rekam: ["Record", "Record meetings and the screen"], mixer: ["Mixer", "Volume per app"],
+      sistem: ["System", "CPU, RAM and disk"], perangkat: ["Devices", "Flash drives, external disks"],
+      cli: ["CLI", "A small terminal in the notch"], susun: ["Arrange", "Arrange your windows"] }
+  }
+};
+const OFTEN = ["kalender","pengingat","catatan","pomodoro","musik","clipboard","notifikasi","rak"];
+const MORE = ["rekam","mixer","sistem","perangkat","cli","susun"];
+const ICON = { pintasan:"i-grid", kalender:"i-calendar", pengingat:"i-bell", catatan:"i-note", pomodoro:"i-timer", musik:"i-music",
+  clipboard:"i-clipboard", notifikasi:"i-inbox", rak:"i-file", rekam:"i-rec", mixer:"i-volume", sistem:"i-chip", perangkat:"i-usb", cli:"i-terminal", susun:"i-layout" };
+const MASCOTS = [["cat","cat"],["falk","falk"],["octopus","oct"],["corgi","corgi"],["none","none"]];
+const ART = { cat: "cat", falk: "falk", octopus: "octo", corgi: "corgi" };
+const VALE = () => ({ shape: "notch", mascot: "cat", feats: new Set(OFTEN), open: "hover" });
+
+let dir = "A", lang = "id", step = 0, s = VALE(), motion = !matchMedia("(prefers-reduced-motion: reduce)").matches, run = 0;
+const t = k => T[lang][k];
+const $ = (q, el = document) => el.querySelector(q);
+const ico = k => `<svg aria-hidden="true" focusable="false"><use href="#${ICON[k]}"/></svg>`;
+const art = (m, mood = "idle") => m === "none" ? "" : `<svg viewBox="0 0 256 256" aria-hidden="true" focusable="false"><use href="#${ART[m]}-${mood}"/></svg>`;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const count = () => s.feats.size + 1;
+const sorted = () => ["pintasan", ...OFTEN.concat(MORE).filter(k => s.feats.has(k))];
+
+/* ---------- mascot motion: the reactions Vale's notch already has ---------- */
+// Durations from src/ui/robot.rs: bounce 2 x 260 ms, falk hop 400, octopus flush 700, corgi ear flap 600, greeting wave 900.
+const MOVES = {
+  bounce: [[{transform:"translateY(0)"},{transform:"translateY(-14%)",offset:.25},{transform:"translateY(0)",offset:.5},{transform:"translateY(-7%)",offset:.75},{transform:"translateY(0)"}], 520],
+  hop:    [[{transform:"translateY(0)"},{transform:"translateY(-20%)",offset:.45,easing:"ease-in"},{transform:"translateY(0)"}], 400],
+  flush:  [[{filter:"brightness(1) saturate(1)",transform:"scale(1)"},{filter:"brightness(1.22) saturate(1.35)",transform:"scale(1.06)",offset:.4},{filter:"brightness(1) saturate(1)",transform:"scale(1)"}], 700],
+  flap:   [[{transform:"rotate(0)"},{transform:"rotate(-5deg)"},{transform:"rotate(4deg)"},{transform:"rotate(-4deg)"},{transform:"rotate(3deg)"},{transform:"rotate(0)"}], 600],
+  wave:   [[{transform:"rotate(0)"},{transform:"rotate(-9deg)"},{transform:"rotate(8deg)"},{transform:"rotate(-8deg)"},{transform:"rotate(7deg)"},{transform:"rotate(-5deg)"},{transform:"rotate(0)"}], 900],
+  nod:    [[{transform:"translateY(0) scaleY(1)"},{transform:"translateY(5%) scaleY(.93)",offset:.4},{transform:"translateY(0) scaleY(1)"}], 260],
+};
+const PICK = { cat: "bounce", falk: "hop", octopus: "flush", corgi: "flap" };
+function react(holder, m, kind, mood = "happy", hold = 1400) {
+  if (!holder || m === "none") return;
+  holder.innerHTML = art(m, mood);
+  clearTimeout(holder._t);
+  holder._t = setTimeout(() => { holder.innerHTML = art(m, "idle"); }, hold);
+  if (!motion || !kind) return;   // motion off: the face changes, nothing moves
+  const [frames, ms] = MOVES[kind], g = holder.firstElementChild;
+  if (!g) return;
+  g.style.transformOrigin = "50% 100%";
+  g.animate(frames, { duration: ms, easing: "ease-in-out" });
+}
+function enter(el, fwd = true) {
+  if (!motion || !el) return;
+  el.animate([{ opacity: 0, transform: `translateX(${fwd ? 24 : -24}px)` }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(.3,.7,.2,1)" });
+}
+function roll(el, text, up = true) {
+  if (!el) return;
+  el.innerHTML = `<span>${text}</span>`;
+  if (motion) el.firstElementChild.animate([{ transform: `translateY(${up ? 70 : -70}%)`, opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 160, easing: "ease-out" });
+}
+function stagger(nodes) {
+  if (!motion) return;
+  [...nodes].forEach((n, i) => n.animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], { duration: 200, delay: 60 + i * 45, easing: "ease-out", fill: "backwards" }));
+}
+
+/* ---------- shared screen bodies ---------- */
+function header(title, sub, extra = "") {
+  return `<div class="hdr-row"><div><p class="step-no">${t("stepOf").replace("{n}", step)}</p><h2>${t(title)}</h2></div>${extra}</div><p class="sub">${t(sub)}</p>`;
+}
+function welcome() {
+  return `<h2 class="hello">${t("hello")}</h2><p class="sub">${t("helloSub")}</p>
+    <div class="choices">
+      <button class="choice rec" data-act="vale"><strong>${t("defT")}<span class="tag">${t("rec")}</span></strong><span class="d">${t("defD")}</span><span class="go" aria-hidden="true">›</span></button>
+      <button class="choice" data-act="own"><strong>${t("ownT")}</strong><span class="d">${t("ownD")}</span><span class="go" aria-hidden="true">›</span></button>
+    </div>`;
+}
+const shapeOpts = () => `<div class="opts two" role="radiogroup" aria-label="${t("shapeT")}">
+  ${["notch","pill"].map(k => `<button class="opt" role="radio" aria-checked="${s.shape===k}" data-shape="${k}"><span class="pic"><span class="mini ${k}"></span></span><span><span class="n" style="display:block">${t(k)}</span><span class="d">${t(k+"D")}</span></span></button>`).join("")}</div>`;
+const mascotOpts = () => `<div class="opts five" role="radiogroup" aria-label="${t("mascT")}">
+  ${MASCOTS.map(([k,l]) => `<button class="opt" role="radio" aria-checked="${s.mascot===k}" data-mascot="${k}"><span class="mface" data-face="${k}">${k==="none" ? '<span class="none"></span>' : art(k)}</span><span class="n">${t(l)}</span></button>`).join("")}</div>`;
+function featItem(k, withDesc = true) {
+  const F = T[lang].F;
+  return `<button class="feat" role="checkbox" aria-checked="${s.feats.has(k)}" data-feat="${k}"><span class="fi">${ico(k)}</span><span class="tx"><span class="n">${F[k][0]}</span>${withDesc ? `<span class="d">${F[k][1]}</span>` : ""}</span><span class="box" aria-hidden="true"><svg viewBox="0 0 14 14"><use href="#i-check"/></svg></span></button>`;
+}
+const openOpts = () => `<div class="opts" role="radiogroup" aria-label="${t("openT")}">
+  ${["hover","stay","click"].map(k => `<button class="opt row-opt" role="radio" aria-checked="${s.open===k}" data-open="${k}"><span class="radio" aria-hidden="true"></span><span><span class="n" style="display:block">${t(k)}</span><span class="d">${t(k+"D")}</span></span></button>`).join("")}</div>`;
+function done() {
+  const mName = t(MASCOTS.find(m => m[0]===s.mascot)[1]);
+  return `<h2>${t("doneT")}</h2><p class="sub">${t("doneS")}</p>
+    <dl class="sum">
+      <dt>${t("sShape")}</dt><dd>${t(s.shape)}</dd><dt>${t("sMasc")}</dt><dd>${mName}</dd>
+      <dt>${t("sOpen")}</dt><dd>${t(s.open)}</dd><dt>${t("sLang")}</dt><dd>${t("langName")}</dd>
+      <dt>${t("sFeat")}</dt><dd>${t("feats").replace("{n}", count())}</dd>
+    </dl>
+    <ul class="tips">
+      <li><span class="ic" aria-hidden="true">1</span><span>${s.open==="click"?t("tip1click"):t("tip1hover")}</span></li>
+      <li><span class="ic" aria-hidden="true">2</span><span>${t("tip2")}</span></li>
+      <li><span class="ic" aria-hidden="true">3</span><span>${t("tip3")}</span></li>
+      <li><span class="ic" aria-hidden="true">4</span><span>${t("tip4")}</span></li>
+    </ul>`;
+}
+function foot() {
+  if (step === 0) return "";
+  if (step === 5) return `<div class="foot"><span></span><div class="r"><button class="btn ghost" data-act="change">${t("change")}</button><button class="btn pri" data-act="start">${t("start")}</button></div></div>`;
+  return `<div class="foot"><div class="prog" aria-hidden="true">${[1,2,3,4].map(i => `<i class="${i===step?"on":i<step?"done":""}"></i>`).join("")}</div>
+    <div class="r"><button class="btn link" data-act="skip">${t("skip")}</button><button class="btn ghost" data-act="back">${t("back")}</button><button class="btn pri" data-act="next">${t("next")}</button></div></div>`;
+}
+function body(opts = {}) {
+  const fd = opts.featDesc !== false;
+  switch (step) {
+    case 0: return welcome();
+    case 1: return header("shapeT","shapeS") + shapeOpts();
+    case 2: return header("mascT","mascS") + mascotOpts();
+    case 3: return header("featT","featS", opts.featExtra || "") + (opts.chips
+      ? `<p class="grp">${t("often")}</p><div class="chips">${OFTEN.map(k => featItem(k,false)).join("")}</div><p class="grp">${t("more")}</p><div class="chips">${MORE.map(k => featItem(k,false)).join("")}</div>`
+      : `<p class="grp">${t("often")}</p><div class="feats">${OFTEN.map(k => featItem(k,fd)).join("")}</div><p class="grp">${t("more")}</p><div class="feats">${MORE.map(k => featItem(k,fd)).join("")}</div>`);
+    case 4: return header("openT","openS") + openOpts();
+    default: return done();
+  }
+}
+
+/* ---------- A: the stage ---------- */
+const STAGE = ["", "", "", "gone", "", ""];
+function stageHTML() {
+  const txt = step === 3 ? t("featsShort").replace("{n}", count()) : "09.41";
+  return `<div class="stage ${STAGE[step]}" id="stage" aria-hidden="true">
+    <div class="bignotch ${s.shape}" id="bign"><span class="bm ${s.mascot==="none"?"empty":""}" id="bm">${art(s.mascot)}</span><span class="bt" id="bt"><span>${txt}</span></span></div>
+    <div class="bpanel ${step === 5 ? "open" : ""}" id="bpanel">${sorted().slice(0,7).map(k => `<span class="dk">${ico(k)}</span>`).join("")}</div>
+    <svg class="cursor" id="cur" viewBox="0 0 22 22"><use href="#i-cursor"/></svg><span class="ring" id="ring"></span>
+    ${step===1 || step===2 ? `<p class="stage-cap">${t("lookUp")}</p>` : ""}
+  </div>`;
+}
+function renderA(fwd) {
+  const mini = `<span class="minin" aria-hidden="true"><span class="mm" id="mm">${art(s.mascot)}</span><span class="cnt" id="cnt"><span>${t("featsShort").replace("{n}", count())}</span></span></span>`;
+  const prev = $("#stage");
+  const prevClass = prev ? prev.className : null;
+  $("#wmain").innerHTML = stageHTML() + `<div class="content"><div class="pane ${step === 3 ? "dense" : ""}" id="pane">${body({ featExtra: mini })}</div></div>` + foot();
+  const st = $("#stage");
+  if (prevClass && motion) { st.className = prevClass; st.offsetHeight; st.className = "stage " + STAGE[step]; }
+  enter($("#pane"), fwd);
+  const id = ++run;
+  setTimeout(() => {
+    if (id !== run) return;
+    if (step === 0) react($("#bm"), s.mascot, s.mascot === "cat" ? "bounce" : "wave", "happy", 1500);
+    if (step === 4) demo(id);
+    if (step === 5) { react($("#bm"), s.mascot, PICK[s.mascot], "happy", 2400); stagger($("#pane").querySelectorAll(".sum, .tips li")); }
+  }, motion ? 240 : 0);
+}
+// the open-mode demo: a pointer shows what Hover, Hover & stay and Click do
+async function demo(id) {
+  const st = $("#stage"), cur = $("#cur"), ring = $("#ring"), pan = $("#bpanel");
+  if (!st) return;
+  pan.classList.remove("open");
+  if (!motion) { pan.classList.add("open"); cur.style.opacity = 0; return; }   // motion off: a still picture, panel open
+  const W = st.clientWidth, nx = W / 2 + 40, ny = 34;
+  const at = (x, y) => { cur.style.transform = `translate(${x}px, ${y}px)`; };
+  const glide = async (x0, y0, x1, y1, ms) => { await cur.animate([{ transform: `translate(${x0}px,${y0}px)` }, { transform: `translate(${x1}px,${y1}px)` }], { duration: ms, easing: "cubic-bezier(.4,0,.2,1)" }).finished; at(x1, y1); };
+  const click = (x, y) => { ring.style.left = x + 4 + "px"; ring.style.top = y + 4 + "px"; ring.animate([{ opacity: .9, transform: "scale(.4)" }, { opacity: 0, transform: "scale(1.2)" }], { duration: 320, easing: "ease-out" }); };
+  const alive = () => id === run && step === 4;
+  cur.style.opacity = 1; at(W - 60, 120);
+  await glide(W - 60, 120, nx, ny, 520); if (!alive()) return;
+  if (s.open === "click") { await sleep(180); click(nx, ny); }
+  await sleep(s.open === "click" ? 120 : 60); if (!alive()) return;
+  pan.classList.add("open");
+  await sleep(700); if (!alive()) return;
+  await glide(nx, ny, W - 110, 128, 420); if (!alive()) return;
+  if (s.open === "hover") { pan.classList.remove("open"); }
+  else { await sleep(420); if (!alive()) return; click(W - 110, 128); await sleep(80); pan.classList.remove("open"); }
+  await sleep(500); if (!alive()) return;
+  cur.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200 }).finished.then(() => { if (alive()) cur.style.opacity = 0; });
+}
+
+/* ---------- B: the mini monitor ---------- */
+function monHTML() {
+  const panelShut = step === 1 || step === 2;
+  return `<div class="mon" aria-hidden="true">
+    <div class="mnotch ${s.shape}" id="mn"><span class="mm" id="mnm">${art(s.mascot)}</span><span class="clk">09.41</span></div>
+    <div class="mpanel ${panelShut ? "shut" : ""}" id="mpanel">${sorted().map(k => `<span class="dk" data-k="${k}">${ico(k)}</span>`).join("")}</div>
+    <svg class="cursor" id="cur" viewBox="0 0 22 22"><use href="#i-cursor"/></svg><span class="ring" id="ring"></span>
+    <p class="mdesc" id="mdesc">${step === 3 ? descText("kalender") : step === 0 || step === 5 ? `<b>${t("feats").replace("{n}", count())}</b>${t(s.open + "D")}` : ""}</p>
+  </div>`;
+}
+const descText = k => `<b>${T[lang].F[k][0]}</b>${T[lang].F[k][1]}`;
+function renderB(fwd) {
+  $("#wmain").innerHTML = `<div class="split">${monHTML()}<div class="content"><div class="pane ${step === 3 ? "dense" : ""}" id="pane">${body({ chips: true })}</div></div></div>` + foot();
+  if (step === 1 || step === 2) $("#mdesc").style.display = "none";
+  enter($("#pane"), fwd);
+  const id = ++run;
+  setTimeout(() => {
+    if (id !== run) return;
+    if (step === 0) react($("#mnm"), s.mascot, s.mascot === "cat" ? "bounce" : "wave", "happy", 1500);
+    if (step === 5) { react($("#mnm"), s.mascot, PICK[s.mascot], "happy", 2400); stagger($("#pane").querySelectorAll(".sum, .tips li")); }
+    if (step === 4) demoB(id);
+  }, motion ? 240 : 0);
+}
+async function demoB(id) {
+  const mon = $(".mon"), cur = $("#cur"), ring = $("#ring"), pan = $("#mpanel");
+  pan.classList.add("shut");
+  $("#mdesc").innerHTML = `<b>${t(s.open)}</b>${t(s.open + "D")}`;
+  if (!motion) { pan.classList.remove("shut"); return; }
+  const W = mon.clientWidth, nx = W / 2 + 26, ny = 14;
+  const glide = async (x0, y0, x1, y1, ms) => { await cur.animate([{ transform: `translate(${x0}px,${y0}px)` }, { transform: `translate(${x1}px,${y1}px)` }], { duration: ms, easing: "cubic-bezier(.4,0,.2,1)" }).finished; cur.style.transform = `translate(${x1}px,${y1}px)`; };
+  const click = (x, y) => { ring.style.left = x + 4 + "px"; ring.style.top = y + 4 + "px"; ring.animate([{ opacity: .9, transform: "scale(.4)" }, { opacity: 0, transform: "scale(1.2)" }], { duration: 320 }); };
+  const alive = () => id === run && step === 4;
+  cur.style.opacity = 1;
+  await glide(W - 40, 250, nx, ny, 520); if (!alive()) return;
+  if (s.open === "click") { await sleep(180); click(nx, ny); }
+  await sleep(80); pan.classList.remove("shut");
+  await sleep(700); if (!alive()) return;
+  await glide(nx, ny, W - 50, 240, 420); if (!alive()) return;
+  if (s.open !== "hover") { await sleep(420); click(W - 50, 240); await sleep(80); }
+  if (!alive()) return;
+  pan.classList.add("shut");
+  await sleep(500); if (alive()) cur.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200 }).finished.then(() => { if (alive()) cur.style.opacity = 0; });
+}
+
+/* ---------- C: the current layout, with motion ---------- */
+function renderC(fwd) {
+  $("#wmain").innerHTML = `<div class="content"><div class="pane ${step === 3 ? "dense" : ""}" id="pane">${body()}</div></div>` + foot();
+  enter($("#pane"), fwd);
+  const id = ++run;
+  if (step === 5) stagger($("#pane").querySelectorAll(".sum, .tips li"));
+  if (step === 2) setTimeout(() => { if (id === run) react($(`[data-face="${s.mascot}"]`), s.mascot, PICK[s.mascot]); }, motion ? 240 : 0);
+}
+
+/* ---------- the real notch on the desk ---------- */
+function syncIsland() {
+  $("#isl").className = "isl " + s.shape;
+  $("#islM").innerHTML = art(s.mascot);
+  $("#islM").style.display = s.mascot === "none" ? "none" : "";
+  $("#notchCap").textContent = t("cap");
+}
+
+function render(fwd = true) {
+  ({ A: renderA, B: renderB, C: renderC })[dir](fwd);
+  syncIsland();
+  document.querySelectorAll("[data-t]").forEach(n => n.textContent = t(n.dataset.t));
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-go]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.go === step));
+  renderNotes();
+}
+
+/* a choice changes in place: no re-render, so focus and motion stay */
+function choose(d, b) {
+  if (d.shape) {
+    s.shape = d.shape;
+    document.querySelectorAll("[data-shape]").forEach(x => x.setAttribute("aria-checked", x.dataset.shape === s.shape));
+    for (const id of ["#bign", "#mn"]) { const n = $(id); if (n) n.className = n.className.replace(/\b(notch|pill)\b/, s.shape); }
+  }
+  if (d.mascot) {
+    s.mascot = d.mascot;
+    document.querySelectorAll("[data-mascot]").forEach(x => x.setAttribute("aria-checked", x.dataset.mascot === s.mascot));
+    const h = $("#bm") || $("#mnm");
+    if (h) {
+      h.classList.toggle("empty", s.mascot === "none");
+      if (s.mascot === "none") h.innerHTML = "";
+      else if (motion) { h.innerHTML = art(s.mascot); h.firstElementChild.animate([{ transform: "translateY(60%) scale(.6)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 220, easing: "cubic-bezier(.3,1.4,.5,1)" }); setTimeout(() => react(h, s.mascot, PICK[s.mascot]), 200); }
+      else react(h, s.mascot, null);
+    }
+    if (dir === "C") react($(`[data-face="${s.mascot}"]`), s.mascot, PICK[s.mascot]);
+  }
+  if (d.open) {
+    s.open = d.open;
+    document.querySelectorAll("[data-open]").forEach(x => x.setAttribute("aria-checked", x.dataset.open === s.open));
+    const id = ++run; dir === "A" ? demo(id) : dir === "B" ? demoB(id) : 0;
+  }
+  if (d.feat) {
+    const on = !s.feats.has(d.feat);
+    on ? s.feats.add(d.feat) : s.feats.delete(d.feat);
+    b.setAttribute("aria-checked", on);
+    if (motion) b.querySelector(".box").animate([{ transform: "scale(.82)" }, { transform: "scale(1)" }], { duration: 140, easing: "ease-out" });
+    roll($("#cnt"), t("featsShort").replace("{n}", count()), on);
+    if ($("#mm")) react($("#mm"), s.mascot, "nod", on ? "happy" : "idle", 700);
+    if (dir === "B") {   // the panel in the mini monitor gains or loses the icon
+      const pan = $("#mpanel");
+      if (on) {
+        pan.innerHTML = sorted().map(k => `<span class="dk" data-k="${k}">${ico(k)}</span>`).join("");
+        const n = pan.querySelector(`[data-k="${d.feat}"]`);
+        if (motion && n) n.animate([{ transform: "scale(.4)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 180, easing: "cubic-bezier(.3,1.4,.5,1)" });
+      } else {
+        const n = pan.querySelector(`[data-k="${d.feat}"]`);
+        const drop = () => { pan.innerHTML = sorted().map(k => `<span class="dk" data-k="${k}">${ico(k)}</span>`).join(""); };
+        if (motion && n) n.animate([{ transform: "none", opacity: 1 }, { transform: "scale(.4)", opacity: 0 }], { duration: 140 }).finished.then(drop); else drop();
+      }
+      $("#mdesc").innerHTML = descText(d.feat);
+    }
+  }
+  syncIsland();
+}
+
+function toast(msg) {
+  const el = $("#toast");
+  el.textContent = msg; el.hidden = false;
+  clearTimeout(toast.h); toast.h = setTimeout(() => el.hidden = true, 2600);
+}
+const focusFirst = () => $("#wmain button:not([disabled])")?.focus({ preventScroll: true });
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const d = b.dataset;
+  if (d.dir) { dir = d.dir; document.querySelectorAll("[data-dir]").forEach(x => x.setAttribute("aria-pressed", x.dataset.dir === dir)); render(); return; }
+  if (d.theme && b.classList.contains("pick")) { document.documentElement.dataset.theme = d.theme; document.querySelectorAll(".pick[data-theme]").forEach(x => x.setAttribute("aria-pressed", x.dataset.theme === d.theme)); return; }
+  if (d.motion) { motion = d.motion === "on"; document.documentElement.dataset.motion = d.motion; document.querySelectorAll("[data-motion]").forEach(x => x.setAttribute("aria-pressed", x.dataset.motion === d.motion)); render(); return; }
+  if (b.id === "replay") { render(); return; }
+  if (d.lang) { lang = d.lang; document.querySelectorAll("[data-lang]").forEach(x => x.setAttribute("aria-pressed", x.dataset.lang === lang)); render(); return; }
+  if (d.go) { const f = +d.go >= step; step = +d.go; render(f); return; }
+  if (b.id === "close") { s = VALE(); step = 0; render(false); toast(t("closed")); return; }
+  if (d.shape || d.mascot || d.open || d.feat) {
+    choose(d, b);
+    if (d.shape && dir === "A" && motion) $("#bign")?.animate([{ transform: "translateX(-50%) scale(1)" }, { transform: "translateX(-50%) scale(1.03)" }, { transform: "translateX(-50%) scale(1)" }], { duration: 260 });
+    return;
+  }
+  const from = step;
+  switch (d.act) {
+    case "vale": s = VALE(); step = 5; break;
+    case "own": step = 1; break;
+    case "next": step++; break;
+    case "back": step--; break;
+    case "skip": step = 5; break;
+    case "change": step = 1; break;
+    case "start": toast(t("started")); step = 0; s = VALE(); break;
+    default: return;
+  }
+  render(step >= from || d.act === "start");
+  focusFirst();
+});
+
+/* A: the mascot looks toward the choice under the pointer or focus */
+function look(target) {
+  const h = $("#bm") || $("#mm"); if (!h || dir !== "A") return;
+  if (!target) { h.style.transform = ""; return; }
+  const r = target.getBoundingClientRect(), hr = h.getBoundingClientRect();
+  const dx = Math.max(-1, Math.min(1, (r.left + r.width / 2 - (hr.left + hr.width / 2)) / 200));
+  h.style.transform = `translate(${dx * 5}px, 3px) rotate(${dx * 6}deg)`;
+}
+function preview(b) {   // A, welcome: "Pakai setelan Vale" under the pointer or focus opens the stage's panel
+  if (dir !== "A" || step !== 0 || !$("#bpanel")) return;
+  $("#bpanel").classList.toggle("open", !!b && b.dataset.act === "vale");
+}
+document.addEventListener("pointerover", e => { const b = e.target.closest("#wmain .opt, #wmain .choice, #wmain .feat"); look(b); preview(b); });
+document.addEventListener("focusin", e => { const b = e.target.closest("#wmain .opt, #wmain .choice, #wmain .feat"); look(b); preview(b); });
+document.addEventListener("pointerleave", () => look(null));
+
+/* keyboard: arrows move inside a radio group, Esc closes */
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { $("#close").click(); return; }
+  const r = e.target.closest?.('[role="radio"]');
+  if (r && ["ArrowRight","ArrowDown","ArrowLeft","ArrowUp"].includes(e.key)) {
+    const all = [...r.parentElement.querySelectorAll('[role="radio"]')];
+    const i = all.indexOf(r) + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1);
+    const n = all[(i + all.length) % all.length];
+    e.preventDefault(); n.focus(); n.click();
+  }
+});
+
+/* ---------- notes per direction ---------- */
+const NOTES = {
+  A: `<div><h3>A. Panggung maskot (saranku)</h3>
+      <p>Bagian atas jendela jadi panggung: notch Vale versi besar, dengan maskotmu di dalamnya. Maskot menyapa saat jendela dibuka, menoleh ke pilihan yang kamu tunjuk, dan bereaksi saat kamu memilih. Menunjuk "Pakai setelan Vale" membuka panelnya, jadi isinya kelihatan sebelum diklik. Panggung ini sekaligus pratinjau: bentuknya berubah, maskotnya berganti, dan di "Cara buka" ada kursor kecil yang memperagakan cara panel terbuka.</p>
+      <h4>Yang bergerak (sekali jalan, lalu diam)</h4>
+      <ul><li>Pindah layar: konten geser masuk 220 ms, tinggi panggung menyesuaikan 240 ms.</li>
+      <li>Sapa di layar pertama 900 ms. Reaksi saat memilih memakai gerak yang sudah ada di notch: kucing memantul, falk melompat, gurita merona, corgi kibas telinga (400 sampai 700 ms).</li>
+      <li>Menoleh ke pilihan 200 ms. Ganti bentuk notch 220 ms. Angka fitur bergulir 160 ms, maskot mengangguk tiap centang.</li>
+      <li>Demo cara buka paling lama 2,4 detik, diputar lagi saat pilihan diganti.</li></ul></div>
+    <div><h4>Saat diam</h4><p>Tidak ada yang bergerak dan tidak ada timer. Kedipan maskot sesekali bisa ditambah (satu one-shot 3 sampai 6 detik, seperti di notch), kalau kamu mau.</p>
+      <h4>Animasi Windows mati</h4><p>Layar langsung berganti. Maskot tetap ganti wajah (senang) tapi tidak bergerak. Demo cara buka diganti gambar diam: panel terbuka di bawah notch.</p>
+      <h4>Di layar Fitur</h4><p>Panggung disembunyikan supaya 14 fitur tetap muat tanpa scroll. Gantinya notch kecil di kanan judul, berisi maskot dan jumlah fitur.</p>
+      <h4>Kerja di Vale</h4><p>Sedang sampai besar. Maskot digambar dengan RobotPainter (wajah dan gerak yang sudah ada), FrameClock hanya jalan selama animasi.</p></div>`,
+  B: `<div><h3>B. Monitor mini</h3>
+      <p>Di kiri ada monitor kecil yang memperlihatkan Vale utuh: notch, maskot, dan panel berisi ikon fitur yang kamu centang. Pilihannya di kanan. Fokusnya "ini yang kamu dapat"; maskotnya kecil.</p>
+      <h4>Yang bergerak</h4>
+      <ul><li>Ikon fitur muncul atau hilang di panel 140 sampai 180 ms saat dicentang.</li>
+      <li>Bentuk notch 220 ms, kursor memperagakan cara buka, konten geser saat pindah layar.</li></ul></div>
+    <div><h4>Kekurangan</h4><p>Kolom pilihan jadi sempit. Keterangan fitur pindah ke bawah monitor dan hanya tampil untuk fitur yang terakhir disentuh. Terasa lebih seperti alat, kurang hidup dibanding A.</p>
+      <h4>Animasi Windows mati</h4><p>Panel dan ikon langsung muncul, tanpa kursor.</p>
+      <h4>Kerja di Vale</h4><p>Sedang.</p></div>`,
+  C: `<div><h3>C. Rapi dan halus</h3>
+      <p>Tata letak yang sekarang dipertahankan, ditambah gerak: konten geser saat pindah layar, bar langkah yang terisi, ikon di daftar fitur, centang yang muncul dengan pantulan kecil, maskot asli di kotak pilihan yang bereaksi saat dipilih, dan ringkasan yang muncul berurutan.</p></div>
+    <div><h4>Kekurangan</h4><p>Paling aman dan paling murah, tapi tampilannya masih mirip yang sekarang. Keluhan "kurang menarik" mungkin belum terjawab.</p>
+      <h4>Animasi Windows mati</h4><p>Semua langsung berganti tanpa gerak.</p>
+      <h4>Kerja di Vale</h4><p>Kecil.</p></div>`
+};
+function renderNotes() { $("#notes").innerHTML = NOTES[dir]; }
+
+document.documentElement.dataset.motion = motion ? "on" : "off";
+if (!motion) document.querySelectorAll("[data-motion]").forEach(x => x.setAttribute("aria-pressed", x.dataset.motion === "off"));
+// setup-awal-v2.html#B3 opens direction B on screen 3; "d" adds dark, "r" motion off (#A4dr)
+const m = /^#([ABC])?([0-5])?(d)?(r)?$/.exec(location.hash);
+if (m) {
+  if (m[1]) { dir = m[1]; document.querySelectorAll("[data-dir]").forEach(x => x.setAttribute("aria-pressed", x.dataset.dir === dir)); }
+  if (m[2]) step = +m[2];
+  if (m[3]) $('.pick[data-theme="dark"]').click();
+  if (m[4]) { motion = false; document.documentElement.dataset.motion = "off"; document.querySelectorAll("[data-motion]").forEach(x => x.setAttribute("aria-pressed", x.dataset.motion === "off")); }
+}
+render();
+</script>
+</body>
+</html>
