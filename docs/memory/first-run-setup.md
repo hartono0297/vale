@@ -59,6 +59,43 @@ The owner asked for it because Settings and the panel's show/hide pages were
 - Settings → Umum is 12 px past 720x520 with the third Dasar row, so it scrolls
   now, like Tombol pintas ([[settings-spacing]] leaves no 12 px to trim).
 
+## v3 "Coba langsung" (2026-12-16)
+
+After trying the first version the owner found it "kurang menarik, dan kurang
+interactive". A first redesign round (v2: a mascot stage, a mini monitor, a
+polished form) was rejected; of the second round they picked **F**. Spec, plan
+and mockup: `docs/superpowers/specs/2026-12-16-setup-awal-v3-design.md`,
+`docs/superpowers/plans/2026-12-16-setup-awal-v3.md`,
+`docs/design/setup-awal-v3.html` (D and E in that file and all of
+`setup-awal-v2.html` are rejected, kept as a record).
+
+- The window body is a **desk** with a live **desk notch** (mascot and a
+  "09.41" clock) and a floating **card** for the question. Screen 0 asks the
+  user to point at the notch first; the panel opens, then come the two choices
+  (`tried` in `State` keeps that until the window closes). Every pick shows on
+  the desk notch at once (shape morph, mascot reaction, tiles in and out), and
+  step 4 makes the desk notch behave in the chosen open mode until the user has
+  tried it. Every try has a keyboard path.
+- Only the look and use changed: `choices.rs`, the island side, the snapshot
+  and first-run rules are untouched from the first version.
+- New pure modules: `desk.rs` (geometry) and `motion.rs` (the timeline:
+  `changes(old, new)` starts animations, `frame(now)` samples them,
+  `moving(now)` says whether to keep ticking). Greet and React share one mascot
+  slot; the open animation carries where the tiles were, so a reversed open or
+  close never flashes them; the hint arrow stops once the user has tried.
+- `window.rs` runs a `FrameClock` only while `moving()` is true and the window
+  is not minimised, plus a one-shot face timer for the happy hold (rounded up
+  so it never fires early). With Windows' "Animation effects" off nothing
+  moves and the end state shows at once; turning it off mid-motion stops
+  everything.
+- At 60 fps on the software target the window caches the notch path geometry
+  (LRU of 6) and the text layouts (cleared in `set_state`).
+- No idle animation by decision: the mascot is still at rest (no blink).
+- Feature chip labels are 12 px, because "Notifications" in JetBrains Mono did
+  not fit 13 px.
+- The code was the first Vale change written by Gemini 4 Neon coding workers
+  (Orca), each task reviewed by Claude Opus 5.5.
+
 ## Gotchas
 
 - A debug build never stamps `whats_new_seen`, so there a crash mid first-run
@@ -85,3 +122,9 @@ changing while choosing, the access prompt after **Mulai pakai Vale**, the
 window in front at the first start, a second monitor, 150 % DPI and a short
 screen, the hover underline on the "untuk sisanya" link, dragging by the title.
 Size: +57,856 bytes ([[exe-size]]).
+
+For v3 also: the hover feel at 100 % and 150 % DPI, no CPU use at rest in Task
+Manager, switching Animation effects while the window is open, both themes, a
+short screen, and smoothness at 200 % on a weak CPU (the software target
+repaints the whole window per frame; if it stutters, invalidate only the part
+that moves). Size: +28,160 bytes ([[exe-size]]).

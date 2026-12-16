@@ -580,3 +580,16 @@ base is the Kaca entry above:
 | f1aaccf (setup branch) | 6,779,392 (+57,856, +56.5 KiB, +0.86 %) |
 
 No new crate or `windows` feature.
+
+## Setup v3 "Coba langsung" (2026-12-16)
+
+`cargo build --release --locked` by the final reviewer on the v3 branch
+(before its last small fixes), [[first-run-setup]]; the delta also holds main's
+code commits since f1aaccf (3dcb48e, 8365ad8):
+
+| Build | Bytes |
+|---|---|
+| f1aaccf (setup branch) | 6,779,392 |
+| setup-ui branch (v3) | 6,807,552 (+28,160, +27.5 KiB, +0.42 %) |
+
+No new crate or `windows` feature.
