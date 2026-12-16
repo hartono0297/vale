@@ -56,7 +56,7 @@ follow it for every worker command.
 ### The Orca flow
 
 Inside Orca, follow the global Orca rules in `~/.claude/ORCA.md` (planner
-worker, plan-approved gate, Claude coding workers, Claude review workers,
+worker, plan-approved gate, Gemini coding workers with a Claude fallback, Claude review workers,
 models, cleanup). For this project:
 
 - The planner follows steps 1 and 2 of "Every code change goes through
