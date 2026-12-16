@@ -1798,10 +1798,8 @@ keys! {
     SetupPanelSub => "Isinya fitur yang kamu pilih. Mau pakai setelan Vale, atau atur sendiri?", "It holds the features you picked. Use Vale's setup, or set it up yourself?";
     SetupValeTitle => "Pakai setelan Vale", "Use Vale's setup";
     SetupRecommended => "Disarankan", "Recommended";
-    SetupValeDesc => "Notch, maskot kucing, panel terbuka saat kursor lewat. Bisa diubah kapan saja di Pengaturan.", "A notch, the cat mascot, the panel opens when the pointer passes. Change anything later in Settings.";
     SetupOwnTitle => "Atur sendiri", "Set it up myself";
     SetupOwnDesc => "Bentuk, maskot, fitur dan cara buka. 4 langkah.", "Shape, mascot, features and how it opens. 4 steps.";
-    SetupStepOf => "Langkah {n} dari 4", "Step {n} of 4";
     SetupBack => "Kembali", "Back";
     SetupNext => "Lanjut", "Next";
     SetupSkipRest => "Pakai setelan Vale untuk sisanya", "Use Vale's setup for the rest";
@@ -1814,24 +1812,7 @@ keys! {
     SetupNoMascot => "Tanpa maskot", "No mascot";
     SetupFeaturesTitle => "Fitur di panel", "Features on the panel";
     SetupFeaturesSub => "Pintasan selalu ada. Panel di atas ikut berubah saat kamu mencentang.", "Shortcuts is always there. The panel above changes as you tick.";
-    SetupOften => "Sering dipakai", "Most used";
-    SetupMore => "Lainnya", "More";
-    SetupFeatCalendar => "Jadwal dan acara", "Your schedule";
-    SetupFeatReminders => "Muncul saat waktunya", "Pops up when due";
-    SetupFeatNotes => "Tulis cepat", "Quick notes";
-    SetupFeatPomodoro => "Timer fokus", "Focus timer";
-    SetupFeatMedia => "Lagu dan lirik", "Songs and lyrics";
-    SetupFeatClipboard => "Riwayat salinan", "Copy history";
-    SetupFeatNotifications => "Riwayat notifikasi", "Notification history";
-    SetupFeatShelf => "Simpan file sebentar", "Park files for later";
-    SetupFeatRecord => "Rekam rapat dan layar", "Record meetings, screen";
-    SetupFeatMixer => "Volume tiap aplikasi", "Volume per app";
-    SetupFeatSystem => "CPU, RAM dan disk", "CPU, RAM and disk";
-    SetupFeatDevices => "Flashdisk dan disk", "Flash drives, disks";
-    SetupFeatCli => "Terminal kecil", "A small terminal";
-    SetupFeatArrange => "Atur posisi jendela", "Arrange windows";
     SetupOpenTitle => "Cara membuka panel", "How the panel opens";
-    SetupOpenSub => "Panel berisi fitur yang kamu pilih. Pilih cara membukanya.", "The panel holds the features you picked. Choose how it opens.";
     SetupHoverDesc => "Terbuka saat kursor di atas notch, tertutup saat kursor pergi.", "Opens while the pointer is on the notch, closes when it leaves.";
     SetupStayDesc => "Terbuka saat kursor lewat, tetap terbuka sampai kamu klik di luar.", "Opens when the pointer passes, stays until you click outside.";
     SetupClickDesc => "Terbuka saat notch diklik, tertutup saat klik di luar.", "Opens when you click the notch, closes on a click outside.";
@@ -5781,32 +5762,6 @@ mod tests {
         assert_eq!(setup_feat_count(Lang::Id, 9), "9 fitur di panel");
         assert_eq!(setup_feat_count(Lang::En, 1), "1 feature on the panel");
         assert_eq!(setup_feat_count(Lang::En, 9), "9 features on the panel");
-    }
-
-    #[test]
-    fn setup_feature_descriptions_are_short() {
-        let feats = [
-            Key::SetupFeatCalendar,
-            Key::SetupFeatReminders,
-            Key::SetupFeatNotes,
-            Key::SetupFeatPomodoro,
-            Key::SetupFeatMedia,
-            Key::SetupFeatClipboard,
-            Key::SetupFeatNotifications,
-            Key::SetupFeatShelf,
-            Key::SetupFeatRecord,
-            Key::SetupFeatMixer,
-            Key::SetupFeatSystem,
-            Key::SetupFeatDevices,
-            Key::SetupFeatCli,
-            Key::SetupFeatArrange,
-        ];
-        for key in feats {
-            for lang in [Lang::Id, Lang::En] {
-                let s = text(lang, key);
-                assert!(s.chars().count() <= 24, "{key:?} {lang:?} {s:?}");
-            }
-        }
     }
 
     #[test]

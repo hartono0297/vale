@@ -566,7 +566,8 @@ fn grow(r: Rect, by: f32) -> Rect {
 /// The corner radius a hit is drawn with.
 fn radius(hit: Hit) -> f32 {
     match hit {
-        Hit::Lang(_) | Hit::Close => 6.0,
+        Hit::Lang(_) | Hit::Close | Hit::Peek => 6.0,
+        Hit::Notch => 16.0,
         Hit::Vale | Hit::Own => 12.0,
         Hit::Shape(_) | Hit::Mascot(_) | Hit::Open(_) => 10.0,
         Hit::Feature(_) | Hit::SkipRest | Hit::Back | Hit::Next | Hit::Change | Hit::Start => 8.0,
@@ -659,9 +660,6 @@ impl Painter<'_> {
         self.set_rgba(p.border);
         self.line((0.0, TITLE_H - 0.5), (WIN_W, TITLE_H - 0.5), 1.0);
         self.fill(l.seg, 8.0, p.button, 1.0);
-        if let Some(panel) = l.panel {
-            self.fill(panel, 8.0, p.bg, 1.0);
-        }
         for (r, on) in &l.dots {
             self.fill(*r, r.h / 2.0, if *on { p.accent } else { p.button_hover }, 1.0);
         }
@@ -750,7 +748,7 @@ impl Painter<'_> {
             Hit::Back | Hit::Change => {
                 self.fill(r, rad, if hover { p.button_hover } else { p.button }, 1.0);
             }
-            Hit::SkipRest => {}
+            Hit::SkipRest | Hit::Peek | Hit::Notch => {}
         }
     }
 
@@ -955,35 +953,60 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// Per step screen and language, with the real font: the step dots' right
-/// edge, the first footer button's left edge, the lowest edge of anything in
-/// the body, and the widest text over its box.
+/// Measures one screen with the real font (tried, pill, all features ticked,
+/// first run): card top, open panel bottom, widest text over its box, and the
+/// number of distinct summary chip rows.
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
-fn footer_numbers(fonts: &Fonts) -> Vec<(Screen, crate::i18n::Lang, f32, f32, f32, f32)> {
+fn measure_card(
+    fonts: &Fonts,
+    screen: Screen,
+    lang: crate::i18n::Lang,
+    mascot: Option<Mascot>,
+    open_mode: crate::config::OpenMode,
+) -> (f32, f32, f32, usize) {
+    use super::choices::{Choices, pickable};
+    use crate::config::Style;
+    let all: Vec<crate::model::Page> = pickable().collect();
+    let mut s = State::new(
+        screen,
+        Choices { style: Style::Pill, mascot, ticked: all, open_mode },
+        crate::pages::PanelPages::fresh(),
+        lang,
+        true,
+    );
+    s.tried = true;
+    let l = fonts.lay_out(&s);
+    let panel_bottom = super::desk::notch_rect(
+        1.0,
+        1.0,
+        super::desk::rows(layout::visible(&s).len()),
+    )
+    .bottom();
+    let over = l
+        .texts
+        .iter()
+        .chain(l.count.iter())
+        .chain(l.try_line.iter())
+        .map(|t| fonts.width(&t.text, t.size, t.bold) - t.rect.w)
+        .fold(f32::MIN, f32::max);
+    let mut ys: Vec<i32> = l.chips.iter().map(|c| c.y.round() as i32).collect();
+    ys.sort_unstable();
+    ys.dedup();
+    (l.card.y, panel_bottom, over, ys.len())
+}
+
+/// Per screen and language, with the real font (tried, pill, all features
+/// ticked, first run): the card's top, the open panel's bottom, and the
+/// widest text over its box.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+fn card_numbers(fonts: &Fonts) -> Vec<(Screen, crate::i18n::Lang, f32, f32, f32)> {
+    use crate::config::OpenMode;
     use crate::i18n::Lang;
-    let footer = |h: Hit| matches!(h, Hit::SkipRest | Hit::Back | Hit::Next | Hit::Change | Hit::Start);
     let mut out = Vec::new();
     for screen in [Screen::Welcome, Screen::Shape, Screen::Mascot, Screen::Features, Screen::Open, Screen::Done] {
         for lang in [Lang::Id, Lang::En] {
-            let s = State::new(screen, super::choices::Choices::vale(), crate::pages::PanelPages::fresh(), lang, true);
-            let l = fonts.lay_out(&s);
-            let dots = l.dots.iter().map(|(r, _)| r.right()).fold(0.0, f32::max);
-            let foot: Vec<Rect> = l.hits.iter().filter(|(h, _)| footer(*h)).map(|(_, r)| *r).collect();
-            let first = foot.iter().map(|r| r.x).fold(WIN_W, f32::min);
-            let in_foot = |r: Rect| foot.iter().any(|f| f.contains(r.x + 0.5, r.y + 0.5));
-            let body = l
-                .hits
-                .iter()
-                .filter(|(h, _)| !footer(*h))
-                .map(|(_, r)| r.bottom())
-                .chain(l.texts.iter().filter(|t| !in_foot(t.rect)).map(|t| t.rect.bottom()))
-                .fold(0.0, f32::max);
-            let over = l
-                .texts
-                .iter()
-                .map(|t| fonts.width(&t.text, t.size, t.bold) - t.rect.w)
-                .fold(f32::MIN, f32::max);
-            out.push((screen, lang, dots, first, body, over));
+            let (card_top, panel_bottom, over, _) = measure_card(fonts, screen, lang, Some(Mascot::Cat), OpenMode::Hover);
+            out.push((screen, lang, card_top, panel_bottom, over));
         }
     }
     out
@@ -991,7 +1014,7 @@ fn footer_numbers(fonts: &Fonts) -> Vec<(Screen, crate::i18n::Lang, f32, f32, f3
 
 /// `--setup [light|dark] [id|en] [0-5]`: the window alone on the primary
 /// monitor (no island: the events are printed), Vale's choices, a first run.
-/// It first prints the footer numbers measured with the real font.
+/// It first prints the card numbers measured with the real font.
 #[cfg(debug_assertions)]
 pub fn run_demo(args: &[String]) {
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
@@ -1000,7 +1023,6 @@ pub fn run_demo(args: &[String]) {
         DispatchMessageW, GetMessageW, MSG, TranslateMessage,
     };
 
-    use super::layout::FOOT_Y;
     use crate::config::Config;
     use crate::i18n::{self, Lang};
     use crate::pages::PanelPages;
@@ -1024,10 +1046,10 @@ pub fn run_demo(args: &[String]) {
     }
     let cfg = Config::default();
     if let Ok(fonts) = Fonts::new(cfg.font) {
-        for (screen, lang, dots, first, body, over) in footer_numbers(&fonts) {
+        for (screen, lang, card_top, panel_bottom, over) in card_numbers(&fonts) {
             println!(
-                "setup-check: {screen:?} {lang:?}: dots end {dots:.1}, buttons start {first:.1} (gap {:.1}), body bottom {body:.1} of {FOOT_Y}, widest text over its box {over:.1}",
-                first - dots
+                "setup-check: {screen:?} {lang:?}: card top {card_top:.1}, panel bottom {panel_bottom:.1} (gap {:.1}), widest text over its box {over:.1}",
+                card_top - panel_bottom
             );
         }
     }
@@ -1078,7 +1100,6 @@ pub fn run_demo(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::layout::FOOT_Y;
     use crate::theme::{Accent, WindowTheme, window_for};
     use crate::widgets::sticky::contrast;
 
@@ -1141,22 +1162,36 @@ mod tests {
         );
     }
 
-    /// The real DirectWrite font (DM Sans, or JetBrains Mono): on every step
-    /// screen the footer buttons stay clear of the step dots, nothing in the
-    /// body reaches the footer, and no line is cut.
+    /// The real DirectWrite font (DM Sans, or JetBrains Mono): on every screen
+    /// with Vale's and the longest mascot/open-mode names, the card clears an
+    /// open 3-row pill panel by at least 8 dip, summary chips use at most two
+    /// rows, and no line is cut.
     #[test]
-    fn the_real_font_keeps_the_footer_clear() {
+    fn the_real_font_fits_every_card() {
+        use crate::config::OpenMode;
+        use crate::i18n::Lang;
+        let screens = [Screen::Welcome, Screen::Shape, Screen::Mascot, Screen::Features, Screen::Open, Screen::Done];
+        let mascots = [Some(Mascot::Cat), Some(Mascot::Falk), None];
+        let modes = [OpenMode::Hover, OpenMode::HoverStay];
         for ui in [UiFont::Sans, UiFont::Mono] {
             let fonts = Fonts::new(ui).expect("DirectWrite");
             eprintln!("{ui:?} in {}", fonts.face.family);
-            for (screen, lang, dots, first, body, over) in footer_numbers(&fonts) {
-                eprintln!(
-                    "{ui:?} {screen:?} {lang:?}: dots {dots:.1} buttons {first:.1} gap {:.1} body {body:.1} over {over:.1}",
-                    first - dots
-                );
-                assert!(first - dots >= 12.0, "{ui:?} {screen:?} {lang:?}: gap {}", first - dots);
-                assert!(body <= FOOT_Y, "{ui:?} {screen:?} {lang:?}: body {body}");
-                assert!(over <= 0.5, "{ui:?} {screen:?} {lang:?}: a line {over} too wide");
+            for screen in screens {
+                for lang in [Lang::Id, Lang::En] {
+                    for mascot in mascots {
+                        for open_mode in modes {
+                            let (card_top, panel_bottom, over, chip_rows) =
+                                measure_card(&fonts, screen, lang, mascot, open_mode);
+                            let what = format!("{ui:?} {screen:?} {lang:?} {mascot:?} {open_mode:?}");
+                            assert!(
+                                card_top >= panel_bottom + 8.0,
+                                "{what}: card {card_top} panel {panel_bottom}"
+                            );
+                            assert!(over <= 0.5, "{what}: a line {over} too wide");
+                            assert!(chip_rows <= 2, "{what}: summary chips took {chip_rows} rows");
+                        }
+                    }
+                }
             }
         }
     }
