@@ -1,6 +1,7 @@
 //! The setup window: a borderless Win32 window drawn with Direct2D from what
-//! `layout` returns. It only draws on input, a resize or a DPI change (no
-//! timer, no thread).
+//! `layout` and `motion` return. It paints on input, a resize, a DPI change,
+//! and while an animation runs (a frame clock that exists only then); a
+//! one-shot timer turns the happy face back.
 //!
 //! State lives in this module's `thread_local!` (`WIN`). The window
 //! procedure never calls into `App`: what the user did goes to the island as
@@ -9,6 +10,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -50,31 +52,38 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, HTCAPTION,
-    HTCLIENT, IDC_ARROW, IsIconic, LoadCursorW, LoadIconW, RegisterClassExW,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT,
-    WM_SIZE, WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    HTCLIENT, IDC_ARROW, IsIconic, KillTimer, LoadCursorW, LoadIconW, RegisterClassExW,
+    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos,
+    SetWindowTextW, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
+    WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW,
+    WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
 };
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::desk;
 use super::layout::{self, Hit, Ink, Layout, Rect, Screen, State, TITLE_H, WIN_H, WIN_W};
-use super::motion::Frame;
+use super::motion::{self, Frame, Motion};
 use super::{Event, OpenArgs, effective_dpi, place, post_event};
+use crate::app::client_animations_on;
 use crate::config::{Style, UiFont};
 use crate::i18n::{self, Key, text};
 use crate::shortcuts::page_icon;
 use crate::theme::{CatAccessory, Coat, Mascot, Surface, WindowPalette};
 use crate::ui::cat_style::CatLook;
 use crate::ui::fonts::{Face, Role};
+use crate::ui::frame_clock::{FrameClock, WM_APP_FRAME};
 use crate::ui::icons::IconSet;
 use crate::ui::robot::{Expr, Pose, RobotPainter};
 use crate::ui::settings_controls::{mix, primary_fill, tag_colors};
 use crate::ui::settings_window::Rc;
 
 const CLASS: PCWSTR = w!("ValeSetup");
+/// One-shot timer id (window-local) that reverts the mascot's happy face to idle.
+const TIMER_FACE: usize = 1;
+/// Max cached notch geometries (fill, dark outline, focus ring, plus spare slots).
+const NOTCH_GEOM_CAP: usize = 6;
 
 /// The desk behind the notch and the card (the mockup's `--desk`).
 const DESK_LIGHT: u32 = 0xE8DED1;
@@ -177,11 +186,147 @@ struct Target {
     layer: ID2D1Layer,
 }
 
+fn fbits(v: f32) -> u32 {
+    if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+/// Rounds a remaining duration up to whole milliseconds (at least 1 ms) for
+/// `SetTimer`, so the timer never fires slightly before the deadline.
+fn ceil_ms(d: Duration) -> u32 {
+    let ms = d.as_millis() + u128::from(d.subsec_nanos() % 1_000_000 != 0);
+    ms.clamp(1, u128::from(u32::MAX)) as u32
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct NotchGeomKey([u32; 6]);
+
+impl NotchGeomKey {
+    fn new(r: Rect, top_r: f32, bot_r: f32) -> Self {
+        Self([fbits(r.x), fbits(r.y), fbits(r.w), fbits(r.h), fbits(top_r), fbits(bot_r)])
+    }
+}
+
+/// Small LRU cache of device-independent notch path geometries, keyed on rect
+/// and corner radii, so 60 fps animations that leave the notch still do not
+/// rebuild the fill, dark outline and focus ring each frame.
+struct NotchGeomCache {
+    entries: Vec<(NotchGeomKey, ID2D1PathGeometry)>,
+}
+
+impl NotchGeomCache {
+    fn new() -> Self {
+        Self { entries: Vec::with_capacity(NOTCH_GEOM_CAP) }
+    }
+
+    fn get(
+        &mut self,
+        d2d: &ID2D1Factory,
+        r: Rect,
+        top_r: f32,
+        bot_r: f32,
+    ) -> Result<ID2D1PathGeometry> {
+        let key = NotchGeomKey::new(r, top_r, bot_r);
+        if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
+            if pos + 1 < self.entries.len() {
+                let item = self.entries.remove(pos);
+                self.entries.push(item);
+            }
+            return Ok(self.entries.last().expect("present").1.clone());
+        }
+        let geom = notch_geometry(d2d, r, top_r, bot_r)?;
+        if self.entries.len() >= NOTCH_GEOM_CAP {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, geom.clone()));
+        Ok(geom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum TextAlign {
+    Leading,
+    Center,
+    Trailing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TextKey {
+    text: String,
+    size: u32,
+    bold: bool,
+    w: u32,
+    h: u32,
+    align: TextAlign,
+}
+
+/// Per-`Layout` cache of DirectWrite text layouts (cleared whenever `set_state`
+/// builds a new `Layout`), avoiding 20-40 `CreateTextLayout` calls every frame.
+struct TextLayoutCache {
+    entries: HashMap<TextKey, IDWriteTextLayout>,
+}
+
+impl TextLayoutCache {
+    fn new() -> Self {
+        Self { entries: HashMap::new() }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn get(
+        &mut self,
+        fonts: &Fonts,
+        text: &str,
+        size: f32,
+        bold: bool,
+        w: f32,
+        h: f32,
+        align: TextAlign,
+    ) -> Result<IDWriteTextLayout> {
+        let key = TextKey {
+            text: text.to_owned(),
+            size: (size * 4.0).round() as u32,
+            bold,
+            w: fbits(w),
+            h: fbits(h),
+            align,
+        };
+        if let Some(tl) = self.entries.get(&key) {
+            return Ok(tl.clone());
+        }
+        let tl = fonts.layout(text, size, bold, w, h)?;
+        match align {
+            TextAlign::Leading => {}
+            TextAlign::Center => unsafe {
+                let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            },
+            TextAlign::Trailing => unsafe {
+                let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            },
+        }
+        self.entries.insert(key, tl.clone());
+        Ok(tl)
+    }
+}
+
+/// Starts the opening animations for `s` when the window first appears.
+fn opening_motion(s: &State, on: bool, now: Instant) -> Motion {
+    let mut motion = Motion::new(on);
+    let cur = still_frame(s);
+    for a in motion::changes(None, s, &cur) {
+        motion.start(a, now);
+    }
+    motion
+}
+
 struct Win {
     hwnd: HWND,
     island: Option<HWND>,
     state: State,
     layout: Layout,
+    motion: Motion,
+    clock: Option<FrameClock>,
     dpi: u32,
     fonts: Fonts,
     d2d: ID2D1Factory,
@@ -190,6 +335,8 @@ struct Win {
     dash: ID2D1StrokeStyle,
     round: ID2D1StrokeStyle,
     target: Option<Target>,
+    notch_geoms: RefCell<NotchGeomCache>,
+    text_layouts: RefCell<TextLayoutCache>,
     p: WindowPalette,
     /// The island's surface and the mascots' coats: the island's fill for
     /// the desk notch, the shape pictures and the tip badges follows the mascot picked.
@@ -298,6 +445,7 @@ pub(super) fn open(args: OpenArgs) -> bool {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }
+    with(|w| w.sync(Instant::now()));
     true
 }
 
@@ -306,7 +454,10 @@ pub(super) fn close() {
         return;
     };
     let hwnd = win.hwnd;
-    // The Direct2D objects go before their window.
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_FACE);
+    }
+    // The frame clock and Direct2D objects go before their window.
     drop(win);
     unsafe {
         let _ = DestroyWindow(hwnd);
@@ -376,11 +527,14 @@ impl Win {
         );
         let state = State::new(args.screen, args.choices, args.pages, args.lang, args.first_run);
         let layout = fonts.lay_out(&state);
+        let motion = opening_motion(&state, client_animations_on(), Instant::now());
         Some(Win {
             hwnd,
             island: args.island,
             layout,
             state,
+            motion,
+            clock: None,
             dpi: effective_dpi(args.area, args.dpi),
             robot: RobotPainter::new(&d2d).ok()?,
             icons: IconSet::new(&d2d).ok()?,
@@ -389,6 +543,8 @@ impl Win {
             dash,
             round,
             target: None,
+            notch_geoms: RefCell::new(NotchGeomCache::new()),
+            text_layouts: RefCell::new(TextLayoutCache::new()),
             p,
             surface: args.surface,
             look: CatLook {
@@ -405,11 +561,36 @@ impl Win {
         (x as f32 * k, y as f32 * k)
     }
 
-    /// Takes `next` and draws again when anything shown changed.
+    /// Keeps the frame clock alive only while an animation moves and arms the
+    /// one-shot timer while the mascot holds its happy face.
+    fn sync(&mut self, now: Instant) {
+        self.motion.prune(now);
+        let moving = self.motion.moving(now);
+        if moving && self.clock.is_none() {
+            self.clock = Some(FrameClock::start(self.hwnd.0 as isize));
+        } else if !moving {
+            self.clock = None;
+        }
+        unsafe {
+            match self.motion.face_revert_in(now) {
+                Some(rem) => {
+                    SetTimer(Some(self.hwnd), TIMER_FACE, ceil_ms(rem), None);
+                }
+                None => {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_FACE);
+                }
+            }
+        }
+    }
+
+    /// Takes `next`, starts any animations for what changed, and draws again.
     fn set_state(&mut self, next: State) {
         if next == self.state {
             return;
         }
+        let now = Instant::now();
+        let cur = self.motion.frame(&self.state, now);
+        let anims = motion::changes(Some(&self.state), &next, &cur);
         if next.lang != self.state.lang {
             let title = HSTRING::from(text(next.lang, Key::SetupTitle));
             unsafe {
@@ -418,9 +599,64 @@ impl Win {
         }
         self.state = next;
         self.layout = self.fonts.lay_out(&self.state);
+        self.text_layouts.borrow_mut().clear();
+        for a in anims {
+            self.motion.start(a, now);
+        }
+        self.sync(now);
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        self.sync(now);
+        if let Some(clock) = &self.clock {
+            clock.ack();
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn face_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_FACE);
+        }
+        self.sync(Instant::now());
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn setting_change(&mut self) {
+        let on = client_animations_on();
+        if on == self.motion.on() {
+            return;
+        }
+        let now = Instant::now();
+        self.motion.set_on(on);
+        self.sync(now);
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn notch_geom(&self, r: Rect, top_r: f32, bot_r: f32) -> Result<ID2D1PathGeometry> {
+        self.notch_geoms.borrow_mut().get(&self.d2d, r, top_r, bot_r)
+    }
+
+    fn text_layout(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        w: f32,
+        h: f32,
+        align: TextAlign,
+    ) -> Result<IDWriteTextLayout> {
+        self.text_layouts.borrow_mut().get(&self.fonts, text, size, bold, w, h, align)
     }
 
     fn pointer_move(&mut self, x: i32, y: i32) {
@@ -560,10 +796,10 @@ impl Win {
         if self.ensure_target().is_err() {
             return;
         }
+        let frame = self.motion.frame(&self.state, Instant::now());
         let t = self.target.as_ref().expect("ensured");
         let rt: &ID2D1RenderTarget = &t.rt;
         let painter = Painter { win: self, rt, brush: &t.brush, layer: &t.layer };
-        let frame = still_frame(&self.state);
         unsafe {
             rt.BeginDraw();
             rt.Clear(Some(&color(self.p.card, 1.0)));
@@ -813,14 +1049,14 @@ impl Painter<'_> {
         let vis = layout::visible(s);
         let notch_r = desk::notch_rect(f.pill, f.open, desk::rows(vis.len()));
         let (top_r, bot_r) = desk::notch_radii(f.pill, f.open, notch_r);
-        if let Ok(geom) = notch_geometry(&w.d2d, notch_r, top_r, bot_r) {
+        if let Ok(geom) = w.notch_geom(notch_r, top_r, bot_r) {
             self.set(self.island(), 1.0);
             unsafe { self.rt.FillGeometry(&geom, self.brush, None) };
         }
         if !p.light {
             let inner = grow(notch_r, -0.5);
             if let Ok(geom) =
-                notch_geometry(&w.d2d, inner, (top_r - 0.5).max(0.0), (bot_r - 0.5).max(0.0))
+                w.notch_geom(inner, (top_r - 0.5).max(0.0), (bot_r - 0.5).max(0.0))
             {
                 let clip = Rect { y: TITLE_H + 1.0, h: desk_rect.h - 1.0, ..desk_rect };
                 unsafe { self.rt.PushAxisAlignedClip(&d2d(clip), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
@@ -843,9 +1079,8 @@ impl Painter<'_> {
             );
         }
         let clk = desk::clock_rect(notch_r);
-        if let Ok(tl) = w.fonts.layout("09.41", 13.0, true, clk.w, clk.h) {
+        if let Ok(tl) = w.text_layout("09.41", 13.0, true, clk.w, clk.h, TextAlign::Trailing) {
             unsafe {
-                let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
                 self.set(ISLAND_TEXT, 1.0);
                 self.rt.DrawTextLayout(
                     Vector2::new(clk.x, clk.y),
@@ -1002,7 +1237,7 @@ impl Painter<'_> {
         if let Some((hit, r)) = s.focus.and_then(|fh| l.hits.iter().find(|(h, _)| *h == fh)) {
             if *hit == Hit::Notch {
                 let (ring_r, ring_top, ring_bot) = notch_ring(notch_r, top_r, bot_r);
-                if let Ok(geom) = notch_geometry(&w.d2d, ring_r, ring_top, ring_bot) {
+                if let Ok(geom) = w.notch_geom(ring_r, ring_top, ring_bot) {
                     unsafe { self.rt.PushAxisAlignedClip(&d2d(desk_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
                     self.set(p.accent, 1.0);
                     unsafe { self.rt.DrawGeometry(&geom, self.brush, 2.0, None) };
@@ -1164,14 +1399,11 @@ impl Painter<'_> {
         if alpha <= 0.0 {
             return;
         }
-        let Ok(tl) = self.win.fonts.layout(&t.text, t.size, t.bold, t.rect.w, t.rect.h) else {
+        let align = if t.center { TextAlign::Center } else { TextAlign::Leading };
+        let Ok(tl) = self.win.text_layout(&t.text, t.size, t.bold, t.rect.w, t.rect.h, align)
+        else {
             return;
         };
-        if t.center {
-            unsafe {
-                let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            }
-        }
         self.set(ink_rgb(&self.win.p, t.ink), alpha);
         unsafe {
             self.rt.DrawTextLayout(
@@ -1268,6 +1500,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             return LRESULT(0);
         }
+        WM_APP_FRAME => {
+            with(|w| w.tick());
+            return LRESULT(0);
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_FACE {
+                with(|w| w.face_timer());
+                return LRESULT(0);
+            }
+        }
+        WM_SETTINGCHANGE => {
+            with(|w| w.setting_change());
+        }
         WM_DPICHANGED => {
             let rect = unsafe { &*(lparam.0 as *const RECT) };
             with(|w| w.set_dpi((wparam.0 & 0xFFFF) as u32, rect));
@@ -1277,6 +1522,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         // state still here means someone else destroyed it: the island hears
         // `Close`, as for the close button.
         WM_DESTROY => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_FACE);
+            }
             let gone = WIN.with(|cell| {
                 let mut slot = cell.try_borrow_mut().ok()?;
                 if slot.as_ref().is_some_and(|w| w.hwnd == hwnd) { slot.take() } else { None }
@@ -1601,5 +1849,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_window_opening_on_welcome_moves_then_rests() {
+        let s = State::new(
+            Screen::Welcome,
+            super::super::choices::Choices::vale(),
+            crate::pages::PanelPages::fresh(),
+            crate::i18n::Lang::Id,
+            true,
+        );
+        let t0 = std::time::Instant::now();
+        let m = opening_motion(&s, true, t0);
+        assert!(m.moving(t0));
+        assert!(!m.moving(t0 + std::time::Duration::from_millis(motion::ARROW_DELAY_MS + motion::ARROW_MS)));
+        assert!(!opening_motion(&s, false, t0).moving(t0));
+    }
+
+    #[test]
+    fn face_timer_delay_rounds_up_to_whole_milliseconds() {
+        assert_eq!(ceil_ms(Duration::ZERO), 1);
+        assert_eq!(ceil_ms(Duration::from_nanos(1)), 1);
+        assert_eq!(ceil_ms(Duration::from_millis(1)), 1);
+        assert_eq!(ceil_ms(Duration::from_nanos(1_000_001)), 2);
+        assert_eq!(ceil_ms(Duration::from_millis(1399) + Duration::from_nanos(500_000)), 1400);
+        assert_eq!(ceil_ms(Duration::from_millis(1400)), 1400);
+    }
+
+    #[test]
+    fn notch_geometry_cache_reuses_and_bounds_entries() {
+        let d2d: ID2D1Factory =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.expect("d2d");
+        let mut cache = NotchGeomCache::new();
+        let r = desk::notch_rect(0.0, 0.0, 2);
+        let g1 = cache.get(&d2d, r, 0.0, 16.0).expect("geom");
+        let g2 = cache.get(&d2d, r, -0.0, 16.0).expect("geom");
+        assert_eq!(g1, g2);
+        assert_eq!(cache.entries.len(), 1);
+        for i in 1..=NOTCH_GEOM_CAP + 3 {
+            let shifted = Rect { x: r.x + i as f32, ..r };
+            let _ = cache.get(&d2d, shifted, 0.0, 16.0).expect("geom");
+        }
+        assert_eq!(cache.entries.len(), NOTCH_GEOM_CAP);
+    }
+
+    #[test]
+    fn text_layout_cache_reuses_and_clears() {
+        let fonts = Fonts::new(UiFont::Sans).expect("DirectWrite");
+        let mut cache = TextLayoutCache::new();
+        let a = cache.get(&fonts, "09.41", 13.0, true, 60.0, 42.0, TextAlign::Trailing).expect("tl");
+        let b = cache.get(&fonts, "09.41", 13.0, true, 60.0, 42.0, TextAlign::Trailing).expect("tl");
+        assert_eq!(a, b);
+        let c = cache.get(&fonts, "09.41", 13.0, true, 60.0, 42.0, TextAlign::Center).expect("tl");
+        assert_ne!(a, c);
+        assert_eq!(cache.entries.len(), 2);
+        cache.clear();
+        assert!(cache.entries.is_empty());
     }
 }
