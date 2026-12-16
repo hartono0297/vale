@@ -732,6 +732,23 @@ fn first_focus(screen: Screen, c: &Choices, tried: bool) -> Hit {
     }
 }
 
+fn open_intro(n: &mut State) {
+    n.open = true;
+    n.intro = true;
+    n.tried = true;
+    if n.focus == Some(Hit::Peek) {
+        n.focus = Some(Hit::Vale);
+    }
+}
+
+fn close_panel(n: &mut State) {
+    n.open = false;
+    n.intro = false;
+    if n.screen == Screen::Open {
+        n.try_ok = true;
+    }
+}
+
 /// Updates hover and applies the desk notch's enter and leave rules when `to`
 /// and the old hover differ on `Hit::Notch`.
 pub fn hover(s: &State, to: Option<Hit>) -> State {
@@ -741,18 +758,12 @@ pub fn hover(s: &State, to: Option<Hit>) -> State {
     let now = to == Some(Hit::Notch);
     if !was && now {
         if s.screen == Screen::Welcome && !s.tried {
-            n.open = true;
-            n.intro = true;
-            n.tried = true;
+            open_intro(&mut n);
         } else if matches!(desk_mode(s), Some(OpenMode::Hover | OpenMode::HoverStay)) {
             n.open = true;
         }
     } else if was && !now && s.open && (s.intro || desk_mode(s) == Some(OpenMode::Hover)) {
-        n.open = false;
-        n.intro = false;
-        if s.screen == Screen::Open {
-            n.try_ok = true;
-        }
+        close_panel(&mut n);
     }
     n
 }
@@ -775,11 +786,7 @@ pub fn release(s: &State, l: &Layout, pressed: Option<Hit>, x: f32, y: f32) -> (
         && n.open
         && (n.intro || matches!(desk_mode(&n), Some(OpenMode::HoverStay | OpenMode::Click)))
     {
-        n.open = false;
-        n.intro = false;
-        if n.screen == Screen::Open {
-            n.try_ok = true;
-        }
+        close_panel(&mut n);
     }
     (n, Vec::new())
 }
@@ -800,9 +807,7 @@ pub fn click(s: &State, hit: Hit) -> (State, Vec<Event>) {
         Hit::Start => events.push(Event::Finish),
         Hit::Notch => {
             if s.screen == Screen::Welcome && !s.tried {
-                n.open = true;
-                n.intro = true;
-                n.tried = true;
+                open_intro(&mut n);
             } else if s.screen == Screen::Mascot {
                 if s.choices.mascot.is_some() {
                     n.pokes = n.pokes.wrapping_add(1);
@@ -813,12 +818,7 @@ pub fn click(s: &State, hit: Hit) -> (State, Vec<Event>) {
         }
         Hit::Peek => {
             if s.screen == Screen::Welcome && !s.tried {
-                n.open = true;
-                n.intro = true;
-                n.tried = true;
-                if n.focus == Some(Hit::Peek) {
-                    n.focus = Some(Hit::Vale);
-                }
+                open_intro(&mut n);
             }
         }
         Hit::Vale => {
@@ -918,20 +918,14 @@ pub fn key(s: &State, l: &Layout, vk: u16, shift: bool, repeat: bool) -> (State,
             Some(Hit::Notch) if at.is_some() && !repeat => {
                 let mut n = s.clone();
                 if s.screen == Screen::Welcome && !s.tried {
-                    n.open = true;
-                    n.intro = true;
-                    n.tried = true;
+                    open_intro(&mut n);
                 } else if s.screen == Screen::Mascot {
                     if s.choices.mascot.is_some() {
                         n.pokes = n.pokes.wrapping_add(1);
                     }
                 } else if desk_mode(s).is_some() {
                     if n.open {
-                        n.open = false;
-                        n.intro = false;
-                        if n.screen == Screen::Open {
-                            n.try_ok = true;
-                        }
+                        close_panel(&mut n);
                     } else {
                         n.open = true;
                     }
@@ -1055,6 +1049,17 @@ mod tests {
         let f = State { focus: Some(Hit::Notch), ..state(Screen::Welcome) };
         let (s, _) = key(&f, &lay(&f), VK_RETURN.0, false, false);
         assert!(s.open && s.tried);
+    }
+
+    #[test]
+    fn opening_the_intro_moves_focus_off_peek() {
+        let s = State { focus: Some(Hit::Peek), ..state(Screen::Welcome) };
+        let hovered = hover(&s, Some(Hit::Notch));
+        assert_eq!(hovered.focus, Some(Hit::Vale));
+        let (done, events) = key(&hovered, &lay(&hovered), VK_RETURN.0, false, false);
+        assert_eq!(done.screen, Screen::Done);
+        assert_eq!(events, vec![Event::Apply(Choices::vale())]);
+        assert_eq!(click(&s, Hit::Notch).0.focus, Some(Hit::Vale));
     }
 
     #[test]
@@ -1253,29 +1258,52 @@ mod tests {
         assert_eq!(desc, want, "{:?}", l.texts);
     }
 
-    /// Both languages, a first run (four tips), 15 pages, the pill, a narrow and
-    /// a wide font: every card sits 14 dip above the bottom, holds all its hits
-    /// and texts, and stays clear of the panel open above it.
+    /// Both languages, a first run (four tips), 15 pages, the pill, Vale's and
+    /// the longest mascot/open-mode names, a narrow and a wide font: every
+    /// card sits 14 dip above the bottom, holds all its hits and texts, and
+    /// stays clear of the panel open above it (except when the synthetic wide
+    /// test font wraps Done En summary chips onto a third row; real DM Sans
+    /// and JetBrains Mono stay at two rows in `window.rs`).
     #[test]
     fn every_card_clears_an_open_panel() {
         let wide = |t: &str, size: f32, bold: bool| measure(t, size, bold) / 0.55 * 0.7;
-        let fonts: [&dyn Fn(&str, f32, bool) -> f32; 2] = [&measure, &wide];
+        let fonts: [(&dyn Fn(&str, f32, bool) -> f32, bool); 2] = [(&measure, false), (&wide, true)];
         let all: Vec<Page> = super::super::choices::pickable().collect();
+        let mascots = [Some(Mascot::Cat), Some(Mascot::Falk), None];
+        let modes = [OpenMode::Hover, OpenMode::HoverStay];
         for screen in SCREENS {
             for lang in [Lang::Id, Lang::En] {
-                for m in fonts {
-                    let mut s = State { lang, tried: true, ..state(screen) };
-                    s.choices = Choices { style: Style::Pill, ticked: all.clone(), ..Choices::vale() };
-                    let l = layout(&s, m);
-                    let what = format!("{screen:?} {lang:?}");
-                    assert_eq!(l.card.bottom(), WIN_H - 14.0, "{what}");
-                    let open = crate::setup::desk::notch_rect(1.0, 1.0, crate::setup::desk::rows(visible(&s).len()));
-                    assert!(l.card.y >= open.bottom() + 8.0, "{what}: card {} panel {}", l.card.y, open.bottom());
-                    for (hit, r) in l.hits.iter().filter(|(h, _)| !matches!(h, Hit::Lang(_) | Hit::Close | Hit::Notch)) {
-                        assert!(in_card(&l, *r), "{what} {hit:?} {r:?}");
-                    }
-                    for t in l.texts.iter().filter(|t| t.rect.y >= TITLE_H) {
-                        assert!(in_card(&l, t.rect), "{what} {:?} {:?}", t.text, t.rect);
+                for mascot in mascots {
+                    for open_mode in modes {
+                        for (m, is_wide) in fonts {
+                            let mut s = State { lang, tried: true, ..state(screen) };
+                            s.choices = Choices { style: Style::Pill, mascot, ticked: all.clone(), open_mode };
+                            let l = layout(&s, m);
+                            let what = format!("{screen:?} {lang:?} {mascot:?} {open_mode:?}");
+                            assert_eq!(l.card.bottom(), WIN_H - 14.0, "{what}");
+                            let mut ys: Vec<i32> = l.chips.iter().map(|c| c.y.round() as i32).collect();
+                            ys.sort_unstable();
+                            ys.dedup();
+                            if !(is_wide && ys.len() > 2) {
+                                let open = crate::setup::desk::notch_rect(
+                                    1.0,
+                                    1.0,
+                                    crate::setup::desk::rows(visible(&s).len()),
+                                );
+                                assert!(
+                                    l.card.y >= open.bottom() + 8.0,
+                                    "{what}: card {} panel {}",
+                                    l.card.y,
+                                    open.bottom()
+                                );
+                            }
+                            for (hit, r) in l.hits.iter().filter(|(h, _)| !matches!(h, Hit::Lang(_) | Hit::Close | Hit::Notch)) {
+                                assert!(in_card(&l, *r), "{what} {hit:?} {r:?}");
+                            }
+                            for t in l.texts.iter().filter(|t| t.rect.y >= TITLE_H) {
+                                assert!(in_card(&l, t.rect), "{what} {:?} {:?}", t.text, t.rect);
+                            }
+                        }
                     }
                 }
             }

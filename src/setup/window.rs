@@ -953,41 +953,60 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+/// Measures one screen with the real font (tried, pill, all features ticked,
+/// first run): card top, open panel bottom, widest text over its box, and the
+/// number of distinct summary chip rows.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+fn measure_card(
+    fonts: &Fonts,
+    screen: Screen,
+    lang: crate::i18n::Lang,
+    mascot: Option<Mascot>,
+    open_mode: crate::config::OpenMode,
+) -> (f32, f32, f32, usize) {
+    use super::choices::{Choices, pickable};
+    use crate::config::Style;
+    let all: Vec<crate::model::Page> = pickable().collect();
+    let mut s = State::new(
+        screen,
+        Choices { style: Style::Pill, mascot, ticked: all, open_mode },
+        crate::pages::PanelPages::fresh(),
+        lang,
+        true,
+    );
+    s.tried = true;
+    let l = fonts.lay_out(&s);
+    let panel_bottom = super::desk::notch_rect(
+        1.0,
+        1.0,
+        super::desk::rows(layout::visible(&s).len()),
+    )
+    .bottom();
+    let over = l
+        .texts
+        .iter()
+        .chain(l.count.iter())
+        .chain(l.try_line.iter())
+        .map(|t| fonts.width(&t.text, t.size, t.bold) - t.rect.w)
+        .fold(f32::MIN, f32::max);
+    let mut ys: Vec<i32> = l.chips.iter().map(|c| c.y.round() as i32).collect();
+    ys.sort_unstable();
+    ys.dedup();
+    (l.card.y, panel_bottom, over, ys.len())
+}
+
 /// Per screen and language, with the real font (tried, pill, all features
 /// ticked, first run): the card's top, the open panel's bottom, and the
 /// widest text over its box.
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
 fn card_numbers(fonts: &Fonts) -> Vec<(Screen, crate::i18n::Lang, f32, f32, f32)> {
-    use super::choices::{Choices, pickable};
-    use crate::config::Style;
+    use crate::config::OpenMode;
     use crate::i18n::Lang;
-    let all: Vec<crate::model::Page> = pickable().collect();
     let mut out = Vec::new();
     for screen in [Screen::Welcome, Screen::Shape, Screen::Mascot, Screen::Features, Screen::Open, Screen::Done] {
         for lang in [Lang::Id, Lang::En] {
-            let mut s = State::new(
-                screen,
-                Choices { style: Style::Pill, ticked: all.clone(), ..Choices::vale() },
-                crate::pages::PanelPages::fresh(),
-                lang,
-                true,
-            );
-            s.tried = true;
-            let l = fonts.lay_out(&s);
-            let panel_bottom = super::desk::notch_rect(
-                1.0,
-                1.0,
-                super::desk::rows(layout::visible(&s).len()),
-            )
-            .bottom();
-            let over = l
-                .texts
-                .iter()
-                .chain(l.count.iter())
-                .chain(l.try_line.iter())
-                .map(|t| fonts.width(&t.text, t.size, t.bold) - t.rect.w)
-                .fold(f32::MIN, f32::max);
-            out.push((screen, lang, l.card.y, panel_bottom, over));
+            let (card_top, panel_bottom, over, _) = measure_card(fonts, screen, lang, Some(Mascot::Cat), OpenMode::Hover);
+            out.push((screen, lang, card_top, panel_bottom, over));
         }
     }
     out
@@ -1144,23 +1163,35 @@ mod tests {
     }
 
     /// The real DirectWrite font (DM Sans, or JetBrains Mono): on every screen
-    /// the card clears an open 3-row pill panel by at least 8 dip and no line
-    /// is cut.
+    /// with Vale's and the longest mascot/open-mode names, the card clears an
+    /// open 3-row pill panel by at least 8 dip, summary chips use at most two
+    /// rows, and no line is cut.
     #[test]
     fn the_real_font_fits_every_card() {
+        use crate::config::OpenMode;
+        use crate::i18n::Lang;
+        let screens = [Screen::Welcome, Screen::Shape, Screen::Mascot, Screen::Features, Screen::Open, Screen::Done];
+        let mascots = [Some(Mascot::Cat), Some(Mascot::Falk), None];
+        let modes = [OpenMode::Hover, OpenMode::HoverStay];
         for ui in [UiFont::Sans, UiFont::Mono] {
             let fonts = Fonts::new(ui).expect("DirectWrite");
             eprintln!("{ui:?} in {}", fonts.face.family);
-            for (screen, lang, card_top, panel_bottom, over) in card_numbers(&fonts) {
-                eprintln!(
-                    "{ui:?} {screen:?} {lang:?}: card {card_top:.1} panel {panel_bottom:.1} gap {:.1} over {over:.1}",
-                    card_top - panel_bottom
-                );
-                assert!(
-                    card_top >= panel_bottom + 8.0,
-                    "{ui:?} {screen:?} {lang:?}: card {card_top} panel {panel_bottom}"
-                );
-                assert!(over <= 0.5, "{ui:?} {screen:?} {lang:?}: a line {over} too wide");
+            for screen in screens {
+                for lang in [Lang::Id, Lang::En] {
+                    for mascot in mascots {
+                        for open_mode in modes {
+                            let (card_top, panel_bottom, over, chip_rows) =
+                                measure_card(&fonts, screen, lang, mascot, open_mode);
+                            let what = format!("{ui:?} {screen:?} {lang:?} {mascot:?} {open_mode:?}");
+                            assert!(
+                                card_top >= panel_bottom + 8.0,
+                                "{what}: card {card_top} panel {panel_bottom}"
+                            );
+                            assert!(over <= 0.5, "{what}: a line {over} too wide");
+                            assert!(chip_rows <= 2, "{what}: summary chips took {chip_rows} rows");
+                        }
+                    }
+                }
             }
         }
     }
