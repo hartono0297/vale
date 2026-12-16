@@ -3,6 +3,7 @@
 //! `docs/superpowers/specs/2026-12-15-setup-awal-design.md`.
 //!
 //! - `choices`: pure rules, what a choice means for the config.
+//! - `desk`: pure geometry of the desk, its notch and the card.
 //! - `layout`: pure screens, geometry, hits, clicks and keys of the window.
 //! - `window`: the Win32 window, Direct2D drawing, input, `--setup`.
 //!
@@ -10,6 +11,7 @@
 //! with `WM_APP_SETUP`, and the island applies it as Settings actions.
 
 pub mod choices;
+pub mod desk;
 pub mod layout;
 mod window;
 
