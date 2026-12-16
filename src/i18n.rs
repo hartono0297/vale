@@ -4956,6 +4956,9 @@ mod tests {
                 update_up_to_date(lang, "3.10.0"),
                 update_done(lang, "3.11.0"),
                 update_installed(lang, "3.10.0"),
+                setup_vale_short(lang, "Notch", text(lang, Key::MascotCat), 9),
+                setup_feat_short(lang, 1),
+                setup_feat_count(lang, 3),
                 focus_done_body(lang, 5),
                 break_done_body(lang, 2, 4),
                 session_of(lang, 1, 4),
@@ -5872,8 +5875,64 @@ mod tests {
         );
         assert_eq!(text(Lang::Id, Key::SetupTryDone), "Berhasil. Begitu cara bukanya.");
         assert_eq!(text(Lang::En, Key::SetupTryDone), "That's it. That's how it opens.");
+        assert_eq!(
+            text(Lang::Id, Key::SetupHelloSub),
+            "Vale tinggal di notch di atas layar. Coba arahkan kursor ke sana."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupHelloSub),
+            "Vale lives in the notch at the top of the screen. Point at it."
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupOwnDesc),
+            "Bentuk, maskot, fitur dan cara buka. 4 langkah."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupOwnDesc),
+            "Shape, mascot, features and how it opens. 4 steps."
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupShapeSub),
+            "Lihat notch di atas ikut berubah."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupShapeSub),
+            "Watch the notch above change."
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupNotchDesc),
+            "Menempel di tepi atas layar"
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupNotchDesc),
+            "Hangs from the top edge"
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupPillDesc),
+            "Melayang sedikit di bawah tepi atas"
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupPillDesc),
+            "Floats just below the top edge"
+        );
+        assert_eq!(
+            text(Lang::Id, Key::SetupMascotSub),
+            "Pilih satu, lalu klik maskotnya di notch untuk menyapa."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupMascotSub),
+            "Pick one, then click it on the notch to say hi."
+        );
         assert_eq!(text(Lang::Id, Key::SetupFeaturesTitle), "Fitur di panel");
         assert_eq!(text(Lang::En, Key::SetupFeaturesTitle), "Features on the panel");
+        assert_eq!(
+            text(Lang::Id, Key::SetupFeaturesSub),
+            "Pintasan selalu ada. Panel di atas ikut berubah saat kamu mencentang."
+        );
+        assert_eq!(
+            text(Lang::En, Key::SetupFeaturesSub),
+            "Shortcuts is always there. The panel above changes as you tick."
+        );
         assert_eq!(
             text(Lang::Id, Key::SetupDoneSub),
             "Notch di atas sudah memakai setelanmu."
