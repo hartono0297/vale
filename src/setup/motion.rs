@@ -30,7 +30,7 @@ pub const TRY_MS: u64 = 160;
 pub enum Anim {
     Card,
     Morph { from: f32 },
-    Open { from: f32 },
+    Open { from: f32, tiles: f32 },
     Pop(Page),
     Count { from: usize },
     Greet(Mascot),
@@ -260,17 +260,18 @@ impl Motion {
                 Anim::Morph { from } => {
                     f.pill = from + (pill_target - from) * ease(frac(e, MORPH_MS));
                 }
-                Anim::Open { from } => {
+                Anim::Open { from, tiles } => {
                     f.open = from + (open_target - from) * ease(frac(e, OPEN_MS));
                     if s.open {
                         let delay = Duration::from_millis(TILES_DELAY_MS);
-                        f.tiles_alpha = if e < delay {
+                        let delayed = if e < delay {
                             0.0
                         } else {
                             frac(e - delay, TILES_MS)
                         };
+                        f.tiles_alpha = tiles + (1.0 - tiles) * delayed;
                     } else {
-                        f.tiles_alpha = f.open;
+                        f.tiles_alpha = f.open.min(tiles);
                     }
                 }
                 Anim::Pop(page) => {
@@ -330,7 +331,7 @@ pub fn changes(old: Option<&State>, new: &State, cur: &Frame) -> Vec<Anim> {
         out.push(Anim::Morph { from: cur.pill });
     }
     if old.open != new.open {
-        out.push(Anim::Open { from: cur.open });
+        out.push(Anim::Open { from: cur.open, tiles: cur.tiles_alpha });
     }
     let on_features = old.screen == Screen::Features && new.screen == Screen::Features;
     if (new.open || on_features)
@@ -404,7 +405,7 @@ mod tests {
     fn turning_motion_off_stops_everything() {
         let t0 = Instant::now();
         let mut m = Motion::new(true);
-        m.start(Anim::Open { from: 0.0 }, t0);
+        m.start(Anim::Open { from: 0.0, tiles: 0.0 }, t0);
         m.set_on(false);
         assert!(!m.moving(t0));
         let mut off = Motion::new(false);
@@ -490,7 +491,10 @@ mod tests {
     fn durations_match_all_variants() {
         assert_eq!(duration(Anim::Card), ms(CARD_MS));
         assert_eq!(duration(Anim::Morph { from: 0.0 }), ms(MORPH_MS));
-        assert_eq!(duration(Anim::Open { from: 0.0 }), ms(OPEN_MS.max(TILES_DELAY_MS + TILES_MS)));
+        assert_eq!(
+            duration(Anim::Open { from: 0.0, tiles: 0.0 }),
+            ms(OPEN_MS.max(TILES_DELAY_MS + TILES_MS)),
+        );
         assert_eq!(duration(Anim::Pop(Page::Notes)), ms(POP_MS));
         assert_eq!(duration(Anim::Count { from: 0 }), ms(COUNT_MS));
         assert_eq!(duration(Anim::Try), ms(TRY_MS));
@@ -641,13 +645,13 @@ mod tests {
         let tried = hover(&welcome, Some(Hit::Notch));
         assert_eq!(
             changes(Some(&welcome), &tried, &still),
-            vec![Anim::Card, Anim::Open { from: 0.0 }],
+            vec![Anim::Card, Anim::Open { from: 0.0, tiles: 0.0 }],
         );
         // Leaving the notch closes the panel without sliding the card again.
         let closed = hover(&tried, None);
         assert_eq!(
             changes(Some(&tried), &closed, &Frame::still(0.0, 1.0, Expr::Idle)),
-            vec![Anim::Open { from: 1.0 }],
+            vec![Anim::Open { from: 1.0, tiles: 1.0 }],
         );
 
         // Going back to a tried Welcome slides the card without re-greeting.
@@ -691,7 +695,7 @@ mod tests {
         let s = State { open: false, ..st(Screen::Features) };
 
         // Closing panel fades tiles alongside open and reverses smoothly.
-        m.start(Anim::Open { from: 1.0 }, t0);
+        m.start(Anim::Open { from: 1.0, tiles: 1.0 }, t0);
         let mid_close = m.frame(&s, t0 + ms(OPEN_MS / 2));
         assert!(mid_close.open > 0.0 && mid_close.open < 1.0);
         assert_eq!(mid_close.tiles_alpha, mid_close.open);
@@ -701,9 +705,11 @@ mod tests {
         }
         let reopened = m.frame(&opened, t0 + ms(OPEN_MS / 2));
         assert!((reopened.open - mid_close.open).abs() < 1e-4);
-        assert_eq!(reopened.tiles_alpha, 0.0);
+        assert!(mid_close.tiles_alpha > 0.0);
+        assert!((reopened.tiles_alpha - mid_close.tiles_alpha).abs() < 1e-4);
         let fading_in = m.frame(&opened, t0 + ms(OPEN_MS / 2 + TILES_DELAY_MS + TILES_MS / 2));
-        assert!((fading_in.tiles_alpha - 0.5).abs() < 1e-4);
+        let want_mid = mid_close.tiles_alpha + (1.0 - mid_close.tiles_alpha) * 0.5;
+        assert!((fading_in.tiles_alpha - want_mid).abs() < 1e-4);
 
         // Card, Pop, Count, Arrow, Try, Greet, React, and happy hold.
         let mut m = Motion::new(true);
@@ -747,5 +753,30 @@ mod tests {
         off.start(Anim::React(Mascot::Corgi), t0);
         assert_eq!(off.frame(&opened, t0 + ms(100)), Frame::still(0.0, 1.0, Expr::Happy));
         assert_eq!(off.frame(&opened, t0 + ms(HAPPY_MS)), Frame::still(0.0, 1.0, Expr::Idle));
+    }
+
+    #[test]
+    fn a_quick_leave_before_tiles_appear_never_flashes_them() {
+        let t0 = Instant::now();
+        let closed = st(Screen::Done);
+        let opened = State { open: true, ..closed.clone() };
+        let mut m = Motion::new(true);
+        for a in changes(Some(&closed), &opened, &m.frame(&closed, t0)) {
+            m.start(a, t0);
+        }
+        let leave_at = t0 + ms(60);
+        let cur = m.frame(&opened, leave_at);
+        assert!(cur.open > 0.0 && cur.open < 1.0);
+        assert_eq!(cur.tiles_alpha, 0.0);
+
+        for a in changes(Some(&opened), &closed, &cur) {
+            m.start(a, leave_at);
+        }
+        for dt in [0, 20, 60, 110, 180, OPEN_MS, 240] {
+            let f = m.frame(&closed, leave_at + ms(dt));
+            assert_eq!(f.tiles_alpha, 0.0, "tiles flashed at +{dt}ms: {f:?}");
+        }
+        assert!((m.frame(&closed, leave_at).open - cur.open).abs() < 1e-4);
+        assert_eq!(m.frame(&closed, leave_at + ms(OPEN_MS)).open, 0.0);
     }
 }
