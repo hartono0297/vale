@@ -52,12 +52,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, HTCAPTION,
-    HTCLIENT, IDC_ARROW, IsIconic, KillTimer, LoadCursorW, LoadIconW, RegisterClassExW,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos,
-    SetWindowTextW, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
-    WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    HTCLIENT, IDC_ARROW, IsIconic, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
+    RegisterClassExW, SIZE_MINIMIZED, SIZE_RESTORED, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT,
+    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU,
 };
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
@@ -197,6 +198,39 @@ fn ceil_ms(d: Duration) -> u32 {
     ms.clamp(1, u128::from(u32::MAX)) as u32
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FaceTimerOp {
+    Keep,
+    Set(u32),
+    Kill,
+}
+
+/// Decides whether `TIMER_FACE` needs `SetTimer`, `KillTimer`, or nothing,
+/// avoiding redundant timer syscalls on every frame of an animation.
+fn face_timer_op(
+    armed: Option<Instant>,
+    want_rem: Option<Duration>,
+    now: Instant,
+) -> (Option<Instant>, FaceTimerOp) {
+    match want_rem {
+        None => match armed {
+            Some(_) => (None, FaceTimerOp::Kill),
+            None => (None, FaceTimerOp::Keep),
+        },
+        Some(rem) => {
+            let want = now + rem;
+            let same = armed.is_some_and(|prev| {
+                prev.max(want).saturating_duration_since(prev.min(want)) < Duration::from_millis(1)
+            });
+            if same {
+                (armed, FaceTimerOp::Keep)
+            } else {
+                (Some(want), FaceTimerOp::Set(ceil_ms(rem)))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct NotchGeomKey([u32; 6]);
 
@@ -327,6 +361,8 @@ struct Win {
     layout: Layout,
     motion: Motion,
     clock: Option<FrameClock>,
+    /// Deadline currently armed on `TIMER_FACE`, if any.
+    face_due: Option<Instant>,
     dpi: u32,
     fonts: Fonts,
     d2d: ID2D1Factory,
@@ -535,6 +571,7 @@ impl Win {
             state,
             motion,
             clock: None,
+            face_due: None,
             dpi: effective_dpi(args.area, args.dpi),
             robot: RobotPainter::new(&d2d).ok()?,
             icons: IconSet::new(&d2d).ok()?,
@@ -561,25 +598,28 @@ impl Win {
         (x as f32 * k, y as f32 * k)
     }
 
-    /// Keeps the frame clock alive only while an animation moves and arms the
-    /// one-shot timer while the mascot holds its happy face.
+    /// Keeps the frame clock alive only while an animation moves and the
+    /// window is not minimised, and updates the one-shot happy-face timer only
+    /// when its due time changes.
     fn sync(&mut self, now: Instant) {
         self.motion.prune(now);
-        let moving = self.motion.moving(now);
-        if moving && self.clock.is_none() {
+        let iconic = unsafe { IsIconic(self.hwnd).as_bool() };
+        let want_clock = !iconic && self.motion.moving(now);
+        if want_clock && self.clock.is_none() {
             self.clock = Some(FrameClock::start(self.hwnd.0 as isize));
-        } else if !moving {
+        } else if !want_clock {
             self.clock = None;
         }
-        unsafe {
-            match self.motion.face_revert_in(now) {
-                Some(rem) => {
-                    SetTimer(Some(self.hwnd), TIMER_FACE, ceil_ms(rem), None);
-                }
-                None => {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_FACE);
-                }
-            }
+        let (due, op) = face_timer_op(self.face_due, self.motion.face_revert_in(now), now);
+        self.face_due = due;
+        match op {
+            FaceTimerOp::Keep => {}
+            FaceTimerOp::Set(ms) => unsafe {
+                SetTimer(Some(self.hwnd), TIMER_FACE, ms, None);
+            },
+            FaceTimerOp::Kill => unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_FACE);
+            },
         }
     }
 
@@ -624,6 +664,7 @@ impl Win {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_FACE);
         }
+        self.face_due = None;
         self.sync(Instant::now());
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
@@ -1447,7 +1488,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_SIZE => {
             let (w, h) = ((lparam.0 & 0xFFFF) as u32, ((lparam.0 >> 16) & 0xFFFF) as u32);
-            with(|win| win.resize(w, h));
+            with(|win| {
+                win.resize(w, h);
+                if wparam.0 == SIZE_MINIMIZED as usize || wparam.0 == SIZE_RESTORED as usize {
+                    win.sync(Instant::now());
+                }
+            });
         }
         WM_NCHITTEST => {
             let hit = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -1501,7 +1547,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             return LRESULT(0);
         }
         WM_APP_FRAME => {
-            with(|w| w.tick());
+            if with(|w| w.tick()).is_none() && WIN.with(|cell| cell.try_borrow_mut().is_err()) {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_APP_FRAME, WPARAM(0), LPARAM(0));
+                }
+            }
             return LRESULT(0);
         }
         WM_TIMER => {
@@ -1875,6 +1925,43 @@ mod tests {
         assert_eq!(ceil_ms(Duration::from_nanos(1_000_001)), 2);
         assert_eq!(ceil_ms(Duration::from_millis(1399) + Duration::from_nanos(500_000)), 1400);
         assert_eq!(ceil_ms(Duration::from_millis(1400)), 1400);
+    }
+
+    #[test]
+    fn face_timer_only_updates_when_the_due_time_changes() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+
+        // Idle: no KillTimer.
+        let (due, op) = face_timer_op(None, None, t0);
+        assert_eq!((due, op), (None, FaceTimerOp::Keep));
+
+        // First hold arms the timer once.
+        let (due, op) = face_timer_op(due, Some(ms(1400)), t0);
+        assert_eq!(op, FaceTimerOp::Set(1400));
+        assert_eq!(due, Some(t0 + ms(1400)));
+
+        // Subsequent frames for the same hold do not re-arm SetTimer (even with sub-ms jitter).
+        let (due2, op) = face_timer_op(due, Some(ms(1384)), t0 + ms(16));
+        assert_eq!((due2, op), (due, FaceTimerOp::Keep));
+        let (due3, op) = face_timer_op(due2, Some(ms(1368) + Duration::from_nanos(100)), t0 + ms(32));
+        assert_eq!((due3, op), (due, FaceTimerOp::Keep));
+
+        // A new reaction extends the due time and re-arms once.
+        let (due, op) = face_timer_op(due3, Some(ms(1400)), t0 + ms(500));
+        assert_eq!(op, FaceTimerOp::Set(1400));
+        assert_eq!(due, Some(t0 + ms(1900)));
+
+        // Expiry kills the timer once; further idle frames are no-ops.
+        let (due, op) = face_timer_op(due, None, t0 + ms(1900));
+        assert_eq!((due, op), (None, FaceTimerOp::Kill));
+        let (due, op) = face_timer_op(due, None, t0 + ms(1916));
+        assert_eq!((due, op), (None, FaceTimerOp::Keep));
+
+        // Clearing face_due on an early WM_TIMER fire re-arms for the remainder.
+        let (due, op) = face_timer_op(None, Some(Duration::from_micros(500)), t0 + ms(1899));
+        assert_eq!(op, FaceTimerOp::Set(1));
+        assert!(due.is_some());
     }
 
     #[test]
