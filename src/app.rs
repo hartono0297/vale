@@ -12528,7 +12528,7 @@ fn panel_rest_h(style: Style, shown: &ShownPanel) -> f32 {
 
 /// Windows' "Animation effects" (Settings, Accessibility, Visual effects;
 /// `SPI_GETCLIENTAREAANIMATION`). On when it cannot be read.
-fn client_animations_on() -> bool {
+pub(crate) fn client_animations_on() -> bool {
     // A BOOL: four bytes.
     let mut on: i32 = 1;
     let read = unsafe {
