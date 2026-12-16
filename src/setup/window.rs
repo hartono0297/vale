@@ -8,26 +8,31 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_FLAT, D2D1_DASH_STYLE_DASH, D2D1_ELLIPSE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_IMMEDIATELY, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT,
+    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH, D2D1_DASH_STYLE_SOLID,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
+    D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_IMMEDIATELY, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1CreateFactory,
+    ID2D1Factory, ID2D1HwndRenderTarget, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -52,24 +57,33 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SIZE, WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
 };
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
+use super::desk;
 use super::layout::{self, Hit, Ink, Layout, Rect, Screen, State, TITLE_H, WIN_H, WIN_W};
+use super::motion::Frame;
 use super::{Event, OpenArgs, effective_dpi, place, post_event};
-use crate::config::UiFont;
-use crate::i18n::{Key, text};
+use crate::config::{Style, UiFont};
+use crate::i18n::{self, Key, text};
+use crate::shortcuts::page_icon;
 use crate::theme::{CatAccessory, Coat, Mascot, Surface, WindowPalette};
-use crate::ui::settings_controls::{mix, primary_fill, tag_colors};
-use crate::ui::settings_window::Rc;
 use crate::ui::cat_style::CatLook;
 use crate::ui::fonts::{Face, Role};
+use crate::ui::icons::IconSet;
 use crate::ui::robot::{Expr, Pose, RobotPainter};
+use crate::ui::settings_controls::{mix, primary_fill, tag_colors};
+use crate::ui::settings_window::Rc;
 
 const CLASS: PCWSTR = w!("ValeSetup");
 
+/// The desk behind the notch and the card (the mockup's `--desk`).
+const DESK_LIGHT: u32 = 0xE8DED1;
+const DESK_DARK: u32 = 0x120E0B;
+/// The card's soft shadow colour (`rgba(23,18,15)` in the mockup).
+const SHADOW: u32 = 0x17120F;
 /// The shape pictures' wallpaper (the mockup's `--wall`).
 const WALL: u32 = 0x55606B;
-/// The text on the island-coloured tip badges (the mockup's `--isl-tx`).
+/// The text on the desk notch and the island-coloured tip badges (the mockup's `--isl-tx`).
 const ISLAND_TEXT: u32 = 0xF4EDE4;
 /// The close button's hover, as on Windows' own caption.
 const CLOSE_HOVER: u32 = 0xE81123;
@@ -160,6 +174,7 @@ impl Fonts {
 struct Target {
     rt: ID2D1HwndRenderTarget,
     brush: ID2D1SolidColorBrush,
+    layer: ID2D1Layer,
 }
 
 struct Win {
@@ -171,11 +186,13 @@ struct Win {
     fonts: Fonts,
     d2d: ID2D1Factory,
     robot: RobotPainter,
+    icons: IconSet,
     dash: ID2D1StrokeStyle,
+    round: ID2D1StrokeStyle,
     target: Option<Target>,
     p: WindowPalette,
     /// The island's surface and the mascots' coats: the island's fill for
-    /// the shape pictures and the tip badges follows the mascot picked.
+    /// the desk notch, the shape pictures and the tip badges follows the mascot picked.
     surface: Surface,
     look: CatLook,
     /// Frames lost in a row (`paint` retries a few times).
@@ -335,6 +352,21 @@ impl Win {
             )
         }
         .ok()?;
+        let round = unsafe {
+            d2d.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 10.0,
+                    dashStyle: D2D1_DASH_STYLE_SOLID,
+                    dashOffset: 0.0,
+                },
+                None,
+            )
+        }
+        .ok()?;
         let fonts = Fonts::new(args.font).ok()?;
         let p = crate::theme::window_for(
             args.accent,
@@ -351,9 +383,11 @@ impl Win {
             state,
             dpi: effective_dpi(args.area, args.dpi),
             robot: RobotPainter::new(&d2d).ok()?,
+            icons: IconSet::new(&d2d).ok()?,
             fonts,
             d2d,
             dash,
+            round,
             target: None,
             p,
             surface: args.surface,
@@ -401,12 +435,12 @@ impl Win {
         }
         let (x, y) = self.dip(x, y);
         let hover = layout::hit_at(&self.layout, x, y);
-        self.set_state(State { hover, ..self.state.clone() });
+        self.set_state(layout::hover(&self.state, hover));
     }
 
     fn pointer_leave(&mut self) {
         self.tracking = false;
-        self.set_state(State { hover: None, ..self.state.clone() });
+        self.set_state(layout::hover(&self.state, None));
     }
 
     /// A press shows on its hit; the click comes on the release over it. A
@@ -429,12 +463,10 @@ impl Win {
             let _ = ReleaseCapture();
         }
         let (x, y) = self.dip(x, y);
-        let over = layout::hit_at(&self.layout, x, y);
         let pressed = self.state.pressed;
-        let mut s = State { pressed: None, ..self.state.clone() };
-        let mut events = Vec::new();
-        if let Some(hit) = pressed.filter(|h| Some(*h) == over) {
-            (s, events) = layout::click(&s, hit);
+        let clicked = pressed.is_some() && pressed == layout::hit_at(&self.layout, x, y);
+        let (mut s, events) = layout::release(&self.state, &self.layout, pressed, x, y);
+        if clicked {
             s.hover = layout::hit_at(&self.fonts.lay_out(&s), x, y);
         }
         self.set_state(s);
@@ -517,7 +549,8 @@ impl Win {
             let rt = self.d2d.CreateHwndRenderTarget(&props, &hwnd_props)?;
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
             let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None)?;
-            self.target = Some(Target { rt, brush });
+            let layer = rt.CreateLayer(None)?;
+            self.target = Some(Target { rt, brush, layer });
         }
         Ok(())
     }
@@ -529,12 +562,13 @@ impl Win {
         }
         let t = self.target.as_ref().expect("ensured");
         let rt: &ID2D1RenderTarget = &t.rt;
-        let painter = Painter { win: self, rt, brush: &t.brush };
+        let painter = Painter { win: self, rt, brush: &t.brush, layer: &t.layer };
+        let frame = still_frame(&self.state);
         unsafe {
             rt.BeginDraw();
             rt.Clear(Some(&color(self.p.card, 1.0)));
         }
-        painter.frame();
+        painter.frame(&frame);
         if unsafe { rt.EndDraw(None, None) }.is_ok() {
             self.lost = 0;
             return;
@@ -602,10 +636,66 @@ fn island_rgb(surface: Surface, look: CatLook, mascot: Option<Mascot>) -> u32 {
     surface.resolve(coat_of(look), mascot.is_some()).rgb()
 }
 
+/// A resting frame built from `s` (no running animations).
+fn still_frame(s: &State) -> Frame {
+    let pill = if s.choices.style == Style::Pill { 1.0 } else { 0.0 };
+    let open = if s.open { 1.0 } else { 0.0 };
+    Frame::still(pill, open, Expr::Idle)
+}
+
+/// Rounded rect with independent top and bottom corner radii, for the desk
+/// notch and its morph between Notch and Pill.
+fn notch_geometry(
+    d2d: &ID2D1Factory,
+    r: Rect,
+    top_r: f32,
+    bot_r: f32,
+) -> Result<ID2D1PathGeometry> {
+    let max_r = (r.w * 0.5).min(r.h * 0.5).max(0.0);
+    let tr = top_r.clamp(0.0, max_r);
+    let br = bot_r.clamp(0.0, max_r);
+    let arc = |to: Vector2, rad: f32| D2D1_ARC_SEGMENT {
+        point: to,
+        size: D2D_SIZE_F { width: rad, height: rad },
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    };
+    unsafe {
+        let geom = d2d.CreatePathGeometry()?;
+        let sink = geom.Open()?;
+        sink.BeginFigure(Vector2::new(r.x + tr, r.y), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLine(Vector2::new(r.right() - tr, r.y));
+        if tr > 0.0 {
+            sink.AddArc(&arc(Vector2::new(r.right(), r.y + tr), tr));
+        }
+        if r.bottom() - br > r.y + tr {
+            sink.AddLine(Vector2::new(r.right(), r.bottom() - br));
+        }
+        if br > 0.0 {
+            sink.AddArc(&arc(Vector2::new(r.right() - br, r.bottom()), br));
+        }
+        sink.AddLine(Vector2::new(r.x + br, r.bottom()));
+        if br > 0.0 {
+            sink.AddArc(&arc(Vector2::new(r.x, r.bottom() - br), br));
+        }
+        if r.bottom() - br > r.y + tr {
+            sink.AddLine(Vector2::new(r.x, r.y + tr));
+        }
+        if tr > 0.0 {
+            sink.AddArc(&arc(Vector2::new(r.x + tr, r.y), tr));
+        }
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        Ok(geom)
+    }
+}
+
 struct Painter<'a> {
     win: &'a Win,
     rt: &'a ID2D1RenderTarget,
     brush: &'a ID2D1SolidColorBrush,
+    layer: &'a ID2D1Layer,
 }
 
 impl Painter<'_> {
@@ -649,19 +739,190 @@ impl Painter<'_> {
         };
     }
 
+    fn line_round(&self, a: (f32, f32), b: (f32, f32), width: f32) {
+        unsafe {
+            self.rt.DrawLine(
+                Vector2::new(a.0, a.1),
+                Vector2::new(b.0, b.1),
+                self.brush,
+                width,
+                &self.win.round,
+            )
+        };
+    }
+
     fn island(&self) -> u32 {
         island_rgb(self.win.surface, self.win.look, self.win.state.choices.mascot)
     }
 
-    fn frame(&self) {
+    fn is_title_hit(hit: Hit) -> bool {
+        matches!(hit, Hit::Lang(_) | Hit::Close)
+    }
+
+    fn frame(&self, f: &Frame) {
         let w = self.win;
         let (p, l, s) = (&w.p, &w.layout, &w.state);
-        // The title bar's hairline.
+
+        // 1. Title bar (cleared to `p.card` by `Win::paint`).
         self.set_rgba(p.border);
         self.line((0.0, TITLE_H - 0.5), (WIN_W, TITLE_H - 0.5), 1.0);
         self.fill(l.seg, 8.0, p.button, 1.0);
+        for (hit, r) in l.hits.iter().filter(|(h, _)| Self::is_title_hit(*h)) {
+            self.hit(*hit, *r, s);
+        }
+        for (hit, r) in l.icons.iter().filter(|(h, _)| Self::is_title_hit(*h)) {
+            self.icon(*hit, *r, s);
+        }
+        for t in l.texts.iter().filter(|t| t.rect.y < TITLE_H) {
+            self.text(t);
+        }
+
+        // 2. Desk background.
+        let desk_rect = Rect { x: 0.0, y: TITLE_H, w: WIN_W, h: WIN_H - TITLE_H };
+        self.fill(desk_rect, 0.0, if p.light { DESK_LIGHT } else { DESK_DARK }, 1.0);
+
+        // 3. Faint decorative windows on the desk.
+        for dw in desk::windows() {
+            self.fill(dw, 8.0, p.card, 0.55);
+            self.set_rgba(p.border);
+            self.outline(dw, 8.0, 1.0);
+            self.set_rgba(p.border);
+            self.fill_brush(Rect { x: dw.x + 10.0, y: dw.y + 9.0, w: dw.w * 0.4, h: 6.0 }, 3.0);
+        }
+
+        // 4. Up arrow on Welcome before the try.
+        if let Some(ar) = l.arrow {
+            let sx = ar.w / 20.0;
+            let sy = ar.h / 20.0;
+            let y0 = ar.y + f.arrow_dy;
+            let tip = (ar.x + 10.0 * sx, y0 + 4.5 * sy);
+            self.set(tag_colors(p).0, 1.0);
+            self.line_round((ar.x + 10.0 * sx, y0 + 16.0 * sy), tip, 2.0);
+            self.line_round((ar.x + 5.0 * sx, y0 + 9.5 * sy), tip, 2.0);
+            self.line_round(tip, (ar.x + 15.0 * sx, y0 + 9.5 * sy), 2.0);
+        }
+
+        // 5. Desk notch (shape, mascot, clock, and panel tiles).
+        let vis = layout::visible(s);
+        let notch_r = desk::notch_rect(f.pill, f.open, desk::rows(vis.len()));
+        let (top_r, bot_r) = desk::notch_radii(f.pill, f.open, notch_r);
+        if let Ok(geom) = notch_geometry(&w.d2d, notch_r, top_r, bot_r) {
+            self.set(self.island(), 1.0);
+            unsafe { self.rt.FillGeometry(&geom, self.brush, None) };
+        }
+        if !p.light {
+            let inner = grow(notch_r, -0.5);
+            if let Ok(geom) =
+                notch_geometry(&w.d2d, inner, (top_r - 0.5).max(0.0), (bot_r - 0.5).max(0.0))
+            {
+                self.set(ISLAND_TEXT, 0.24);
+                unsafe { self.rt.DrawGeometry(&geom, self.brush, 1.0, None) };
+            }
+        }
+        unsafe { self.rt.PushAxisAlignedClip(&d2d(notch_r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        if let Some(mascot) = s.choices.mascot {
+            let look = CatLook { mascot, ..w.look };
+            w.robot.paint(
+                self.rt,
+                self.brush,
+                desk::mascot_rect(notch_r),
+                f.expr,
+                f.pose,
+                1.0,
+                look,
+            );
+        }
+        let clk = desk::clock_rect(notch_r);
+        if let Ok(tl) = w.fonts.layout("09.41", 13.0, true, clk.w, clk.h) {
+            unsafe {
+                let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                self.set(ISLAND_TEXT, 1.0);
+                self.rt.DrawTextLayout(
+                    Vector2::new(clk.x, clk.y),
+                    &tl,
+                    self.brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
+            }
+        }
+        if f.tiles_alpha > 0.0 {
+            let a = f.tiles_alpha.clamp(0.0, 1.0);
+            for (i, &page) in vis.iter().enumerate() {
+                let tile = desk::tile_rect(notch_r, i);
+                let pop_scale = f.pops.iter().find(|(pg, _)| *pg == page).map(|&(_, sc)| sc);
+                let mut before = Matrix3x2::identity();
+                if let Some(scale) = pop_scale {
+                    let cx = tile.x + tile.w * 0.5;
+                    let cy = tile.y + tile.h * 0.5;
+                    unsafe {
+                        self.rt.GetTransform(&mut before);
+                        self.rt.SetTransform(
+                            &(Matrix3x2::scale_around(scale, scale, Vector2::new(cx, cy)) * before),
+                        );
+                    }
+                }
+                self.fill(tile, 10.0, ISLAND_TEXT, 0.08 * a);
+                let _ = w.icons.draw(
+                    self.rt,
+                    self.brush,
+                    page_icon(page),
+                    tile,
+                    tile.h * 0.5,
+                    ISLAND_TEXT,
+                    a,
+                    None,
+                );
+                if pop_scale.is_some() {
+                    unsafe { self.rt.SetTransform(&before) };
+                }
+            }
+        }
+        unsafe { self.rt.PopAxisAlignedClip() };
+
+        // 6. Floating card shadow, fill and outline.
+        self.set(SHADOW, 0.025);
+        for i in 1..=8 {
+            let d = i as f32;
+            let mut sh = grow(l.card, d);
+            sh.y += d * 1.25;
+            self.fill_brush(sh, desk::CARD_R + d);
+        }
+        self.fill(l.card, desk::CARD_R, p.card, 1.0);
+        self.set_rgba(p.border);
+        self.outline(l.card, desk::CARD_R, 1.0);
+
+        // 7. Card content, translated by `f.card_dy` and faded by `f.card_alpha`.
+        let use_layer = f.card_alpha < 0.999;
+        let use_shift = f.card_dy.abs() > 1e-4;
+        if use_layer {
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: d2d(l.card),
+                geometricMask: ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: f.card_alpha.clamp(0.0, 1.0),
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            unsafe { self.rt.PushLayer(&params, self.layer) };
+        } else if use_shift {
+            unsafe { self.rt.PushAxisAlignedClip(&d2d(l.card), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        }
+        let mut before = Matrix3x2::identity();
+        if use_shift {
+            unsafe {
+                self.rt.GetTransform(&mut before);
+                self.rt.SetTransform(&(Matrix3x2::translation(0.0, f.card_dy) * before));
+            }
+        }
+
         for (r, on) in &l.dots {
             self.fill(*r, r.h / 2.0, if *on { p.accent } else { p.button_hover }, 1.0);
+        }
+        for c in &l.chips {
+            self.fill(*c, 8.0, p.card, 1.0);
+            self.set_rgba(p.border);
+            self.outline(*c, 8.0, 1.0);
         }
         for b in &l.badges {
             self.fill(*b, 7.0, self.island(), 1.0);
@@ -671,21 +932,73 @@ impl Painter<'_> {
                 self.outline(*b, 7.0, 1.0);
             }
         }
-        for (hit, r) in &l.hits {
+        for (hit, r) in l.hits.iter().filter(|(h, _)| !Self::is_title_hit(*h) && *h != Hit::Notch) {
             self.hit(*hit, *r, s);
         }
-        for (hit, r) in &l.icons {
+        for (hit, r) in l.icons.iter().filter(|(h, _)| !Self::is_title_hit(*h)) {
             self.icon(*hit, *r, s);
         }
-        for t in &l.texts {
+        for t in l.texts.iter().filter(|t| t.rect.y >= TITLE_H) {
             self.text(t);
         }
-        if s.hover == Some(Hit::SkipRest) {
-            self.underline(l, Hit::SkipRest);
+        if let Some(t) = &l.count {
+            if let Some((from, progress)) = f.count {
+                let pt = progress.clamp(0.0, 1.0);
+                let old = layout::Text { text: i18n::setup_feat_short(s.lang, from), ..t.clone() };
+                unsafe { self.rt.PushAxisAlignedClip(&d2d(t.rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                self.text_at(&old, -8.0 * pt, 1.0 - pt);
+                self.text_at(t, 8.0 * (1.0 - pt), pt);
+                unsafe { self.rt.PopAxisAlignedClip() };
+            } else {
+                self.text(t);
+            }
         }
-        if let Some((hit, r)) = s.focus.and_then(|f| l.hits.iter().find(|(h, _)| *h == f)) {
+        if let Some(t) = &l.try_line {
+            let a = f.try_alpha.clamp(0.0, 1.0);
+            if s.try_ok {
+                let x0 = t.rect.x - 22.0;
+                let cy = t.rect.y + t.rect.h / 2.0;
+                self.set(ink_rgb(p, Ink::Tag), a);
+                self.line_round((x0 + 2.5, cy + 0.5), (x0 + 6.0, cy + 4.0), 2.0);
+                self.line_round((x0 + 6.0, cy + 4.0), (x0 + 13.0, cy - 4.0), 2.0);
+            }
+            self.text_at(t, 0.0, a);
+        }
+
+        // 8. Link hover underline (both SkipRest and Peek live inside the card).
+        if let Some(hit @ (Hit::SkipRest | Hit::Peek)) = s.hover {
+            self.underline(l, hit);
+        }
+
+        // 9a. Focus ring for card hits (moves and fades with the card).
+        if let Some((hit, r)) = s.focus.and_then(|fh| l.hits.iter().find(|(h, _)| *h == fh))
+            && !Self::is_title_hit(*hit)
+            && *hit != Hit::Notch
+        {
             self.set(p.accent, 1.0);
             self.outline(grow(*r, 4.0), radius(*hit) + 4.0, 2.0);
+        }
+
+        if use_shift {
+            unsafe { self.rt.SetTransform(&before) };
+        }
+        if use_layer {
+            unsafe { self.rt.PopLayer() };
+        } else if use_shift {
+            unsafe { self.rt.PopAxisAlignedClip() };
+        }
+
+        // 9b. Focus ring for title bar hits and the desk notch.
+        if let Some((hit, r)) = s.focus.and_then(|fh| l.hits.iter().find(|(h, _)| *h == fh)) {
+            if *hit == Hit::Notch {
+                unsafe { self.rt.PushAxisAlignedClip(&d2d(desk_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                self.set(p.accent, 1.0);
+                self.outline(grow(notch_r, 4.0), bot_r + 4.0, 2.0);
+                unsafe { self.rt.PopAxisAlignedClip() };
+            } else if Self::is_title_hit(*hit) {
+                self.set(p.accent, 1.0);
+                self.outline(grow(*r, 4.0), radius(*hit) + 4.0, 2.0);
+            }
         }
     }
 
@@ -738,10 +1051,17 @@ impl Painter<'_> {
                 self.outline(r, rad, 2.0);
             }
             Hit::Feature(_) => {
-                if hover {
+                if selected {
+                    self.set_rgba(p.selection);
+                    self.fill_brush(r, rad);
+                } else if hover {
                     self.fill(r, rad, p.hover, 1.0);
                 }
-                self.set_rgba(p.border);
+                if selected {
+                    self.set(p.accent, 1.0);
+                } else {
+                    self.set_rgba(p.border);
+                }
                 self.outline(r, rad, 1.0);
             }
             Hit::Next | Hit::Start => self.fill(r, rad, primary(p, hover, pressed), 1.0),
@@ -800,8 +1120,8 @@ impl Painter<'_> {
                 if layout::selected(s, hit) {
                     self.fill(r, 4.0, p.accent, 1.0);
                     self.set(p.on_accent, 1.0);
-                    self.line((r.x + 4.5, cy + 0.5), (r.x + 7.5, cy + 3.5), 2.0);
-                    self.line((r.x + 7.5, cy + 3.5), (r.x + 13.5, cy - 3.5), 2.0);
+                    self.line_round((r.x + 3.5, cy + 0.5), (r.x + 6.5, cy + 3.5), 2.0);
+                    self.line_round((r.x + 6.5, cy + 3.5), (r.x + 12.5, cy - 3.5), 2.0);
                 } else {
                     self.set(p.secondary, 1.0);
                     self.outline(r, 4.0, 2.0);
@@ -824,6 +1144,13 @@ impl Painter<'_> {
     }
 
     fn text(&self, t: &layout::Text) {
+        self.text_at(t, 0.0, 1.0);
+    }
+
+    fn text_at(&self, t: &layout::Text, dy: f32, alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
         let Ok(tl) = self.win.fonts.layout(&t.text, t.size, t.bold, t.rect.w, t.rect.h) else {
             return;
         };
@@ -832,13 +1159,13 @@ impl Painter<'_> {
                 let _ = tl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             }
         }
-        self.set(ink_rgb(&self.win.p, t.ink), 1.0);
+        self.set(ink_rgb(&self.win.p, t.ink), alpha);
         unsafe {
             self.rt.DrawTextLayout(
-                Vector2::new(t.rect.x, t.rect.y),
+                Vector2::new(t.rect.x, t.rect.y + dy),
                 &tl,
                 self.brush,
-                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
             );
         }
     }
@@ -1160,6 +1487,35 @@ mod tests {
             island_rgb(Surface::Auto, look, None),
             Surface::Auto.resolve(coat_of(look), false).rgb()
         );
+    }
+
+    #[test]
+    fn the_still_frame_follows_the_state() {
+        let s = State::new(
+            Screen::Features,
+            super::super::choices::Choices::vale(),
+            crate::pages::PanelPages::fresh(),
+            crate::i18n::Lang::Id,
+            true,
+        );
+        assert_eq!(still_frame(&s), Frame::still(0.0, 1.0, Expr::Idle));
+    }
+
+    /// The desk text and decoration colours: the arrow and the try line in the
+    /// tag colour on the card and the desk, the clock on the island.
+    #[test]
+    fn desk_colours_read() {
+        for (surface, mode) in [
+            (Surface::Espresso, WindowTheme::Light),
+            (Surface::Espresso, WindowTheme::Dark),
+        ] {
+            let p = window_for(Accent::ALL[0], surface, mode, false);
+            let desk = if p.light { DESK_LIGHT } else { DESK_DARK };
+            assert!(contrast(tag_colors(&p).0, desk) >= 3.0, "{mode:?} arrow on desk");
+            assert!(contrast(ink_rgb(&p, Ink::Sec), p.card) >= 4.5, "{mode:?} try line");
+            let isl = island_rgb(Surface::Auto, CatLook::default(), Some(Mascot::Cat));
+            assert!(contrast(ISLAND_TEXT, isl) >= 4.5, "clock on the island");
+        }
     }
 
     /// The real DirectWrite font (DM Sans, or JetBrains Mono): on every screen
