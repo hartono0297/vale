@@ -631,6 +631,7 @@ impl Win {
         let now = Instant::now();
         let cur = self.motion.frame(&self.state, now);
         let anims = motion::changes(Some(&self.state), &next, &cur);
+        let stop_arrow = next.tried && !self.state.tried;
         if next.lang != self.state.lang {
             let title = HSTRING::from(text(next.lang, Key::SetupTitle));
             unsafe {
@@ -640,6 +641,9 @@ impl Win {
         self.state = next;
         self.layout = self.fonts.lay_out(&self.state);
         self.text_layouts.borrow_mut().clear();
+        if stop_arrow {
+            self.motion.stop_arrow();
+        }
         for a in anims {
             self.motion.start(a, now);
         }
@@ -1750,7 +1754,7 @@ mod tests {
     /// light, warm dark and Terminal dark: the primary buttons at rest,
     /// hovered and pressed, the tag on the Vale card at rest, hovered and
     /// pressed, ID | EN on the track, a tile's text on its hover and its
-    /// selection, the summary labels on their panel.
+    /// selection, and secondary text on the card and summary chips.
     #[test]
     fn setup_colours_read_in_every_window() {
         for accent in Accent::ALL {
@@ -1774,7 +1778,6 @@ mod tests {
                     ("tile hover", Ink::Text, p.hover),
                     ("tile chosen", Ink::Text, selection),
                     ("body", Ink::Sec, p.card),
-                    ("summary", Ink::Sec, p.bg),
                 ];
                 for (name, ink, fill) in pairs {
                     let r = contrast(ink_rgb(&p, ink), fill);

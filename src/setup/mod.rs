@@ -1,6 +1,7 @@
 //! The first-run setup ("Setup Vale"): a small window that offers Vale's own
 //! setup or four short steps, applied live to the real notch. See
-//! `docs/superpowers/specs/2026-12-15-setup-awal-design.md`.
+//! `docs/superpowers/specs/2026-12-15-setup-awal-design.md` and
+//! `docs/superpowers/specs/2026-12-16-setup-awal-v3-design.md`.
 //!
 //! - `choices`: pure rules, what a choice means for the config.
 //! - `desk`: pure geometry of the desk, its notch and the card.

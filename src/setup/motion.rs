@@ -209,6 +209,12 @@ impl Motion {
         self.running.push((a, now));
     }
 
+    /// Drops the screen 0 arrow nudge once the user has tried the notch and the
+    /// arrow is no longer shown.
+    pub fn stop_arrow(&mut self) {
+        self.running.retain(|&(a, _)| !matches!(a, Anim::Arrow));
+    }
+
     /// True while any running animation has not yet reached its duration.
     /// The happy face hold does not count.
     pub fn moving(&self, now: Instant) -> bool {
@@ -778,5 +784,23 @@ mod tests {
         }
         assert!((m.frame(&closed, leave_at).open - cur.open).abs() < 1e-4);
         assert_eq!(m.frame(&closed, leave_at + ms(OPEN_MS)).open, 0.0);
+    }
+
+    #[test]
+    fn stopping_the_arrow_lets_motion_rest_once_other_anims_finish() {
+        let t0 = Instant::now();
+        let mut m = Motion::new(true);
+        let greet = Anim::Greet(Mascot::Cat);
+        let open = Anim::Open { from: 0.0, tiles: 0.0 };
+        m.start(greet, t0);
+        m.start(Anim::Arrow, t0);
+        m.start(open, t0);
+        let others_end = duration(greet).max(duration(open));
+        assert!(others_end < duration(Anim::Arrow));
+        assert!(m.moving(t0 + others_end));
+
+        m.stop_arrow();
+        assert!(m.moving(t0 + ms(100)));
+        assert!(!m.moving(t0 + others_end));
     }
 }
