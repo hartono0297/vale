@@ -29,6 +29,29 @@ pub struct Entry {
 /// Newest first. Add the entry for a version before bumping it.
 pub static ENTRIES: &[Entry] = &[
     Entry {
+        version: "5.10.1",
+        id: &[
+            "Setup Vale baru: pakai setelan Vale sekali klik, atau atur sendiri dalam 4 langkah.",
+            "Coba langsung di notch kecil: maskot bereaksi, fitur muncul, dan cara buka bisa dicoba.",
+            "Jalankan lagi kapan saja dari tray (Setup ulang…) atau Pengaturan → Umum.",
+            "Klik kanan kartu hitung mundur yang sedang diedit tidak lagi membuang kartu barunya.",
+        ],
+        en: &[
+            "A new Vale setup: take Vale's setup in one click, or set it up yourself in 4 steps.",
+            "Try it on a small notch: the mascot reacts, features appear, and you try how it opens.",
+            "Run it again any time from the tray (Run setup again…) or Settings → General.",
+            "Right-clicking a countdown card while you edit it no longer throws the new card away.",
+        ],
+        go: &[(
+            2,
+            Go {
+                section: Section::General,
+                sticky: false,
+                row: Key::SetupRow,
+            },
+        )],
+    },
+    Entry {
         version: "5.10.0",
         id: &[
             "Widget baru: Hitung mundur. Tekan (+) di Pengaturan → Widget untuk membuat kartunya.",
