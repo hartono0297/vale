@@ -144,6 +144,8 @@ mod tests {
     fn tiles_fill_five_columns_inside_the_panel() {
         let r = notch_rect(0.0, 1.0, 3);
         let tiles: Vec<Rect> = (0..15).map(|i| tile_rect(r, i)).collect();
+        assert_eq!(tiles[0], Rect { x: r.x + 10.0, y: r.y + 44.0, w: 59.2, h: 36.0 });
+        assert!((tiles[6].x - (r.x + 10.0 + 65.2)).abs() < 0.01, "{:?}", tiles[6]);
         assert_eq!(tiles[0].y, tiles[4].y);
         assert!(tiles[5].y > tiles[4].y);
         for t in &tiles {
@@ -158,6 +160,7 @@ mod tests {
     fn the_card_floats_above_the_bottom() {
         let c = card_rect(300.0);
         assert_eq!((c.x, c.w, c.bottom()), (20.0, 600.0, WIN_H - 14.0));
+        assert_eq!(arrow_rect(), Rect { x: 311.0, y: TITLE_H + 58.0, w: 18.0, h: 18.0 });
         assert!(arrow_rect().y > notch_rect(1.0, 0.0, 1).bottom());
     }
 
