@@ -163,8 +163,7 @@ fn same_kind(a: Anim, b: Anim) -> bool {
         | (Anim::Morph { .. }, Anim::Morph { .. })
         | (Anim::Open { .. }, Anim::Open { .. })
         | (Anim::Count { .. }, Anim::Count { .. })
-        | (Anim::Greet(_), Anim::Greet(_))
-        | (Anim::React(_), Anim::React(_))
+        | (Anim::Greet(_) | Anim::React(_), Anim::Greet(_) | Anim::React(_))
         | (Anim::Arrow, Anim::Arrow)
         | (Anim::Try, Anim::Try) => true,
         (Anim::Pop(x), Anim::Pop(y)) => x == y,
@@ -344,7 +343,9 @@ mod tests {
         assert!(!on.on());
         assert!(!on.moving(t0));
         assert!(on.happy(t0));
+        assert_eq!(on.face_revert_in(t0 + ms(400)), Some(ms(1000)));
         on.prune(t0 + ms(HAPPY_MS));
+        assert!(on.happy_until.is_none());
         assert!(!on.happy(t0 + ms(HAPPY_MS)));
         assert_eq!(on.face_revert_in(t0 + ms(HAPPY_MS)), None);
 
@@ -371,5 +372,38 @@ mod tests {
         assert_eq!(duration(Anim::React(Mascot::Octopus)), ms(FLUSH_MS));
         assert_eq!(duration(Anim::React(Mascot::Corgi)), ms(FLAP_MS));
         assert_eq!(duration(Anim::Arrow), ms(ARROW_DELAY_MS + ARROW_MS));
+    }
+
+    #[test]
+    fn timing_constants_match_spec_literals() {
+        assert_eq!(
+            (
+                CARD_MS,
+                MORPH_MS,
+                OPEN_MS,
+                TILES_DELAY_MS,
+                TILES_MS,
+                POP_MS,
+                COUNT_MS,
+                HAPPY_MS,
+                ARROW_DELAY_MS,
+                ARROW_MS,
+                TRY_MS,
+            ),
+            (220, 220, 220, 80, 160, 220, 160, 1400, 600, 1000, 160),
+        );
+        assert_eq!(CARD_SLIDE, 12.0);
+        assert_eq!(ARROW_PX, 6.0);
+    }
+
+    #[test]
+    fn greet_and_react_share_one_mascot_slot() {
+        let t0 = Instant::now();
+        let mut m = Motion::new(true);
+        m.start(Anim::Greet(Mascot::Falk), t0);
+        m.start(Anim::React(Mascot::Falk), t0 + ms(100));
+        assert_eq!(m.running, vec![(Anim::React(Mascot::Falk), t0 + ms(100))]);
+        m.start(Anim::Greet(Mascot::Corgi), t0 + ms(200));
+        assert_eq!(m.running, vec![(Anim::Greet(Mascot::Corgi), t0 + ms(200))]);
     }
 }
