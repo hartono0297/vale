@@ -4,6 +4,7 @@
 //!
 //! - `choices`: pure rules, what a choice means for the config.
 //! - `layout`: pure screens, geometry, hits, clicks and keys of the window.
+//! - `motion`: pure animation timeline; `window` samples it.
 //! - `window`: the Win32 window, Direct2D drawing, input, `--setup`.
 //!
 //! The window never calls into `App`: it posts a boxed `Event` to the island
@@ -11,6 +12,7 @@
 
 pub mod choices;
 pub mod layout;
+pub mod motion;
 mod window;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
