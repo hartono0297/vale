@@ -699,7 +699,7 @@ pub fn layout(s: &State, measure: &dyn Fn(&str, f32, bool) -> f32) -> Layout {
 
     let mut l = b.l;
     // Secondary text on a hovered or chosen tile's fill falls under 4.5:1:
-    // it takes the text ink there. A ticked feature keeps the card's fill.
+    // it takes the text ink there (feature chips have no secondary text).
     let filled = |h: Hit| s.hover == Some(h) || (selected(s, h) && !matches!(h, Hit::Feature(_)));
     let lit: Vec<Rect> = l
         .hits

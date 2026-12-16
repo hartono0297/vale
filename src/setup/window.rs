@@ -643,6 +643,14 @@ fn still_frame(s: &State) -> Frame {
     Frame::still(pill, open, Expr::Idle)
 }
 
+/// Geometry parameters `(rect, top_radius, bottom_radius)` for the 2 dip
+/// `Hit::Notch` focus ring (outer edge 4 dip outside `r`, centreline 3 dip
+/// outside). Square top corners stay square so the desk clip hides the top
+/// edge instead of rounding into the notch.
+fn notch_ring(r: Rect, top_r: f32, bot_r: f32) -> (Rect, f32, f32) {
+    (grow(r, 3.0), if top_r > 0.0 { top_r + 3.0 } else { 0.0 }, bot_r + 3.0)
+}
+
 /// Rounded rect with independent top and bottom corner radii, for the desk
 /// notch and its morph between Notch and Pill.
 fn notch_geometry(
@@ -786,7 +794,6 @@ impl Painter<'_> {
             self.fill(dw, 8.0, p.card, 0.55);
             self.set_rgba(p.border);
             self.outline(dw, 8.0, 1.0);
-            self.set_rgba(p.border);
             self.fill_brush(Rect { x: dw.x + 10.0, y: dw.y + 9.0, w: dw.w * 0.4, h: 6.0 }, 3.0);
         }
 
@@ -815,8 +822,11 @@ impl Painter<'_> {
             if let Ok(geom) =
                 notch_geometry(&w.d2d, inner, (top_r - 0.5).max(0.0), (bot_r - 0.5).max(0.0))
             {
+                let clip = Rect { y: TITLE_H + 1.0, h: desk_rect.h - 1.0, ..desk_rect };
+                unsafe { self.rt.PushAxisAlignedClip(&d2d(clip), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
                 self.set(ISLAND_TEXT, 0.24);
                 unsafe { self.rt.DrawGeometry(&geom, self.brush, 1.0, None) };
+                unsafe { self.rt.PopAxisAlignedClip() };
             }
         }
         unsafe { self.rt.PushAxisAlignedClip(&d2d(notch_r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
@@ -991,10 +1001,13 @@ impl Painter<'_> {
         // 9b. Focus ring for title bar hits and the desk notch.
         if let Some((hit, r)) = s.focus.and_then(|fh| l.hits.iter().find(|(h, _)| *h == fh)) {
             if *hit == Hit::Notch {
-                unsafe { self.rt.PushAxisAlignedClip(&d2d(desk_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-                self.set(p.accent, 1.0);
-                self.outline(grow(notch_r, 4.0), bot_r + 4.0, 2.0);
-                unsafe { self.rt.PopAxisAlignedClip() };
+                let (ring_r, ring_top, ring_bot) = notch_ring(notch_r, top_r, bot_r);
+                if let Ok(geom) = notch_geometry(&w.d2d, ring_r, ring_top, ring_bot) {
+                    unsafe { self.rt.PushAxisAlignedClip(&d2d(desk_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                    self.set(p.accent, 1.0);
+                    unsafe { self.rt.DrawGeometry(&geom, self.brush, 2.0, None) };
+                    unsafe { self.rt.PopAxisAlignedClip() };
+                }
             } else if Self::is_title_hit(*hit) {
                 self.set(p.accent, 1.0);
                 self.outline(grow(*r, 4.0), radius(*hit) + 4.0, 2.0);
@@ -1501,20 +1514,58 @@ mod tests {
         assert_eq!(still_frame(&s), Frame::still(0.0, 1.0, Expr::Idle));
     }
 
-    /// The desk text and decoration colours: the arrow and the try line in the
-    /// tag colour on the card and the desk, the clock on the island.
+    #[test]
+    fn the_notch_focus_ring_keeps_square_top_corners_in_notch_style() {
+        let closed = desk::notch_rect(0.0, 0.0, 2);
+        let (tr, br) = desk::notch_radii(0.0, 0.0, closed);
+        assert_eq!(notch_ring(closed, tr, br), (grow(closed, 3.0), 0.0, br + 3.0));
+
+        let pill = desk::notch_rect(1.0, 0.0, 2);
+        let (tr, br) = desk::notch_radii(1.0, 0.0, pill);
+        assert_eq!(notch_ring(pill, tr, br), (grow(pill, 3.0), tr + 3.0, br + 3.0));
+
+        let mid = desk::notch_rect(0.5, 0.0, 2);
+        let (tr, br) = desk::notch_radii(0.5, 0.0, mid);
+        assert!(tr > 0.0);
+        assert_eq!(notch_ring(mid, tr, br), (grow(mid, 3.0), tr + 3.0, br + 3.0));
+    }
+
+    /// The desk text and decoration colours across every accent and window
+    /// palette: the arrow and notch focus ring on the desk (3:1), the try line
+    /// (prompt in secondary ink and confirmed in tag ink) on the card (4.5:1),
+    /// and the clock on the island for every mascot and for no mascot (4.5:1).
     #[test]
     fn desk_colours_read() {
-        for (surface, mode) in [
-            (Surface::Espresso, WindowTheme::Light),
-            (Surface::Espresso, WindowTheme::Dark),
-        ] {
-            let p = window_for(Accent::ALL[0], surface, mode, false);
-            let desk = if p.light { DESK_LIGHT } else { DESK_DARK };
-            assert!(contrast(tag_colors(&p).0, desk) >= 3.0, "{mode:?} arrow on desk");
-            assert!(contrast(ink_rgb(&p, Ink::Sec), p.card) >= 4.5, "{mode:?} try line");
-            let isl = island_rgb(Surface::Auto, CatLook::default(), Some(Mascot::Cat));
-            assert!(contrast(ISLAND_TEXT, isl) >= 4.5, "clock on the island");
+        let mascots = [
+            Some(Mascot::Cat),
+            Some(Mascot::Falk),
+            Some(Mascot::Octopus),
+            Some(Mascot::Corgi),
+            None,
+        ];
+        for accent in Accent::ALL {
+            for (surface, mode) in [
+                (Surface::Espresso, WindowTheme::Light),
+                (Surface::Espresso, WindowTheme::Dark),
+                (Surface::Terminal, WindowTheme::Dark),
+            ] {
+                let p = window_for(*accent, surface, mode, false);
+                let what = format!("{accent:?} {surface:?} {mode:?}");
+                let desk = if p.light { DESK_LIGHT } else { DESK_DARK };
+                assert!(contrast(tag_colors(&p).0, desk) >= 3.0, "{what}: arrow on desk");
+                assert!(contrast(p.accent, desk) >= 3.0, "{what}: notch focus ring on desk");
+                assert!(contrast(ink_rgb(&p, Ink::Sec), p.card) >= 4.5, "{what}: try line");
+                assert!(contrast(ink_rgb(&p, Ink::Tag), p.card) >= 4.5, "{what}: try ok line");
+            }
+        }
+        for surface in [Surface::Auto, Surface::Espresso, Surface::Terminal] {
+            for mascot in mascots {
+                let isl = island_rgb(surface, CatLook::default(), mascot);
+                assert!(
+                    contrast(ISLAND_TEXT, isl) >= 4.5,
+                    "{surface:?} {mascot:?}: clock on the island"
+                );
+            }
         }
     }
 
