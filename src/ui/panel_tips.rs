@@ -3,6 +3,7 @@
 //! button, the icon-only controls of every page). Pure; `App` feeds the hit under the pointer and where the last
 //! frame drew it (`Renderer::region_of`).
 
+use crate::config::NotesView;
 use crate::hotkey::HotkeyId;
 use crate::i18n::{self, Key};
 use crate::model::{CalView, Hit, Page};
@@ -81,6 +82,7 @@ pub fn has_tip(hit: &Hit) -> bool {
             | Hit::PomoReset
             | Hit::PomoSkip
             | Hit::NoteSticky(_)
+            | Hit::NotesView(_)
             | Hit::Prev
             | Hit::PlayPause
             | Hit::Next
@@ -195,6 +197,15 @@ pub fn tip_for(hit: &Hit, ctx: &TipCtx) -> Option<Tip> {
             Tip::named(Key::StickyOffDesktopTip).about(Key::TipNoteUnstickAbout)
         }
         Hit::NoteSticky(_) => Tip::named(Key::StickyOnDesktopTip).about(Key::TipNoteStickAbout),
+        Hit::NotesView(NotesView::Cards) => {
+            Tip::named(Key::NotesViewCards).about(Key::TipNotesViewCardsAbout)
+        }
+        Hit::NotesView(NotesView::List) => {
+            Tip::named(Key::NotesViewList).about(Key::TipNotesViewListAbout)
+        }
+        Hit::NotesView(NotesView::Compact) => {
+            Tip::named(Key::NotesViewCompact).about(Key::TipNotesViewCompactAbout)
+        }
 
         Hit::Prev => Tip::named(Key::TipMediaPrev).about(Key::TipMediaPrevNextAbout),
         Hit::Next => Tip::named(Key::TipMediaNext).about(Key::TipMediaPrevNextAbout),
@@ -408,6 +419,9 @@ mod tests {
             Hit::PomoReset,
             Hit::PomoSkip,
             Hit::NoteSticky("n1".into()),
+            Hit::NotesView(NotesView::Cards),
+            Hit::NotesView(NotesView::List),
+            Hit::NotesView(NotesView::Compact),
             Hit::Prev,
             Hit::PlayPause,
             Hit::Next,
@@ -1273,5 +1287,25 @@ mod tests {
             Feed::Tip(other)
         );
         assert_eq!(pressed, None);
+    }
+
+    #[test]
+    fn the_notes_view_buttons_name_their_view_in_both_languages() {
+        let expect = [
+            (Lang::Id, NotesView::Cards, "Kartu", "Judul, dua baris isi dan waktu, dua kolom."),
+            (Lang::Id, NotesView::List, "Daftar", "Satu catatan per baris."),
+            (Lang::Id, NotesView::Compact, "Ringkas", "Judul dan waktu saja, tiga kolom."),
+            (Lang::En, NotesView::Cards, "Cards", "Title, two lines and the time, in two columns."),
+            (Lang::En, NotesView::List, "List", "One note per line."),
+            (Lang::En, NotesView::Compact, "Compact", "Title and time only, in three columns."),
+        ];
+        for (lang, view, name, about) in expect {
+            i18n::set_lang(lang);
+            let hit = Hit::NotesView(view);
+            assert!(has_tip(&hit), "{view:?}");
+            let tip = tip_for(&hit, &ctx(false)).expect("a tip");
+            assert_eq!(tip.name.as_deref(), Some(name));
+            assert_eq!(tip.about.as_deref(), Some(about));
+        }
     }
 }

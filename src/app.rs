@@ -869,6 +869,8 @@ pub fn run(media_log_flag: bool, start: Start) {
         app.apply(Event::LyricsSetting(lyrics_on), now);
         let clean_mode = app.config.clean_mode;
         app.apply(Event::CleanModeSetting(clean_mode), now);
+        let notes_view = app.config.notes_view;
+        app.apply(Event::NotesViewSetting(notes_view), now);
         let open_mode = app.config.open_mode;
         app.apply(Event::OpenMode(open_mode), now);
         let toast_style = app.config.notifications.toast_style;
@@ -3228,6 +3230,10 @@ impl App {
                 self.config.clean_mode = mode;
                 self.save_config();
             }
+            Effect::SaveNotesView(view) => {
+                self.config.notes_view = view;
+                self.save_config();
+            }
             Effect::MoleDetect => return self.mole_detect(),
             Effect::MolePreview(opts) => return self.mole_preview(opts),
             Effect::MoleStopPreview => self.mole_stop_preview(),
@@ -3362,6 +3368,7 @@ impl App {
                 cal_anchor: s.cal_anchor(),
                 day_page: s.day_page(),
                 notes_page: s.notes_page(),
+                notes_view: s.notes_view(),
                 reminders_page: s.reminders_page(),
                 cleaner: cleaner.map(|c| c.mode),
                 mole: mole_code(s.mole_phase()),

@@ -138,6 +138,9 @@ pub struct Config {
     /// The cleaner's mode last used: "Own" (Pilih sendiri, the default) or
     /// "Mole" (by name; a typo is Own).
     pub clean_mode: CleanMode,
+    /// The Notes page's view last used: "Cards" (Kartu, the default), "List"
+    /// (Daftar) or "Compact" (Ringkas) (by name; a typo is Cards).
+    pub notes_view: NotesView,
     /// Before Mole's first preview, add the Cargo and Autodesk caches to
     /// Mole's whitelist (Settings → Fitur → Pembersih).
     pub mole_protect_defaults: bool,
@@ -625,6 +628,12 @@ crate::theme::named_enum! {
 }
 
 crate::theme::named_enum! {
+    /// The Notes page's view, picked on the page; the last one used is
+    /// remembered. Any other name reads as `Cards`.
+    NotesView { Cards, List, Compact }
+}
+
+crate::theme::named_enum! {
     /// "Jika diabaikan": what happens to a screenshot's file when its preview
     /// ran its full time without a click. Keep (Simpan) by default; Delete
     /// (Hapus) is an explicit opt-in. Any other name reads as `Keep`.
@@ -904,6 +913,7 @@ impl Default for Config {
             disk_warn_gb: 10,
             ram_warn_percent: 90,
             clean_mode: CleanMode::Own,
+            notes_view: NotesView::Cards,
             mole_protect_defaults: true,
             mole_defaults_added: false,
             clipboard: ClipboardSettings::default(),
@@ -1059,7 +1069,7 @@ pub fn read_at(path: &Path) -> OnDisk {
 
 /// The island's own settings (`mem`: style, autostart, onboarding, pomodoro,
 /// language, theme, idle clock, lyrics, CLI shell and start folder, the robot, its greeting
-/// and the day it last greeted, the cleaner's mode and Mole's whitelist
+/// and the day it last greeted, the cleaner's mode, the Notes page's view and Mole's whitelist
 /// flags) over everything else as it
 /// is on disk (Google client, muted apps, battery threshold, the disk and RAM
 /// limits), which the owner may have edited by hand while the island ran.
@@ -1095,6 +1105,7 @@ pub fn merge_owned(disk: Config, mem: &Config) -> Config {
         sleep_reminder: mem.sleep_reminder,
         last_greeting: mem.last_greeting,
         clean_mode: mem.clean_mode,
+        notes_view: mem.notes_view,
         mole_protect_defaults: mem.mole_protect_defaults,
         mole_defaults_added: mem.mole_defaults_added,
         clipboard: mem.clipboard,
@@ -1531,6 +1542,7 @@ mod tests {
             disk_warn_gb: 25,
             ram_warn_percent: 85,
             clean_mode: CleanMode::Mole,
+            notes_view: NotesView::List,
             mole_protect_defaults: false,
             mole_defaults_added: true,
             clipboard: ClipboardSettings {
@@ -3762,5 +3774,21 @@ mod tests {
         assert_eq!(parse(r#"{"surface":null}"#).surface, Surface::Auto);
         let json = serde_json::to_string(&Config::default()).unwrap();
         assert!(json.contains(r#""surface":"Auto""#), "{json}");
+    }
+
+    #[test]
+    fn notes_view_defaults_to_cards_and_belongs_to_the_island() {
+        assert_eq!(Config::default().notes_view, NotesView::Cards);
+        // An older config without it loads the default.
+        assert_eq!(parse(r#"{"style":"Notch"}"#).notes_view, NotesView::Cards);
+        // By name, any case; a typo is the default.
+        assert_eq!(parse(r#"{"notes_view":"list"}"#).notes_view, NotesView::List);
+        assert_eq!(parse(r#"{"notes_view":"COMPACT"}"#).notes_view, NotesView::Compact);
+        assert_eq!(parse(r#"{"notes_view":"Grid"}"#).notes_view, NotesView::Cards);
+        let json = serde_json::to_string(&parse(r#"{"notes_view":"List"}"#)).unwrap();
+        assert!(json.contains(r#""notes_view":"List""#), "{json}");
+        // The island's own: a save keeps it over what the file says.
+        let mem = Config { notes_view: NotesView::Compact, ..Config::default() };
+        assert_eq!(merge_owned(Config::default(), &mem).notes_view, NotesView::Compact);
     }
 }

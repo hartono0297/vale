@@ -241,6 +241,9 @@ keys! {
     New => "Baru", "New";
     NotesEmpty => "Belum ada catatan. Klik + Baru untuk menulis.",
         "No notes yet. Click + New to write one.";
+    NotesViewCards => "Kartu", "Cards";
+    NotesViewList => "Daftar", "List";
+    NotesViewCompact => "Ringkas", "Compact";
     Today => "hari ini", "Today";
     Yesterday => "kemarin", "Yesterday";
 
@@ -1713,6 +1716,11 @@ keys! {
     TipPomoSkipAbout => "Fase ini selesai sekarang, fase berikutnya menunggu dimulai.", "This phase ends now, and the next waits for you to start it.";
     TipNoteStickAbout => "Muncul sebagai catatan tempel di desktop.", "Shows as a sticky note on the desktop.";
     TipNoteUnstickAbout => "Catatannya tetap di sini.", "The note stays here.";
+    TipNotesViewCardsAbout => "Judul, dua baris isi dan waktu, dua kolom.",
+        "Title, two lines and the time, in two columns.";
+    TipNotesViewListAbout => "Satu catatan per baris.", "One note per line.";
+    TipNotesViewCompactAbout => "Judul dan waktu saja, tiga kolom.",
+        "Title and time only, in three columns.";
     TipMediaPrev => "Lagu sebelumnya", "Previous track";
     TipMediaNext => "Lagu berikutnya", "Next track";
     TipMediaPrevNextAbout => "Geser di notch juga bisa.", "A swipe on the notch works too.";

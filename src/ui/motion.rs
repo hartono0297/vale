@@ -12,6 +12,7 @@ use chrono::NaiveDate;
 
 use super::geometry::{ANIM_MS, LYRIC_RESIZE_MS, ease_out_back};
 use crate::clean::CleanMode;
+use crate::config::NotesView;
 use crate::model::{CalView, Page, PhoneStage};
 use crate::state::MolePhase;
 
@@ -599,6 +600,7 @@ pub struct SubView {
     /// "+N lagi" clicks on the day view.
     pub day_page: usize,
     pub notes_page: usize,
+    pub notes_view: NotesView,
     pub reminders_page: usize,
     /// The cleaner over the System page and its mode.
     pub cleaner: Option<CleanMode>,
@@ -699,7 +701,14 @@ pub fn reveal_dir(before: &SubView, after: &SubView, page: Page) -> Option<Revea
             }
             (before.day_page != after.day_page).then_some(RevealDir::Forward)
         }
-        Page::Notes => (before.notes_page != after.notes_page).then_some(RevealDir::Forward),
+        Page::Notes => {
+            if before.notes_view != after.notes_view {
+                // Switching views changes the page's content in place.
+                Some(RevealDir::Fade)
+            } else {
+                (before.notes_page != after.notes_page).then_some(RevealDir::Forward)
+            }
+        }
         Page::Reminders => {
             (before.reminders_page != after.reminders_page).then_some(RevealDir::Forward)
         }
@@ -754,6 +763,7 @@ mod tests {
             cal_anchor: NaiveDate::from_ymd_opt(2026, 10, 29).expect("date"),
             day_page: 0,
             notes_page: 0,
+            notes_view: NotesView::Cards,
             reminders_page: 0,
             cleaner: None,
             mole: 0,
@@ -1561,5 +1571,15 @@ mod tests {
             assert!(a >= last);
             last = a;
         }
+    }
+
+    #[test]
+    fn a_notes_view_change_fades_in_place_on_the_notes_page_only() {
+        let with = |notes_view| SubView { notes_view, ..sub() };
+        let (cards, list) = (with(NotesView::Cards), with(NotesView::List));
+        assert_eq!(reveal_dir(&cards, &list, Page::Notes), Some(RevealDir::Fade));
+        assert_eq!(reveal_dir(&list, &cards, Page::Notes), Some(RevealDir::Fade));
+        assert_eq!(reveal_dir(&cards, &cards, Page::Notes), None);
+        assert_eq!(reveal_dir(&cards, &list, Page::Reminders), None);
     }
 }

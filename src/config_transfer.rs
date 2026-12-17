@@ -86,6 +86,7 @@ pub const EXPORTED: &[&str] = &[
     "cli_shell",
     "cli_start",
     "clean_mode",
+    "notes_view",
     "mole_protect_defaults",
     "notifications",
     "phone_net",
@@ -1182,5 +1183,11 @@ mod tests {
             default_export_name(Lang::En, day),
             "Vale-settings-2026-11-13.json"
         );
+    }
+
+    #[test]
+    fn the_notes_view_goes_with_the_export() {
+        assert!(EXPORTED.contains(&"notes_view"));
+        assert!(!LEFT_OUT.contains(&"notes_view"));
     }
 }
