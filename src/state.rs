@@ -5,7 +5,7 @@ use chrono::{Days, Months, NaiveDate};
 
 use crate::calendar::range_for;
 use crate::clean::{CleanCat, CleanMode};
-use crate::config::{OpenMode, ToastStyle};
+use crate::config::{NotesView, OpenMode, ToastStyle};
 use crate::i18n::{self, Key, text};
 use crate::lyrics;
 use crate::model::{
@@ -394,6 +394,8 @@ pub struct IslandState {
     /// Wheel delta not yet worth a whole page; cleared when the panel closes.
     wheel: i32,
     notes_page: usize,
+    /// The Notes page's view last used (Kartu by default).
+    notes_view: NotesView,
     reminders_page: usize,
     /// Day view: which chunk of the day's events "+N lagi" has paged to.
     day_page: usize,
@@ -552,6 +554,7 @@ impl IslandState {
             tiles: ShortcutTiles::default(),
             wheel: 0,
             notes_page: 0,
+            notes_view: NotesView::Cards,
             reminders_page: 0,
             day_page: 0,
             today,
@@ -1071,6 +1074,7 @@ impl IslandState {
             Event::CleanFinished => self.clean_finished(now, &mut effects),
             Event::CleanScanFailed => self.own_scan_at = None,
             Event::CleanModeSetting(mode) => self.clean_mode = mode,
+            Event::NotesViewSetting(view) => self.notes_view = view,
             Event::PanelPages(pages) => self.set_pages(pages),
             Event::ShortcutTiles(tiles) => self.tiles = tiles,
             // Files over the island: the panel opens on the shelf and stays
@@ -2263,6 +2267,12 @@ impl IslandState {
             Hit::NoteNew => effects.push(Effect::OpenNoteEditor(None)),
             Hit::NoteOpen(id) => effects.push(Effect::OpenNoteEditor(Some(id))),
             Hit::NoteSticky(id) => effects.push(Effect::ToggleNoteSticky(id)),
+            Hit::NotesView(view) => {
+                if self.notes_view != view {
+                    self.notes_view = view;
+                    effects.push(Effect::SaveNotesView(view));
+                }
+            }
             Hit::NotesMore => self.notes_page += 1,
             Hit::ReminderNew => effects.push(Effect::OpenReminderEditor(None)),
             Hit::ReminderOpen(id) => effects.push(Effect::OpenReminderEditor(Some(id))),
@@ -3634,6 +3644,11 @@ impl IslandState {
     /// layout wraps it around the list.
     pub fn notes_page(&self) -> usize {
         self.notes_page
+    }
+
+    /// The Notes page's current view (Kartu, Daftar or Ringkas).
+    pub fn notes_view(&self) -> NotesView {
+        self.notes_view
     }
 
     /// How many times the day view's "+N lagi" was clicked on the open day;
@@ -13265,5 +13280,24 @@ mod tests {
 
         open_on(&mut s, Page::Notes, t0);
         assert!(s.apply(Event::Click(Hit::ClipPreviewImage), t0).is_empty());
+    }
+
+    #[test]
+    fn notes_view_is_picked_by_its_button_and_saved_once() {
+        let t0 = Instant::now();
+        let mut s = st();
+        assert_eq!(s.notes_view(), NotesView::Cards);
+        open_on(&mut s, Page::Notes, t0);
+        assert_eq!(
+            s.apply(Event::Click(Hit::NotesView(NotesView::List)), t0),
+            vec![Effect::SaveNotesView(NotesView::List)]
+        );
+        assert_eq!(s.notes_view(), NotesView::List);
+        // The view already shown: nothing to save.
+        assert!(s.apply(Event::Click(Hit::NotesView(NotesView::List)), t0).is_empty());
+        // At startup the saved view is set without a save.
+        let mut fresh = st();
+        assert!(fresh.apply(Event::NotesViewSetting(NotesView::Compact), t0).is_empty());
+        assert_eq!(fresh.notes_view(), NotesView::Compact);
     }
 }

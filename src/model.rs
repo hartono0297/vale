@@ -10,7 +10,7 @@ use crate::clean::{CleanCat, CleanEvent, CleanMode};
 use crate::cli::CliEvent;
 use crate::clipboard::image::Thumb;
 use crate::clipboard::preview::Loaded;
-use crate::config::{OpenMode, PhoneNet, ToastStyle};
+use crate::config::{NotesView, OpenMode, PhoneNet, ToastStyle};
 use crate::devices::DevicesEvent;
 use crate::greeting::DayPeriod;
 use crate::lyrics::LyricsFound;
@@ -611,6 +611,8 @@ pub enum Event {
     },
     /// The cleaner's remembered mode (`clean_mode`), at startup.
     CleanModeSetting(CleanMode),
+    /// The Notes page's remembered view (`notes_view`), at startup.
+    NotesViewSetting(NotesView),
     /// "Mode buka" (startup and the settings window).
     OpenMode(OpenMode),
     /// "Notifikasi saat notch dipakai" (startup, the settings window and a
@@ -782,6 +784,8 @@ pub enum Hit {
     NoteOpen(String),
     /// The pin on a note's card: put it on the desktop, or take it off.
     NoteSticky(String),
+    /// The Notes page's view switch: Kartu, Daftar or Ringkas.
+    NotesView(NotesView),
     NotesMore,
     ReminderNew,
     /// Reminder id.
@@ -1172,6 +1176,8 @@ pub enum Effect {
     CleanDelete(Vec<CleanCat>),
     /// Remember the cleaner's mode (`clean_mode`).
     SaveCleanMode(CleanMode),
+    /// Remember the Notes page's view (`notes_view`).
+    SaveNotesView(NotesView),
     /// Look for Mole (`Event::MoleFound` answers).
     MoleDetect,
     /// Mole's dry-run with these options; one running stops first.
