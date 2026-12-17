@@ -29,7 +29,7 @@ pub(super) struct NotesListState {
 /// list, even at either end. Clamps a stale scroll past a list that shrank
 /// first so the first notch up moves at once.
 pub(super) fn notes_wheel_step(scroll: f32, delta: i32, max: f32) -> Option<f32> {
-    if !(max > 0.0) {
+    if max <= 0.0 {
         return None;
     }
     Some(wheel_scroll(scroll.clamp(0.0, max), delta, max))
@@ -72,18 +72,10 @@ impl App {
     /// leaving does nothing; what it showed stays for its closing fade.
     pub(super) fn sync_notes(&mut self) {
         let wanted = self.notes_page_shown();
-        let reset = wanted && !self.notes_list.shown;
-        self.notes_list.shown = wanted;
-        if reset {
-            let moved = self.notes_list.scroll != 0.0;
+        if wanted && !self.notes_list.shown {
             self.notes_list.scroll = 0.0;
-            // With Windows animations off `refresh` already drew this page
-            // before `sync_timers` ran, so a non-zero scroll needs one
-            // redraw at the top.
-            if moved && !self.animating() {
-                self.draw(Instant::now());
-            }
         }
+        self.notes_list.shown = wanted;
     }
 }
 

@@ -4609,6 +4609,7 @@ impl App {
     fn refresh(&mut self, now: Instant) {
         self.rec_follow_page(self.state.panel_page_under());
         self.screen_follow_page(self.state.panel_page_under());
+        self.sync_notes();
         self.draw_gen = self.draw_gen.wrapping_add(1);
         // The sleep clock follows mouse and keyboard input anywhere on the PC.
         self.fold_pc_input(now);
@@ -5890,7 +5891,6 @@ impl App {
         self.sync_shelf();
         self.sync_phone_timer(now);
         self.sync_devices();
-        self.sync_notes();
         self.sync_arrange();
         self.sync_notif();
         self.sync_outside_timer();
