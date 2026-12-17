@@ -164,8 +164,8 @@ the lyrics card's, merged on main; `WM_APP + 70` is the card's, 71 is ours). Idl
 Settings -> Widget gallery (+), tray "Catatan tempel baru" (greyed at 20 with
 the reason in the label), the seventh hotkey row (no default; a short island
 notice at 20), the sticky-paper icon on a Notes card (`Hit::NoteSticky`,
-`Icon::StickyNote` since 2026-11-07, 22 dip, top-right: accent when on the
-desktop; a right-click on the card opens a one-item menu with the same toggle),
+`Icon::StickyNote` since 2026-11-07, 22 dip, top-right on a card, at the right
+end in the other views of [[notes-view]]: accent when on the desktop; a right-click on the card opens a one-item menu with the same toggle),
 and the (+) in a note's header. Each makes an
 empty Krem note (a right click on the header (+) or the gallery's (+) picks a
 template, run A below), gives it the keyboard (except the card icon, the note has
@@ -1294,7 +1294,8 @@ and `paste_text` / `copy_payload` are tested directly.
 The sticky note list's row shows an image icon and the count in its third line
 (`Row.images`); bullets are stripped from its snippet. The Notes page card shows
 a small image icon and count at the right of the foot (`note_images_rects`, tested
-not to meet the pin or the title); the Notes editor stays plain text, bullets read
+not to meet the pin or the title), a Daftar row shows it before the time and a
+Ringkas tile not at all ([[notes-view]]); the Notes editor stays plain text, bullets read
 as `• `, and its edits keep the formatting by the central rebase. The phone page
 shows bold, italic, underline, strike, highlight, colour and bullets (`NoteLine`
 carries `Span`s; every segment escaped; colours fixed hex, the lighter variants on

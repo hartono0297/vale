@@ -72,7 +72,8 @@ outside into `Dismiss`). It stops when the linger ends.
 | Search over a page, and back | instant (no slide to or from it) | cross-fade of the two pages, 160 ms (`PageFade`, `PAGE_FADE_MS`) |
 | Calendar Month/Week/Day | instant | `Reveal`: finer range from below, coarser from above |
 | Calendar prev/next, "+N lagi" day paging | instant | `Reveal`: later from the right, earlier from the left; paging from the right |
-| Notes and reminders paging | instant | `Reveal` from the right |
+| Reminders paging | instant | `Reveal` from the right |
+| Notes view switch ([[notes-view]]) | did not exist | `Reveal`, fade only |
 | Cleaner opening and closing over System | instant | `Reveal` from below, closing from above |
 | Mole phases and its log toggle | instant | `Reveal`, fade only (the content changes in place) |
 | Cleaner own/Mole switch | instant | `Reveal` from below |

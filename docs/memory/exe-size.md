@@ -593,3 +593,16 @@ code commits since f1aaccf (3dcb48e, 8365ad8):
 | setup-ui branch (v3) | 6,807,552 (+28,160, +27.5 KiB, +0.42 %) |
 
 No new crate or `windows` feature.
+
+## Notes views (2026-12-17)
+
+`cargo build --release --locked` by the final reviewer on the notes-view branch
+at af1774c (before its last small fix), [[notes-view]]; main was not rebuilt, so
+the delta may also hold setup v3's last small fixes:
+
+| Build | Bytes |
+|---|---|
+| setup-ui branch (v3) | 6,807,552 |
+| af1774c (notes-view branch) | 6,816,256 (+8,704, +8.5 KiB, +0.13 %) |
+
+No new crate or `windows` feature.

@@ -14,7 +14,7 @@ One note per decision, gotcha or convention. Link each new note here.
 
 - [[studio-palette-accent-aliases]]
 - [[studio-font-sources]]
-- [[exe-size]]: size measured per change (the setup v3, 2026-12-16, +28,160 bytes to 6,807,552, is the last entry; shipped release sizes v5.2.0 to v5.5.2 at the end); icon small sizes as PNG (-38 KB), opt-level z option (-326 KB) left to the owner
+- [[exe-size]]: size measured per change (the Notes views, 2026-12-17, +8,704 bytes to 6,816,256, is the last entry; shipped release sizes v5.2.0 to v5.5.2 at the end); icon small sizes as PNG (-38 KB), opt-level z option (-326 KB) left to the owner
 - [[dependency-updates]]: 2026-12-09 lockfile update and `lopdf` 0.48 (`Object::Real` is `f64`); `windows` 0.101 left out on purpose (module and feature rename across 178 files, a migration of its own)
 - [[studio-icons]]
 - [[studio-calendar-day-view]]
@@ -52,6 +52,7 @@ One note per decision, gotcha or convention. Link each new note here.
 - [[screenshot-rotate]]: quarter turns of the screenshot in the editor (toolbar, Ctrl+R / Ctrl+Shift+R) and the inline mode's rotate button; turns live in the undo snapshot, annotations turn for real (text stays upright, no clamping), base = picture as shown with the original kept, window re-fit keeps the top-left corner (maximized only re-scales, restore waits for the end of a title-bar drag), key repeat ignored; the inline mode turns the selection in place as a lifted card (anchor in the undo snapshot, selection frozen while turned) (2026-11-21)
 - [[image-to-text]]: Ambil teks (2026-12-04): Windows' own offline OCR of the screenshot with its annotations (pixelated text stays hidden), button in the editor and the On screen bar plus Ctrl+Shift+C, the text copied as the island's own copy with a notch card; the card is held while the island still thinks fullscreen; editor now about 1100 logical px wide (open: clips Tutup on 1000-1095 px work areas)
 - [[panel-pages]]
+- [[notes-view]]: the Notes page scrolls and comes as Kartu, Daftar or Ringkas (2026-12-17): why it paged before, the wheel rule, the remembered view, when the list goes back to the top, `sync_notes` before the draw, icon and Mono gotchas
 - [[vale-rename]]: the Vale rename, what keeps the old name, and the 2026-11-01 repo rename to hartono0297/vale
 - [[google-built-in-client]]
 - [[github-pages]]: site/ goes to GitHub Pages through the Actions source (Pages cannot serve site/ directly), upload and deploy in two jobs since 2026-11-21 (deploy-pages#451); Geist woff2 fonts, one preload; site/img holds only logo.svg

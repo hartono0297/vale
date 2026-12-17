@@ -189,9 +189,10 @@ top right, in the header row. It opens Vale's Settings window.
 
 ## The pin on a note card (2026-11-04)
 
-Each Notes card has a 22 dip `Icon::Pin` button at its top-right
-(`panel_layout::note_pin_rect`, `Hit::NoteSticky(id)`, registered before the
-card's `NoteOpen` region; the region-overlap test allows exactly that
+Each note has a 22 dip `Icon::StickyNote` button: top-right on a card, at the
+right end of a Daftar row and a Ringkas tile ([[notes-view]];
+`panel_layout::note_pin_rect(view, item)`, `Hit::NoteSticky(id)`, registered
+before the item's `NoteOpen` region; the region-overlap test allows exactly that
 containment). Secondary ink when the note is not on the desktop, accent when it
 is; the click sticks or unsticks it (`Effect::ToggleNoteSticky`). An empty
 desktop note shows "Catatan kosong" as its title. See [[widgets]].
