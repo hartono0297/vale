@@ -29,6 +29,22 @@ pub struct Entry {
 /// Newest first. Add the entry for a version before bumping it.
 pub static ENTRIES: &[Entry] = &[
     Entry {
+        version: "5.11.0",
+        id: &[
+            "Halaman Notes sekarang digulir dengan roda mouse atau touchpad, tanpa tombol \"+N lagi\".",
+            "Catatannya banyak? Untuk pindah halaman, putar roda di judul atau di titik bawah.",
+            "Tiga tampilan Notes: Kartu, Daftar dan Ringkas. Ganti lewat ikon di sebelah + Baru.",
+            "Tampilan yang kamu pilih diingat, juga setelah Vale dibuka ulang.",
+        ],
+        en: &[
+            "The Notes page now scrolls with the mouse wheel or a touchpad, with no \"+N more\" button.",
+            "Many notes? To change pages, turn the wheel over the title or the dots at the bottom.",
+            "Three Notes views: Cards, List and Compact. Switch with the icons beside + New.",
+            "The view you pick is remembered, also after Vale restarts.",
+        ],
+        go: &[],
+    },
+    Entry {
         version: "5.10.1",
         id: &[
             "Setup Vale baru: pakai setelan Vale sekali klik, atau atur sendiri dalam 4 langkah.",
