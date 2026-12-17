@@ -12,7 +12,7 @@ use super::phone_view::PhoneView;
 use crate::calendar::{CalEvent, CalStatus, EventTime, events_on, range_for};
 use crate::clean::{CleanCat, CleanMode};
 use crate::cli_folders::{MenuItem, Section};
-use crate::config::PhoneNet;
+use crate::config::{NotesView, PhoneNet};
 use crate::devices::{Device, Veto};
 use crate::model::{CalView, Hit, Page, RecEntry, RecKind, RecSources, Shortcut};
 use crate::mole::{MoleGroup, MoleOpt};
@@ -98,7 +98,36 @@ pub struct PomodoroLayout {
     pub next_up: Rect,
 }
 
-/// The notes and reminders pages: a title, "+ Baru" and the items.
+/// The Notes page: a title, the view switch, "+ Baru", the clipped scrolling
+/// list of items and a thumb when the list overflows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotesLayout {
+    pub view: NotesView,
+    pub header: Rect,
+    /// The three-button view switch track, left of "+ Baru".
+    pub switch: Rect,
+    pub view_buttons: [(NotesView, Rect); 3],
+    pub new_button: Rect,
+    /// Where the notes show and are clipped to; the wheel over it scrolls.
+    pub list: Rect,
+    /// Only the notes overlapping `list`, already shifted by `scroll`.
+    pub items: Vec<(String, Rect)>,
+    pub scroll: f32,
+    pub max_scroll: f32,
+    pub scrollbar: Option<Rect>,
+}
+
+/// Parts of one Daftar row: text column, picture mark (icon and count), time
+/// and pin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoteRowParts {
+    pub text: Rect,
+    pub images: (Rect, Rect),
+    pub time: Rect,
+    pub pin: Rect,
+}
+
+/// The reminders page: a title, "+ Baru" and the items.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListLayout {
     /// "Notes" / "Pengingat" title.
@@ -889,7 +918,7 @@ pub enum PageLayout {
     Calendar(CalendarLayout),
     Pomodoro(PomodoroLayout),
     Reminders(ListLayout),
-    Notes(ListLayout),
+    Notes(NotesLayout),
     Media(ExpandedLayout),
     Clipboard(ClipLayout),
     Notifications(NotifLayout),
@@ -1242,9 +1271,13 @@ const GROUP_H: f32 = 18.0;
 /// Above every day group but the chunk's first.
 const GROUP_GAP: f32 = 6.0;
 const NOTE_COLUMNS: usize = 2;
-const NOTE_ROWS: usize = 2;
 const NOTE_GAP: f32 = 9.0;
 const NOTE_MAX_H: f32 = 92.0;
+const NOTE_LIST_H: f32 = 34.0;
+const NOTE_COMPACT_COLS: usize = 3;
+const NOTE_COMPACT_H: f32 = 44.0;
+const NOTE_COMPACT_GAP: f32 = 8.0;
+const NOTE_SWITCH_BTN_W: f32 = 30.0;
 const LIST_MORE_GAP: f32 = 4.0;
 const LIST_MORE_W: f32 = 120.0;
 
@@ -2103,11 +2136,50 @@ fn list_header(s: ShapeRect, strip: bool) -> (Rect, Rect, f32) {
     (header, new_button, header.bottom() + LIST_TOP_GAP)
 }
 
-/// A note card's pin button: 22 dip, at the card's top-right.
+/// A note item's pin button: 22 dip.
 pub const NOTE_PIN: f32 = 22.0;
 
-pub fn note_pin_rect(card: Rect) -> Rect {
-    rect(card.right() - NOTE_PIN - 5.0, card.y + 5.0, NOTE_PIN, NOTE_PIN)
+pub fn note_pin_rect(view: NotesView, item: Rect) -> Rect {
+    match view {
+        NotesView::Cards => rect(item.right() - NOTE_PIN - 5.0, item.y + 5.0, NOTE_PIN, NOTE_PIN),
+        NotesView::List => rect(
+            item.right() - NOTE_PIN,
+            item.y + (item.h - NOTE_PIN) / 2.0,
+            NOTE_PIN,
+            NOTE_PIN,
+        ),
+        NotesView::Compact => rect(
+            item.right() - NOTE_PIN - 5.0,
+            item.y + (item.h - NOTE_PIN) / 2.0,
+            NOTE_PIN,
+            NOTE_PIN,
+        ),
+    }
+}
+
+/// Parts of a Daftar row: title + snippet column, optional picture mark at its
+/// right edge, time column and pin.
+pub fn note_row_parts(row: Rect) -> NoteRowParts {
+    let pin = note_pin_rect(NotesView::List, row);
+    let time = rect(pin.x - 6.0 - 84.0, row.y, 84.0, row.h);
+    let text = rect(row.x + 2.0, row.y, time.x - 10.0 - (row.x + 2.0), row.h);
+    // 8 dip is enough for the count because a note holds at most MAX_IMAGES (4).
+    let count = rect(text.right() - 8.0, row.y, 8.0, row.h);
+    let icon = rect(count.x - 3.0 - 12.0, row.y + (row.h - 12.0) / 2.0, 12.0, 12.0);
+    NoteRowParts {
+        text,
+        images: (icon, count),
+        time,
+        pin,
+    }
+}
+
+/// Parts of a Ringkas tile: title, time and pin.
+pub fn note_tile_parts(tile: Rect) -> (Rect, Rect, Rect) {
+    let title = rect(tile.x + 11.0, tile.y + 6.0, tile.w - 44.0, 17.0);
+    let time = rect(tile.x + 11.0, tile.y + 24.0, tile.w - 44.0, 13.0);
+    let pin = note_pin_rect(NotesView::Compact, tile);
+    (title, time, pin)
 }
 
 /// The mark of a note card with pictures: a small image icon and the count,
@@ -2121,42 +2193,94 @@ pub fn note_images_rects(card: Rect) -> (Rect, Rect) {
     (icon, count)
 }
 
-/// Cards in two columns, newest top left, two rows of them. When there are
-/// more, the page shows chunk `notes_page` (wrapping) and a "+N lagi" /
-/// "Kembali ke atas" line under the cards.
-pub fn notes_layout(s: ShapeRect, notes: &[Note], notes_page: usize, strip: bool) -> ListLayout {
-    let (header, new_button, list_y) = list_header(s, strip);
+/// Columns, item height and gap (both ways) for a Notes view.
+fn notes_grid(view: NotesView) -> (usize, f32, f32) {
+    match view {
+        NotesView::Cards => (NOTE_COLUMNS, NOTE_MAX_H, NOTE_GAP),
+        NotesView::List => (1, NOTE_LIST_H, 0.0),
+        NotesView::Compact => (NOTE_COMPACT_COLS, NOTE_COMPACT_H, NOTE_COMPACT_GAP),
+    }
+}
+
+fn notes_content_h(view: NotesView, count: usize) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    let (cols, h, gap) = notes_grid(view);
+    let rows = count.div_ceil(cols);
+    rows as f32 * h + (rows - 1) as f32 * gap
+}
+
+/// The furthest the notes scroll (dip); 0 when they all fit.
+pub fn notes_max_scroll(s: ShapeRect, strip: bool, view: NotesView, count: usize) -> f32 {
+    let (_, _, list_y) = list_header(s, strip);
+    let list_h = content_bottom(s) - list_y;
+    (notes_content_h(view, count) - list_h).max(0.0)
+}
+
+/// The Notes page in `view`, scrolled by `scroll` dip and clipped to the list
+/// rect. Only notes overlapping the list are returned.
+pub fn notes_layout(
+    s: ShapeRect,
+    notes: &[Note],
+    view: NotesView,
+    scroll: f32,
+    strip: bool,
+) -> NotesLayout {
+    let (_, new_button, list_y) = list_header(s, strip);
     let (l, r) = (left(s), right(s));
-    let bottom = content_bottom(s);
-    let per_page = NOTE_COLUMNS * NOTE_ROWS;
-    let rows_f = NOTE_ROWS as f32;
-    let card_h = ((bottom - list_y - LIST_MORE_GAP - MORE_H - (rows_f - 1.0) * NOTE_GAP) / rows_f)
-        .min(NOTE_MAX_H);
-    let card_w = (r - l - (NOTE_COLUMNS as f32 - 1.0) * NOTE_GAP) / NOTE_COLUMNS as f32;
-    let n = notes.len();
-    let (start, shown) = chunk(n, per_page, notes_page);
-    let rows = notes
+    let switch_w = 3.0 * NOTE_SWITCH_BTN_W + 2.0 * SEG_PAD;
+    let switch = rect(new_button.x - 8.0 - switch_w, new_button.y, switch_w, HEADER_H);
+    let view_buttons = [
+        (NotesView::Cards, rect(switch.x + SEG_PAD, switch.y, NOTE_SWITCH_BTN_W, HEADER_H)),
+        (
+            NotesView::List,
+            rect(switch.x + SEG_PAD + NOTE_SWITCH_BTN_W, switch.y, NOTE_SWITCH_BTN_W, HEADER_H),
+        ),
+        (
+            NotesView::Compact,
+            rect(
+                switch.x + SEG_PAD + 2.0 * NOTE_SWITCH_BTN_W,
+                switch.y,
+                NOTE_SWITCH_BTN_W,
+                HEADER_H,
+            ),
+        ),
+    ];
+    let header = rect(l, new_button.y, switch.x - 8.0 - l, HEADER_H);
+    let list = rect(l, list_y, r - l, content_bottom(s) - list_y);
+    let (cols, item_h, gap) = notes_grid(view);
+    let item_w = (list.w - (cols - 1) as f32 * gap) / cols as f32;
+    let max_scroll = notes_max_scroll(s, strip, view, notes.len());
+    let scroll = scroll.clamp(0.0, max_scroll);
+    let items = notes
         .iter()
-        .skip(start)
-        .take(shown)
         .enumerate()
-        .map(|(i, note)| {
-            let (row, col) = ((i / NOTE_COLUMNS) as f32, (i % NOTE_COLUMNS) as f32);
-            let x = l + col * (card_w + NOTE_GAP);
-            let y = list_y + row * (card_h + NOTE_GAP);
-            (note.id.clone(), rect(x, y, card_w, card_h))
+        .filter_map(|(i, note)| {
+            let (row, col) = ((i / cols) as f32, (i % cols) as f32);
+            let x = list.x + col * (item_w + gap);
+            let y = list.y + row * (item_h + gap) - scroll;
+            let item = rect(x, y, item_w, item_h);
+            (item.bottom() > list.y && item.y < list.bottom()).then(|| (note.id.clone(), item))
         })
         .collect();
-    let more = (n > per_page).then(|| {
-        let y = list_y + rows_f * card_h + (rows_f - 1.0) * NOTE_GAP + LIST_MORE_GAP;
-        (n - start - shown, rect(l, y, LIST_MORE_W, MORE_H))
+    let scrollbar = (max_scroll > 0.0).then(|| {
+        let total = list.h + max_scroll;
+        let h = (list.h * list.h / total).clamp(24.0, list.h);
+        let y = list.y + (list.h - h) * scroll / max_scroll;
+        rect(list.right() + 6.0, y, CLIP_SCROLLBAR_W, h)
     });
-    ListLayout {
+    NotesLayout {
+        view,
         header,
+        switch,
+        view_buttons,
         new_button,
-        groups: Vec::new(),
-        rows,
-        more,
+        list,
+        items,
+        scroll,
+        max_scroll,
+        scrollbar,
     }
 }
 
@@ -4881,14 +5005,19 @@ pub fn regions(s: ShapeRect, layout: &PageLayout, strip: impl Into<StripKind>) -
             }
         }
         PageLayout::Notes(l) => {
-            add(l.new_button, Hit::NoteNew);
-            for (id, r) in &l.rows {
-                // The pin sits on the card, so it comes before it.
-                add(note_pin_rect(*r), Hit::NoteSticky(id.clone()));
-                add(*r, Hit::NoteOpen(id.clone()));
+            for (view, r) in l.view_buttons {
+                add(r, Hit::NotesView(view));
             }
-            if let Some((_, r)) = l.more {
-                add(r, Hit::NotesMore);
+            add(l.new_button, Hit::NoteNew);
+            for (id, r) in &l.items {
+                // The pin sits on the item, so it comes before it; both are cut
+                // to the list so scrolled items never take clicks outside it.
+                if let Some(pin) = clipped(note_pin_rect(l.view, *r), l.list) {
+                    add(pin, Hit::NoteSticky(id.clone()));
+                }
+                if let Some(item) = clipped(*r, l.list) {
+                    add(item, Hit::NoteOpen(id.clone()));
+                }
             }
         }
         PageLayout::Media(l) => {
@@ -5206,7 +5335,7 @@ mod tests {
             for h in [60.0, 80.0, NOTE_MAX_H] {
                 let card = rect(40.0, 100.0, w, h);
                 let (icon, count) = note_images_rects(card);
-                let pin = note_pin_rect(card);
+                let pin = note_pin_rect(NotesView::Cards, card);
                 // The title is the card's top 9..27 dip.
                 let title = rect(card.x + 13.0, card.y + 9.0, w - 26.0 - NOTE_PIN - 4.0, 18.0);
                 for r in [icon, count] {
@@ -5432,9 +5561,13 @@ mod tests {
             "pomodoro".into(),
             PageLayout::Pomodoro(pomodoro_layout(s, strip)),
         ));
+        for &view in NotesView::ALL {
+            for (n, scroll) in [(0, 0.0), (3, 0.0), (30, 0.0), (30, 300.0)] {
+                let l = notes_layout(s, &notes(n), view, scroll, strip);
+                out.push((format!("notes {view:?} {n} s{scroll}"), PageLayout::Notes(l)));
+            }
+        }
         for (n, page) in [(0, 0), (3, 0), (30, 0), (30, 7)] {
-            let l = notes_layout(s, &notes(n), page, strip);
-            out.push((format!("notes {n} p{page}"), PageLayout::Notes(l)));
             let l = reminders_layout(s, &reminders(n), page, strip);
             out.push((format!("reminders {n} p{page}"), PageLayout::Reminders(l)));
         }
@@ -7105,45 +7238,182 @@ mod tests {
     }
 
     #[test]
-    fn notes_list_caps_rows() {
-        let s = shape_for(Style::Pill, ShapeKind::Panel);
-        let all = notes(30);
-        let l = notes_layout(s, &all, 0, false);
-        let k = l.rows.len();
-        assert_eq!(k, 4, "two rows of two cards");
-        assert_eq!(l.rows[0].0, "n0");
-        assert_eq!(l.more.as_ref().map(|m| m.0), Some(30 - k));
-        for (_, r) in &l.rows {
-            assert_eq!(r.h, 92.0);
+    fn notes_cards_scroll_in_two_columns_and_the_third_row_peeks() {
+        for style in [Style::Pill, Style::Notch] {
+            let s = panel(style);
+            let l = notes_layout(s, &notes(30), NotesView::Cards, 0.0, false);
+            assert_eq!(l.list, rect(left(s), l.header.bottom() + 6.0, right(s) - left(s), 226.0));
+            let w = (l.list.w - 9.0) / 2.0;
+            assert_eq!(l.items.len(), 6, "two rows whole, the third in part");
+            assert_eq!(l.items[0], ("n0".to_string(), rect(l.list.x, l.list.y, w, 92.0)));
+            assert_eq!(l.items[1].1, rect(l.list.x + w + 9.0, l.list.y, w, 92.0));
+            assert_eq!(l.items[4].1.y, l.list.y + 202.0);
+            assert_eq!(l.max_scroll, 15.0 * 92.0 + 14.0 * 9.0 - 226.0);
         }
-        // Two columns: newest top left, then across.
-        let r: Vec<Rect> = l.rows.iter().map(|(_, r)| *r).collect();
-        assert_eq!((r[0].y, r[1].y), (r[0].y, r[0].y));
-        assert_eq!((r[2].x, r[3].x), (r[0].x, r[1].x));
-        assert_eq!(r[1].x - r[0].right(), 9.0);
-        assert_eq!(r[2].y - r[0].bottom(), 9.0);
-        assert_eq!(r[0].x, left(s));
-        assert!((r[1].right() - right(s)).abs() < 0.01);
-        assert!(l.groups.is_empty());
-        let (dots, _) = page_dots(s, &Page::ALL, Page::Notes);
-        assert!(l.more.unwrap().1.bottom() <= dots[0].y);
+    }
 
-        // The next chunk starts after the first.
-        let l1 = notes_layout(s, &all, 1, false);
-        assert_eq!(l1.rows[0].0, format!("n{k}"));
-        // The last chunk offers "Kembali ke atas" (count 0); one more wraps.
-        let chunks = 30usize.div_ceil(k);
-        let last = notes_layout(s, &all, chunks - 1, false);
-        assert_eq!(last.more.as_ref().map(|m| m.0), Some(0));
-        assert_eq!(last.rows.last().unwrap().0, "n29");
-        let wrapped = notes_layout(s, &all, chunks, false);
-        assert_eq!(wrapped.rows[0].0, "n0");
+    #[test]
+    fn notes_list_rows_are_34_dip_and_the_seventh_peeks() {
+        let s = panel(Style::Pill);
+        let l = notes_layout(s, &notes(30), NotesView::List, 0.0, false);
+        assert_eq!(l.items.len(), 7);
+        assert_eq!(l.items[6].1, rect(l.list.x, l.list.y + 204.0, l.list.w, 34.0));
+        assert_eq!(l.max_scroll, 30.0 * 34.0 - 226.0);
+    }
 
-        // Few notes: no "+N"; none: no rows.
-        let l = notes_layout(s, &notes(2), 0, false);
-        assert_eq!((l.rows.len(), l.more), (2, None));
-        let l = notes_layout(s, &[], 3, false);
-        assert_eq!((l.rows.len(), l.more), (0, None));
+    #[test]
+    fn notes_compact_tiles_are_three_across_and_twelve_show_whole() {
+        let s = panel(Style::Pill);
+        let l = notes_layout(s, &notes(30), NotesView::Compact, 0.0, false);
+        let w = (l.list.w - 16.0) / 3.0;
+        assert_eq!(l.items.len(), 15, "four rows whole, the fifth in part");
+        assert_eq!(l.items[2].1, rect(l.list.x + 2.0 * (w + 8.0), l.list.y, w, 44.0));
+        assert_eq!(l.items[12].1.y, l.list.y + 208.0);
+        assert_eq!(l.max_scroll, 10.0 * 44.0 + 9.0 * 8.0 - 226.0);
+    }
+
+    #[test]
+    fn notes_that_fit_have_no_scroll_and_no_thumb() {
+        let s = panel(Style::Pill);
+        let cases = [(NotesView::Cards, 4), (NotesView::List, 6), (NotesView::Compact, 12), (NotesView::Cards, 0)];
+        for (view, n) in cases {
+            let l = notes_layout(s, &notes(n), view, 50.0, false);
+            assert_eq!((l.max_scroll, l.scroll, l.scrollbar), (0.0, 0.0, None), "{view:?} {n}");
+            assert_eq!(l.items.len(), n);
+        }
+    }
+
+    #[test]
+    fn notes_scroll_moves_the_items_up_and_clamps_past_the_end() {
+        let s = panel(Style::Pill);
+        let l = notes_layout(s, &notes(30), NotesView::List, 40.0, false);
+        assert_eq!(l.scroll, 40.0);
+        assert_eq!(l.items[0], ("n1".to_string(), rect(l.list.x, l.list.y - 6.0, l.list.w, 34.0)));
+        // A list that shrank under a stale scroll shows its end, no blank space.
+        let end = notes_layout(s, &notes(9), NotesView::List, 10_000.0, false);
+        assert_eq!(end.scroll, end.max_scroll);
+        assert_eq!(end.items.last().unwrap().1.bottom(), end.list.bottom());
+        assert_eq!(notes_layout(s, &notes(9), NotesView::List, -5.0, false).scroll, 0.0);
+    }
+
+    #[test]
+    fn notes_max_scroll_matches_the_layout() {
+        let s = panel(Style::Notch);
+        for strip in [false, true] {
+            for view in NotesView::ALL.iter().copied() {
+                for n in [0, 1, 3, 13, 30] {
+                    let laid = notes_layout(s, &notes(n), view, 0.0, strip).max_scroll;
+                    assert_eq!(notes_max_scroll(s, strip, view, n), laid, "{view:?} {n} {strip}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn notes_thumb_follows_the_scroll_and_keeps_24_dip_for_200_notes() {
+        let s = panel(Style::Pill);
+        let top = notes_layout(s, &notes(200), NotesView::List, 0.0, false);
+        let bar = top.scrollbar.expect("it overflows");
+        assert_eq!((bar.x, bar.y, bar.w, bar.h), (top.list.right() + 6.0, top.list.y, 3.0, 24.0));
+        let mid = notes_layout(s, &notes(200), NotesView::List, top.max_scroll / 2.0, false);
+        assert_eq!(mid.scrollbar.unwrap().y, mid.list.y + (mid.list.h - 24.0) / 2.0);
+        let end = notes_layout(s, &notes(200), NotesView::List, f32::MAX, false);
+        assert_eq!(end.scrollbar.unwrap().bottom(), end.list.bottom());
+        assert_eq!(end.items.last().unwrap().0, "n199");
+    }
+
+    #[test]
+    fn notes_switch_sits_left_of_new_with_three_30_dip_buttons() {
+        let s = panel(Style::Pill);
+        for (n, strip) in [(0, false), (3, false), (3, true)] {
+            let l = notes_layout(s, &notes(n), NotesView::List, 0.0, strip);
+            assert_eq!(l.new_button, list_header(s, strip).1, "+ Baru stays where it was");
+            let order: Vec<NotesView> = l.view_buttons.iter().map(|(v, _)| *v).collect();
+            assert_eq!(order, [NotesView::Cards, NotesView::List, NotesView::Compact]);
+            assert_eq!(l.switch, rect(l.new_button.x - 8.0 - 94.0, l.new_button.y, 94.0, 22.0));
+            for (i, (_, r)) in l.view_buttons.iter().enumerate() {
+                assert_eq!(*r, rect(l.switch.x + 2.0 + i as f32 * 30.0, l.switch.y, 30.0, 22.0));
+            }
+            assert_eq!(l.header.right(), l.switch.x - 8.0);
+            // The switch takes clicks with no notes too.
+            let regs = regions(s, &PageLayout::Notes(l), strip);
+            for view in NotesView::ALL.iter().copied() {
+                assert!(regs.iter().any(|r| r.hit == Hit::NotesView(view)), "{view:?} {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn notes_regions_are_clipped_to_the_list_and_never_take_the_header_s_clicks() {
+        let s = panel(Style::Pill);
+        // 50 dip down: the first row of cards straddles the list's top edge.
+        let l = notes_layout(s, &notes(30), NotesView::Cards, 50.0, false);
+        let (list, new_button, buttons) = (l.list, l.new_button, l.view_buttons);
+        let regs = regions(s, &PageLayout::Notes(l), false);
+        let hit_at = |x: f32, y: f32| regs.iter().find(|r| r.rect.contains(x, y)).map(|r| r.hit.clone());
+        for r in regs.iter().filter(|r| matches!(r.hit, Hit::NoteOpen(_) | Hit::NoteSticky(_))) {
+            assert!(r.rect.y >= list.y && r.rect.bottom() <= list.bottom(), "{r:?}");
+        }
+        assert_eq!(hit_at(new_button.x + 30.0, new_button.y + 11.0), Some(Hit::NoteNew));
+        for (view, r) in buttons {
+            assert_eq!(hit_at(r.x + 15.0, r.y + 11.0), Some(Hit::NotesView(view)));
+        }
+        // The card's visible half still opens it; its pin, scrolled away, is gone.
+        assert_eq!(hit_at(list.x + 40.0, list.y + 10.0), Some(Hit::NoteOpen("n0".into())));
+        assert!(!regs.iter().any(|r| r.hit == Hit::NoteSticky("n0".into())));
+        // 15 dip down the pin is half out: it takes clicks on its visible 12 dip only.
+        let l = notes_layout(s, &notes(30), NotesView::Cards, 15.0, false);
+        let (list, card) = (l.list, l.items[0].1);
+        let regs = regions(s, &PageLayout::Notes(l), false);
+        let pin = regs.iter().find(|r| r.hit == Hit::NoteSticky("n0".into())).expect("the pin");
+        assert_eq!(pin.rect, rect(card.right() - 27.0, list.y, 22.0, 12.0));
+    }
+
+    #[test]
+    fn notes_under_the_strip_start_below_it_and_take_no_clicks_above_the_list() {
+        let s = panel(Style::Pill);
+        let l = notes_layout(s, &notes(30), NotesView::List, 0.0, true);
+        assert!(l.list.y > waiting_strip(s).bottom());
+        let plain = notes_layout(s, &notes(30), NotesView::List, 0.0, false);
+        assert_eq!(l.list.bottom(), plain.list.bottom());
+        let list = l.list;
+        for r in regions(s, &PageLayout::Notes(l), true) {
+            if matches!(r.hit, Hit::NoteOpen(_) | Hit::NoteSticky(_)) {
+                assert!(r.rect.y >= list.y, "{r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn notes_pin_rects_per_view() {
+        let card = rect(100.0, 50.0, 255.5, 92.0);
+        assert_eq!(note_pin_rect(NotesView::Cards, card), rect(card.right() - 27.0, 55.0, 22.0, 22.0));
+        let row = rect(20.0, 50.0, 520.0, 34.0);
+        assert_eq!(note_pin_rect(NotesView::List, row), rect(518.0, 56.0, 22.0, 22.0));
+        let tile = rect(20.0, 50.0, 168.0, 44.0);
+        assert_eq!(note_pin_rect(NotesView::Compact, tile), rect(161.0, 61.0, 22.0, 22.0));
+    }
+
+    #[test]
+    fn notes_row_and_tile_parts_stay_inside_and_apart() {
+        let row = rect(20.0, 42.0, 520.0, 34.0);
+        let p = note_row_parts(row);
+        for part in [p.text, p.images.0, p.images.1, p.time, p.pin] {
+            assert!(
+                part.x >= row.x && part.right() <= row.right() && part.y >= row.y && part.bottom() <= row.bottom(),
+                "{part:?}"
+            );
+        }
+        assert_eq!(p.pin, note_pin_rect(NotesView::List, row));
+        assert_eq!(p.time, rect(428.0, 42.0, 84.0, 34.0));
+        assert_eq!(p.text, rect(22.0, 42.0, 396.0, 34.0));
+        assert_eq!(p.images, (rect(395.0, 53.0, 12.0, 12.0), rect(410.0, 42.0, 8.0, 34.0)));
+        let tile = rect(20.0, 42.0, 168.0, 44.0);
+        let (title, time, pin) = note_tile_parts(tile);
+        assert_eq!(title, rect(31.0, 48.0, 124.0, 17.0));
+        assert_eq!(time, rect(31.0, 66.0, 124.0, 13.0));
+        assert_eq!(pin, note_pin_rect(NotesView::Compact, tile));
+        assert!(title.right() <= pin.x);
     }
 
     #[test]
@@ -7169,7 +7439,7 @@ mod tests {
         assert_eq!(three.groups.len(), 1);
         assert_eq!(three.groups[0].0, oct25());
         assert!(three.groups[0].1.bottom() <= three.rows[0].1.y);
-        let notes3 = notes_layout(s, &notes(3), 0, false);
+        let notes3 = notes_layout(s, &notes(3), NotesView::Cards, 0.0, false);
         assert_eq!(three.new_button, notes3.new_button);
         // Every chunk starts with its heading.
         assert_eq!(second.groups[0].1, first.groups[0].1);
@@ -7245,9 +7515,12 @@ mod tests {
             assert!(b.ring_center.1 > a.ring_center.1);
 
             let n = notes(3);
-            let (a, b) = (notes_layout(s, &n, 0, false), notes_layout(s, &n, 0, true));
+            let (a, b) = (
+                notes_layout(s, &n, NotesView::Cards, 0.0, false),
+                notes_layout(s, &n, NotesView::Cards, 0.0, true),
+            );
             assert_eq!(b.new_button.y - a.new_button.y, 24.0);
-            assert_eq!(b.rows[0].1.y - a.rows[0].1.y, 24.0);
+            assert_eq!(b.items[0].1.y - a.items[0].1.y, 24.0);
 
             let (a, b) = (media_panel_layout(s, false), media_panel_layout(s, true));
             assert!(b.art.y > a.art.y && b.art.y >= strip.bottom());
@@ -7344,10 +7617,15 @@ mod tests {
 
         let r = regions(
             s,
-            &PageLayout::Notes(notes_layout(s, &notes(30), 0, false)),
+            &PageLayout::Notes(notes_layout(s, &notes(30), NotesView::Cards, 0.0, false)),
             false,
         );
-        for hit in [Hit::NoteNew, Hit::NoteOpen("n0".into()), Hit::NotesMore] {
+        for hit in [
+            Hit::NoteNew,
+            Hit::NoteOpen("n0".into()),
+            Hit::NoteSticky("n0".into()),
+            Hit::NotesView(NotesView::Cards),
+        ] {
             assert!(has(&r, hit.clone()), "{hit:?}");
         }
 
@@ -8455,7 +8733,12 @@ mod tests {
                 drawn.extend(l.drives.iter().map(|(_, m)| m.row));
                 drawn.extend(l.procs.iter().map(|p| p.row));
             }
-            PageLayout::Notes(l) | PageLayout::Reminders(l) => {
+            PageLayout::Notes(l) => {
+                drawn.extend([l.header, l.switch, l.new_button, l.list]);
+                drawn.extend(l.view_buttons.iter().map(|(_, r)| *r));
+                drawn.extend(l.scrollbar);
+            }
+            PageLayout::Reminders(l) => {
                 drawn.extend([l.header, l.new_button]);
                 drawn.extend(l.groups.iter().map(|(_, r)| *r));
             }

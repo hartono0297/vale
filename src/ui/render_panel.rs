@@ -40,7 +40,7 @@ use crate::clipboard::image::Thumb;
 use crate::clipboard::kinds::hex_rgb;
 use crate::clipboard::store::ClipImage;
 use crate::clipboard::{Clip, ClipData, ClipKind};
-use crate::config::{NotchStyle, Style};
+use crate::config::{NotchStyle, NotesView, Style};
 use crate::devices::{self, DeviceKind};
 use crate::i18n::{self, Key, Lang, text};
 use crate::model::{CalView, Hit, MediaInfo, Notice, NoticeKind, Page, RecEntry, RecKind, RowTranscript};
@@ -76,7 +76,8 @@ use crate::ui::panel_layout::{
     CleanHead, CleanerLayout, CliHead, CliLayout, ClipButton, ClipLayout, ClipPreviewLayout,
     DEV_BAR_H, DevicesHead, DevicesLayout, HOUR_GUTTER, ListLayout, MENU_RADIUS, MENU_ROW_RADIUS,
     MIXER_TRACK_H, MOLE_LOG_LINE_H, MOLE_LOG_PAD, MenuLayout, MeterLayout, MixerLayout, MoleFoot,
-    MoleLayout, NOTE_PIN, NOTIF_DOT, NOTIF_RADIUS, NOTIF_TIME_W, note_pin_rect, NotifHead,
+    MoleLayout, NOTE_PIN, NOTIF_DOT, NOTIF_RADIUS, NOTIF_TIME_W, NotesLayout, note_pin_rect,
+    NotifHead,
     NotifLayout, PageLayout, PomodoroLayout, RING_STROKE, SEG_PAD, SYS_RING_STROKE, SearchLayout,
     ShelfLayout, ShelfPreviewLayout, ShortcutsLayout, SystemHead, SystemLayout, VOLUME_HUD_H,
     WEEK_HEAD_H, arrange_layout, calendar_layout, cleaner_layout, cli_folder_menu, cli_layout,
@@ -190,8 +191,6 @@ const CHIP_TINT: f32 = 0.14;
 const BLOCK_TEXT_MIX: f32 = 0.55;
 /// The "Terlewat" tag's fill under its ochre text.
 const TAG_TINT: f32 = 0.16;
-/// A note card's time, a step quieter than the snippet.
-const NOTE_TIME_ALPHA: f32 = 0.75;
 /// The round playhead on the Music page's progress bar.
 const PROGRESS_KNOB: f32 = 10.0;
 
@@ -759,6 +758,7 @@ impl Renderer {
             self.regions.devices_list = match &layout {
                 PageLayout::Devices(l) => Some(l.list),
                 PageLayout::Arrange(l) => Some(l.list),
+                PageLayout::Notes(l) => Some(l.list),
                 _ => None,
             };
         }
@@ -877,7 +877,13 @@ impl Renderer {
                 strip,
                 frame.today,
             )),
-            Page::Notes => PageLayout::Notes(notes_layout(s, frame.notes, frame.notes_page, strip)),
+            Page::Notes => PageLayout::Notes(notes_layout(
+                s,
+                frame.notes,
+                frame.notes_view,
+                frame.notes_scroll,
+                strip,
+            )),
             Page::Media => PageLayout::Media(media_panel_layout(s, strip)),
             Page::System
                 if page == frame.page
@@ -5251,67 +5257,103 @@ impl Renderer {
         self.text2(text(lang, key), &self.fonts.secondary, hint);
     }
 
-    /// Cards in two columns: the first line as the title, the rest as a
-    /// snippet, the time at the foot.
-    fn paint_notes(&self, l: &ListLayout, notes: &[Note], today: NaiveDate) {
+    /// The Notes page: heading, view switch, "+ Baru", clipped scrolling items
+    /// and a scrollbar thumb while the list overflows.
+    fn paint_notes(&self, l: &NotesLayout, notes: &[Note], today: NaiveDate) {
         let lang = i18n::lang();
         let p = self.palette;
         self.heading(text(lang, Key::Notes), l.header);
+        self.set_raised(p.raised, 1.0);
+        self.fill_round(l.switch, radius::CONTROL);
+        for (view, r) in l.view_buttons {
+            let on = view == l.view;
+            if on {
+                self.set_raised(p.raised_hi, 1.0);
+                self.fill_round(inset(r, 0.0, SEG_PAD), radius::SEGMENT);
+            }
+            let icon = match view {
+                NotesView::Cards => Icon::ViewCards,
+                NotesView::List => Icon::ViewList,
+                NotesView::Compact => Icon::ViewCompact,
+            };
+            let ink = if on { p.text } else { p.secondary };
+            self.icon_colored(icon, r, 14.0, ink, 1.0, None);
+        }
         self.paint_new_button(l.new_button, lang);
         if notes.is_empty() {
-            self.paint_empty_hint(l, Key::NotesEmpty, lang);
+            // Spans the list's width so the narrower header does not cut it.
+            let hint = Rect {
+                y: l.list.y + 2.0,
+                h: 20.0,
+                ..l.list
+            };
+            self.text2(text(lang, Key::NotesEmpty), &self.fonts.secondary, hint);
         }
-        for (id, r) in &l.rows {
+        let target = self.target.as_ref().expect("target ensured by paint");
+        unsafe {
+            target
+                .rt
+                .PushAxisAlignedClip(&d2d_rect(l.list), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        for (id, r) in &l.items {
             let Some(note) = notes.iter().find(|n| &n.id == id) else {
                 continue;
             };
-            self.set_raised(p.raised, 1.0);
-            self.fill_round(*r, radius::CARD);
-            let inner = inset(*r, 13.0, 0.0);
-            // Leaves the corner to the pin.
-            let title = Rect {
-                y: r.y + 9.0,
-                h: 18.0,
-                w: (inner.w - NOTE_PIN - 4.0).max(0.0),
-                ..inner
-            };
-            if note.text.trim().is_empty() {
-                // A fresh desktop note has no text yet.
-                let empty = text(lang, Key::StickyEmpty);
-                self.text_colored(empty, &self.fonts.body_medium, title, p.secondary, 1.0);
-            } else {
-                self.text(first_line(&note.text), &self.fonts.body_medium, title, 1.0);
-            }
-            let pin = note_pin_rect(*r);
-            let on_desktop = note.sticky.is_some();
-            let ink = if on_desktop { p.accent } else { p.secondary };
-            self.icon_colored(Icon::StickyNote, pin, 14.0, ink, 1.0, None);
-            let foot = Rect {
-                y: r.bottom() - 22.0,
-                h: 14.0,
-                ..inner
-            };
-            let snippet = Rect {
-                y: title.bottom() + 2.0,
-                h: (foot.y - title.bottom() - 4.0).max(0.0),
-                ..inner
-            };
-            self.text2(&note_snippet(&note.text), &self.fonts.snippet, snippet);
-            let when = DateTime::from_timestamp(note.updated, 0)
-                .map(|t| note_time_label(lang, t.with_timezone(&Local).naive_local(), today))
-                .unwrap_or_default();
-            let ink = p.secondary;
-            self.text_colored(&when, &self.fonts.micro, foot, ink, NOTE_TIME_ALPHA);
-            // A note with pictures: a small image icon and how many.
-            let pictures = note.sticky.as_ref().map_or(0, |s| s.images.len());
-            if pictures > 0 {
-                let (icon, count) = crate::ui::panel_layout::note_images_rects(*r);
-                self.icon_colored(Icon::Image, icon, 12.0, ink, NOTE_TIME_ALPHA, None);
-                self.text_colored(&pictures.to_string(), &self.fonts.micro, count, ink, NOTE_TIME_ALPHA);
-            }
+            self.paint_note_card(note, *r, lang, today);
         }
-        if let Some((n, r)) = l.more {
-            self.text2(&more_label(lang, n), &self.fonts.small, r);
+        unsafe { target.rt.PopAxisAlignedClip() };
+        if let Some(bar) = l.scrollbar {
+            self.set_color(p.secondary, 0.55);
+            self.fill_round(bar, CLIP_SCROLLBAR_W / 2.0);
+        }
+    }
+
+    /// One Kartu card: the first line as the title, the rest as a snippet, the
+    /// time (and picture mark) at the foot, and the pin at the top-right.
+    fn paint_note_card(&self, note: &Note, card: Rect, lang: Lang, today: NaiveDate) {
+        let p = self.palette;
+        self.set_raised(p.raised, 1.0);
+        self.fill_round(card, radius::CARD);
+        let inner = inset(card, 13.0, 0.0);
+        // Leaves the corner to the pin.
+        let title = Rect {
+            y: card.y + 9.0,
+            h: 18.0,
+            w: (inner.w - NOTE_PIN - 4.0).max(0.0),
+            ..inner
+        };
+        if note.text.trim().is_empty() {
+            // A fresh desktop note has no text yet.
+            let empty = text(lang, Key::StickyEmpty);
+            self.text_colored(empty, &self.fonts.body_medium, title, p.secondary, 1.0);
+        } else {
+            self.text(first_line(&note.text), &self.fonts.body_medium, title, 1.0);
+        }
+        let pin = note_pin_rect(NotesView::Cards, card);
+        let on_desktop = note.sticky.is_some();
+        let ink = if on_desktop { p.accent } else { p.secondary };
+        self.icon_colored(Icon::StickyNote, pin, 14.0, ink, 1.0, None);
+        let foot = Rect {
+            y: card.bottom() - 22.0,
+            h: 14.0,
+            ..inner
+        };
+        let snippet = Rect {
+            y: title.bottom() + 2.0,
+            h: (foot.y - title.bottom() - 4.0).max(0.0),
+            ..inner
+        };
+        self.text2(&note_snippet(&note.text), &self.fonts.snippet, snippet);
+        let when = DateTime::from_timestamp(note.updated, 0)
+            .map(|t| note_time_label(lang, t.with_timezone(&Local).naive_local(), today))
+            .unwrap_or_default();
+        self.text_colored(&when, &self.fonts.micro, foot, p.secondary, 1.0);
+        // A note with pictures: a small image icon and how many.
+        let pictures = note.sticky.as_ref().map_or(0, |s| s.images.len());
+        if pictures > 0 {
+            let (icon, count) = crate::ui::panel_layout::note_images_rects(card);
+            self.icon_colored(Icon::Image, icon, 12.0, p.secondary, 1.0, None);
+            self.text_colored(&pictures.to_string(), &self.fonts.micro, count, p.secondary, 1.0);
         }
     }
 

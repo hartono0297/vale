@@ -786,7 +786,6 @@ pub enum Hit {
     NoteSticky(String),
     /// The Notes page's view switch: Kartu, Daftar or Ringkas.
     NotesView(NotesView),
-    NotesMore,
     ReminderNew,
     /// Reminder id.
     ReminderOpen(String),

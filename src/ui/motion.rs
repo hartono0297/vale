@@ -599,7 +599,6 @@ pub struct SubView {
     pub cal_anchor: NaiveDate,
     /// "+N lagi" clicks on the day view.
     pub day_page: usize,
-    pub notes_page: usize,
     pub notes_view: NotesView,
     pub reminders_page: usize,
     /// The cleaner over the System page and its mode.
@@ -702,12 +701,8 @@ pub fn reveal_dir(before: &SubView, after: &SubView, page: Page) -> Option<Revea
             (before.day_page != after.day_page).then_some(RevealDir::Forward)
         }
         Page::Notes => {
-            if before.notes_view != after.notes_view {
-                // Switching views changes the page's content in place.
-                Some(RevealDir::Fade)
-            } else {
-                (before.notes_page != after.notes_page).then_some(RevealDir::Forward)
-            }
+            // Switching views changes the page's content in place.
+            (before.notes_view != after.notes_view).then_some(RevealDir::Fade)
         }
         Page::Reminders => {
             (before.reminders_page != after.reminders_page).then_some(RevealDir::Forward)
@@ -762,7 +757,6 @@ mod tests {
             cal_view: CalView::Week,
             cal_anchor: NaiveDate::from_ymd_opt(2026, 10, 29).expect("date"),
             day_page: 0,
-            notes_page: 0,
             notes_view: NotesView::Cards,
             reminders_page: 0,
             cleaner: None,
