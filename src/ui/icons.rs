@@ -164,11 +164,17 @@ pub enum Icon {
     /// A screen recording's row on the Rekam page (`scr` in rekam-b.html): a
     /// monitor on its stand. Duotone.
     Monitor,
+    /// The Notes page's view switch (Kartu, Daftar, Ringkas). Line only.
+    ViewCards,
+    ViewList,
+    /// Six tiny rects whose fixed 1.5 dip stroke fills them into solid tiles
+    /// on purpose, so Ringkas reads apart from Kartu's open boxes.
+    ViewCompact,
 }
 
 impl Icon {
     /// Every icon, in declaration order (`ALL[i] as usize == i`).
-    pub const ALL: [Icon; 84] = [
+    pub const ALL: [Icon; 87] = [
         Icon::Camera,
         Icon::Clipboard,
         Icon::Emoji,
@@ -253,6 +259,9 @@ impl Icon {
         Icon::MicOff,
         Icon::Captions,
         Icon::Monitor,
+        Icon::ViewCards,
+        Icon::ViewList,
+        Icon::ViewCompact,
     ];
 
     /// The icon's primitives on the 24-unit grid, in drawing order.
@@ -582,6 +591,21 @@ impl Icon {
                 Part::FillRect(3.0, 4.0, 18.0, 13.0, RECT_R),
                 Part::Rect(3.0, 4.0, 18.0, 13.0, RECT_R),
                 Part::Path("M8.5 21h7M12 17v4"),
+            ],
+            Icon::ViewCards => &[
+                Part::Rect(3.0, 4.0, 6.75, 5.75, 1.5),
+                Part::Rect(14.25, 4.0, 6.75, 5.75, 1.5),
+                Part::Rect(3.0, 14.25, 6.75, 5.75, 1.5),
+                Part::Rect(14.25, 14.25, 6.75, 5.75, 1.5),
+            ],
+            Icon::ViewList => &[Part::Path("M4 6h1M4 12h1M4 18h1M9 6h11M9 12h11M9 18h11")],
+            Icon::ViewCompact => &[
+                Part::Rect(4.3, 7.3, 2.4, 2.4, 0.6),
+                Part::Rect(10.8, 7.3, 2.4, 2.4, 0.6),
+                Part::Rect(17.3, 7.3, 2.4, 2.4, 0.6),
+                Part::Rect(4.3, 14.3, 2.4, 2.4, 0.6),
+                Part::Rect(10.8, 14.3, 2.4, 2.4, 0.6),
+                Part::Rect(17.3, 14.3, 2.4, 2.4, 0.6),
             ],
             Icon::MicOff => &[
                 Part::Rect(9.0, 3.0, 6.0, 11.0, 3.0),
@@ -1462,5 +1486,18 @@ mod tests {
                 Layer::Dots
             ]
         );
+    }
+
+    #[test]
+    fn the_notes_view_icons_are_line_only_with_their_parts() {
+        assert_eq!(Icon::ViewCards.parts().len(), 4);
+        assert_eq!(Icon::ViewList.parts().len(), 1);
+        assert_eq!(Icon::ViewCompact.parts().len(), 6);
+        for icon in [Icon::ViewCards, Icon::ViewList, Icon::ViewCompact] {
+            assert!(
+                icon.parts().iter().all(|p| p.layer() == Layer::Stroke),
+                "{icon:?}"
+            );
+        }
     }
 }
