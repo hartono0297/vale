@@ -2161,7 +2161,8 @@ pub fn note_pin_rect(view: NotesView, item: Rect) -> Rect {
 /// right edge, time column and pin.
 pub fn note_row_parts(row: Rect) -> NoteRowParts {
     let pin = note_pin_rect(NotesView::List, row);
-    let time = rect(pin.x - 6.0 - 84.0, row.y, 84.0, row.h);
+    // 90 dip holds "hari ini 22.58" in JetBrains Mono (88.2 dip).
+    let time = rect(pin.x - 6.0 - 90.0, row.y, 90.0, row.h);
     let text = rect(row.x + 2.0, row.y, time.x - 10.0 - (row.x + 2.0), row.h);
     // 8 dip is enough for the count because a note holds at most MAX_IMAGES (4).
     let count = rect(text.right() - 8.0, row.y, 8.0, row.h);
@@ -7405,9 +7406,9 @@ mod tests {
             );
         }
         assert_eq!(p.pin, note_pin_rect(NotesView::List, row));
-        assert_eq!(p.time, rect(428.0, 42.0, 84.0, 34.0));
-        assert_eq!(p.text, rect(22.0, 42.0, 396.0, 34.0));
-        assert_eq!(p.images, (rect(395.0, 53.0, 12.0, 12.0), rect(410.0, 42.0, 8.0, 34.0)));
+        assert_eq!(p.time, rect(422.0, 42.0, 90.0, 34.0));
+        assert_eq!(p.text, rect(22.0, 42.0, 390.0, 34.0));
+        assert_eq!(p.images, (rect(389.0, 53.0, 12.0, 12.0), rect(404.0, 42.0, 8.0, 34.0)));
         let tile = rect(20.0, 42.0, 168.0, 44.0);
         let (title, time, pin) = note_tile_parts(tile);
         assert_eq!(title, rect(31.0, 48.0, 124.0, 17.0));

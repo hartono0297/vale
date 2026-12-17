@@ -9624,7 +9624,22 @@ mod tests {
         };
         let notes = leaked(vec![
             Note { id: "n1".into(), text: "Ide fasad\nKisi-kisi kayu vertikal.".into(), updated: 1_700_000_000, sticky: None },
-            Note { id: "n2".into(), text: "Daftar material\nBata ekspos, kaca low-e.".into(), updated: 1_700_000_100, sticky: None },
+            Note {
+                id: "n2".into(),
+                text: "Daftar material\nBata ekspos, kaca low-e.".into(),
+                updated: 1_700_000_100,
+                sticky: Some(crate::widgets::sticky::Sticky {
+                    images: vec!["a.png".into(), "b.png".into()],
+                    ..Default::default()
+                }),
+            },
+            Note { id: "n3".into(), text: String::new(), updated: 1_700_000_200, sticky: Some(Default::default()) },
+            Note {
+                id: "n4".into(),
+                text: "Judul catatan yang sangat panjang sekali untuk menguji pemotongan di tampilan Daftar dan Ringkas\nPotongan isi catatan yang juga cukup panjang untuk diuji.".into(),
+                updated: 1_700_000_300,
+                sticky: None,
+            },
         ]);
         let reminders = leaked(vec![crate::reminders::Reminder {
             id: "r1".into(),
@@ -9817,6 +9832,8 @@ mod tests {
             ("pomodoro paused", Page::Pomodoro, Box::new(move |f: &mut Frame| f.pomodoro = paused)),
             ("reminders", Page::Reminders, Box::new(move |f: &mut Frame| f.reminders = reminders)),
             ("notes", Page::Notes, Box::new(move |f: &mut Frame| f.notes = notes)),
+            ("notes list", Page::Notes, Box::new(move |f: &mut Frame| { f.notes = notes; f.notes_view = NotesView::List; })),
+            ("notes compact", Page::Notes, Box::new(move |f: &mut Frame| { f.notes = notes; f.notes_view = NotesView::Compact; })),
             ("clipboard", Page::Clipboard, Box::new(clip_view(false))),
             ("clipboard armed", Page::Clipboard, Box::new(clip_view(true))),
             ("notifications", Page::Notifications, Box::new(move |f: &mut Frame| f.notif.items = notifs)),
