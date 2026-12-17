@@ -1,0 +1,640 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Halaman Notes: gulir dan pilihan tampilan</title>
+<!--fonts:start-->
+<style>
+  @font-face { font-family: 'Vale DM Sans'; font-weight: 400; src: url('../../assets/fonts/DMSans-400.ttf'); }
+  @font-face { font-family: 'Vale DM Sans'; font-weight: 500; src: url('../../assets/fonts/DMSans-500.ttf'); }
+  @font-face { font-family: 'Vale DM Sans'; font-weight: 600; src: url('../../assets/fonts/DMSans-600.ttf'); }
+  body { padding: 24px; }
+</style>
+<!--fonts:end-->
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--background, #ffffff);
+    color: var(--foreground, #171717);
+    font: 14px/1.55 var(--font-sans, 'Segoe UI', system-ui, sans-serif);
+  }
+  .doc { display: grid; grid-template-columns: minmax(0, 1fr); gap: 30px; margin: 30px 0; }
+  h1 { font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 6px; }
+  h2 { font-size: 16px; line-height: 1.3; font-weight: 600; margin: 0 0 8px; }
+  p, li { max-width: 72ch; }
+  p { margin: 0 0 8px; }
+  ul { margin: 0; padding-left: 20px; }
+  li { margin-bottom: 4px; }
+  a { color: inherit; text-underline-offset: 3px; }
+  a:focus-visible { outline: 2px solid var(--ring, #2563eb); outline-offset: 2px; border-radius: 3px; }
+  .muted { color: var(--muted-foreground, #5c5c5c); }
+  .toc { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 10px; font-size: 13px; }
+  .rec {
+    max-width: 72ch; margin-top: 14px; padding: 12px 16px;
+    border: 1px solid var(--border, #e2e2e2); border-radius: var(--radius, 10px);
+    background: var(--card, #fafafa); color: var(--card-foreground, #171717);
+  }
+  .rec p:last-child { margin-bottom: 0; }
+
+  /* Controls of the mock (page chrome, Orca theme) */
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-bottom: 14px; }
+  .ctl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ctl-label { font-size: 12.5px; color: var(--muted-foreground, #5c5c5c); margin-right: 2px; }
+  .opt {
+    font: inherit; font-size: 12.5px; line-height: 1; min-height: 32px; padding: 0 11px;
+    border: 1px solid var(--border, #d4d4d4); border-radius: calc(var(--radius, 10px) - 4px);
+    background: var(--background, #ffffff); color: var(--foreground, #171717); cursor: pointer;
+  }
+  .opt:hover { background: var(--accent, #f0f0f0); color: var(--accent-foreground, #171717); }
+  .opt:active { transform: translateY(1px); }
+  .opt[aria-pressed="true"] {
+    background: var(--primary, #171717); color: var(--primary-foreground, #ffffff);
+    border-color: var(--primary, #171717);
+  }
+  .opt:focus-visible { outline: 2px solid var(--ring, #2563eb); outline-offset: 2px; }
+  @media (pointer: coarse) { .opt { min-height: 44px; } }
+
+  /* The desk the panel hangs over: stands in for the wallpaper, so the panel
+     edge reads and the Kaca glass has something to blur. */
+  .stage { border-radius: var(--radius, 10px); padding: 24px; overflow: hidden; }
+  .stage[data-theme="dark"] { background: linear-gradient(160deg, #3b3430, #221d1a 60%, #1a1715); }
+  .stage[data-theme="light"] { background: linear-gradient(160deg, #f7f0e4, #e7d9c4 50%, #cbd8d3); }
+  .fit { position: relative; }
+  .status { margin: 12px 0 2px; min-height: 1.55em; font-size: 13.5px; }
+  .viewnote { font-size: 13px; color: var(--muted-foreground, #5c5c5c); }
+
+  table { border-collapse: collapse; width: 100%; max-width: 780px; font-size: 13.5px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 14px 8px 0; border-bottom: 1px solid var(--border, #e2e2e2); }
+  th { font-weight: 600; }
+  footer { font-size: 12.5px; color: var(--muted-foreground, #5c5c5c); }
+
+  /* ---------- The Vale panel, 1 CSS px = 1 dip ---------- */
+  .vale {
+    position: absolute; left: 0; top: 0; width: 560px; height: 290px;
+    transform-origin: 0 0; border-radius: 30px; overflow: hidden;
+    font-family: 'Vale DM Sans', 'DM Sans', 'Segoe UI', sans-serif;
+    background: var(--v-surface); color: var(--v-text);
+    -webkit-font-smoothing: antialiased;
+  }
+  .stage[data-theme="dark"] .vale {
+    --v-surface: #17120F; --v-raised: #241D18; --v-raised-hi: #3A2F27; --v-track: #332A23;
+    --v-text: #F4EDE4; --v-secondary: #A89A8B; --v-accent: #E2683C; --v-dot-off: #4A3E35;
+  }
+  .stage[data-theme="light"] .vale {
+    --v-surface: #F4EDE4; --v-raised: #FFFBF5; --v-raised-hi: #FFFFFF; --v-track: #E6DCCF;
+    --v-text: #17120F; --v-secondary: #4A4038; --v-accent: #80301A; --v-dot-off: #6B6157;
+    background: rgba(244, 237, 228, .88);
+    -webkit-backdrop-filter: blur(18px) saturate(1.15); backdrop-filter: blur(18px) saturate(1.15);
+    box-shadow: inset 0 0 0 1px rgba(23, 18, 15, .08);
+  }
+  .vale button {
+    all: unset; box-sizing: border-box; cursor: pointer;
+  }
+  .vale button:focus-visible { outline: 2px solid var(--v-accent); outline-offset: 1px; }
+  .vale svg { display: block; }
+
+  .ph { position: absolute; left: 20px; top: 14px; width: 520px; height: 22px; display: flex; align-items: center; gap: 8px; }
+  .ph-title { flex: 1; min-width: 0; font-weight: 600; font-size: 20px; line-height: 22px; letter-spacing: -0.01em; white-space: nowrap; }
+  .seg { display: flex; height: 22px; padding: 0 2px; border-radius: 10px; background: var(--v-raised); }
+  .vale .seg button {
+    position: relative; height: 22px; width: 50px; display: grid; place-items: center;
+    font-size: 10.5px; color: var(--v-secondary); border-radius: 8px;
+  }
+  .vale .seg button[hidden] { display: none; }
+  .vale .seg button[aria-checked="true"] { color: var(--v-text); }
+  .vale .seg button[aria-checked="true"]::before {
+    content: ""; position: absolute; inset: 2px 0; border-radius: 8px; background: var(--v-raised-hi);
+  }
+  .seg button > * { position: relative; }
+  .seg .si { display: none; width: 14px; height: 14px; }
+  /* Vale's icon set: a 24-unit grid with a 1.5 px stroke at any size. */
+  .seg .si * { vector-effect: non-scaling-stroke; stroke-width: 1.5px; }
+  .seg.icons button { width: 30px; }
+  .seg.icons .st { display: none; }
+  .seg.icons .si { display: block; }
+  .vale .new {
+    height: 22px; border-radius: 11px; background: var(--v-raised); padding: 0 11px 0 9px;
+    display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 500; white-space: nowrap;
+  }
+  .new svg { width: 14px; height: 14px; }
+  .vale .gear { width: 22px; height: 22px; display: grid; place-items: center; color: var(--v-secondary); border-radius: 6px; }
+  .gear svg { width: 18px; height: 18px; }
+
+  .list { position: absolute; left: 20px; top: 42px; width: 520px; height: 226px; overflow: hidden; }
+  .inner { position: absolute; left: 0; top: 0; width: 520px; }
+  .empty { position: absolute; left: 20px; top: 44px; height: 20px; line-height: 20px; font-size: 12px; color: var(--v-secondary); }
+  .thumb { position: absolute; left: 546px; width: 3px; border-radius: 1.5px; background: var(--v-secondary); opacity: .55; }
+
+  .card, .row, .tile { position: absolute; }
+  .vale .open { position: absolute; inset: 0; border-radius: inherit; }
+  .vale .open:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--v-accent); }
+  .vale .pin { position: absolute; width: 22px; height: 22px; display: grid; place-items: center; color: var(--v-secondary); border-radius: 6px; }
+  .vale .pin[aria-pressed="true"] { color: var(--v-accent); }
+  .pin svg { width: 14px; height: 14px; }
+  .img { display: flex; align-items: center; gap: 3px; color: var(--v-secondary); }
+  .img svg { width: 12px; height: 12px; }
+  .t { color: var(--v-text); font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .s, .w { color: var(--v-secondary); }
+
+  .card { border-radius: 14px; background: var(--v-raised); }
+  .card .t { position: absolute; left: 13px; right: 39px; top: 9px; height: 18px; line-height: 18px; }
+  .card .s {
+    position: absolute; left: 13px; right: 13px; top: 29px; font-size: 10.5px; line-height: 15px;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .card .w { position: absolute; left: 13px; bottom: 8px; height: 14px; line-height: 14px; font-size: 9.5px; }
+  .card .img { position: absolute; right: 13px; bottom: 8px; height: 14px; font-size: 9.5px; }
+  .card .pin { right: 5px; top: 5px; }
+
+  .row { left: 0; width: 520px; height: 34px; display: flex; align-items: center; border-bottom: 1px solid var(--v-track); }
+  .vale .row .open { position: relative; inset: auto; flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 10px; padding-left: 2px; border-radius: 6px; }
+  .row .t { flex: 0 1 auto; max-width: 55%; }
+  .row .s { flex: 1 1 0; min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .img { flex: none; font-size: 10.5px; }
+  .row .w { flex: 0 0 84px; text-align: right; font-size: 10.5px; white-space: nowrap; }
+  .vale .row .pin { position: relative; flex: 0 0 22px; margin-left: 6px; }
+
+  .tile { border-radius: 12px; background: var(--v-raised); }
+  .tile .t { position: absolute; left: 11px; right: 33px; top: 6px; height: 17px; line-height: 17px; }
+  .tile .w { position: absolute; left: 11px; top: 24px; height: 13px; line-height: 13px; font-size: 9.5px; }
+  .tile .pin { right: 5px; top: 11px; }
+
+  .dots { position: absolute; left: 0; right: 0; top: 274px; height: 5px; display: flex; justify-content: center; gap: 6px; }
+  .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--v-dot-off); transition: background-color .2s; }
+  .dots i.on { background: var(--v-accent); }
+
+  .zones { position: absolute; inset: 0; pointer-events: none; }
+  .zone { position: absolute; left: 0; right: 0; display: grid; place-items: center; }
+  .zone.page { background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--v-secondary) 22%, transparent) 0 6px, transparent 6px 12px); }
+  .zone.lst { background: color-mix(in srgb, var(--v-accent) 14%, transparent); box-shadow: inset 0 0 0 1px var(--v-accent); }
+  .zone b {
+    font-size: 10.5px; font-weight: 500; line-height: 1; padding: 4px 8px; border-radius: 6px;
+    background: var(--v-surface); color: var(--v-text); border: 1px solid var(--v-track); white-space: nowrap;
+  }
+
+  .menu {
+    position: absolute; z-index: 5; min-width: 150px; padding: 4px; border-radius: 8px;
+    background: var(--v-raised-hi); box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+  }
+  .vale .menu button { display: block; width: 100%; padding: 6px 10px; border-radius: 6px; font-size: 12px; color: var(--v-text); }
+  .vale .menu button:hover, .vale .menu button:focus-visible { outline: none; background: var(--v-raised); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dots i { transition: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Halaman Notes: gulir dan pilihan tampilan</h1>
+  <p class="muted">Mockup untuk dicoba langsung. Putar roda mouse di atas panel, klik pilihan tampilan di kanan atas panel, ganti tema dan jumlah catatan. Ukurannya sama dengan panel Vale (560 × 290).</p>
+  <nav aria-label="Isi halaman" class="toc">
+    <a href="#coba">Coba</a>
+    <a href="#ganti">Cara ganti tampilan</a>
+    <a href="#roda">Aturan roda mouse</a>
+    <a href="#tetap">Yang tidak berubah</a>
+  </nav>
+  <div class="rec">
+    <p><strong>Dipilih:</strong> tiga tampilan, Kartu, Daftar dan Ringkas, diganti lewat tombol ikon di kanan atas panel. Tampilan awal Kartu, seperti sekarang tapi bisa digulir.</p>
+  </div>
+</header>
+
+<main class="doc">
+  <section aria-labelledby="kenapa">
+    <h2 id="kenapa">Kenapa dulu pakai "+N lagi"</h2>
+    <p>Roda mouse di panel dipakai untuk pindah halaman. Itu keputusanmu waktu panel dibuat (v2). Halaman Notes dibuat di saat yang sama, dan waktu itu belum ada cara menggulir isi tanpa bentrok dengan aturan itu, jadi dipakai tombol "+N lagi". Alasannya bukan hemat daya atau berat menggambar.</p>
+    <p>Sesudahnya Clipboard, Notifikasi, Perangkat dan Susun sudah bisa digulir dengan satu aturan: roda di atas daftar menggulir daftarnya, dan baru pindah halaman kalau isinya muat semua. Notes tinggal ikut aturan yang sama. Akibatnya: kalau catatanmu banyak, roda di atas catatan tidak lagi pindah halaman. Pindah halaman tetap bisa lewat judul, titik halaman, geser dua jari ke samping, atau dock.</p>
+  </section>
+
+  <section aria-labelledby="coba">
+    <h2 id="coba">Coba di sini</h2>
+    <div class="controls">
+      <div class="ctl" role="group" aria-label="Tema" data-ctl="theme">
+        <span class="ctl-label">Tema</span>
+        <button type="button" class="opt" data-val="dark" aria-pressed="true">Gelap</button>
+        <button type="button" class="opt" data-val="light" aria-pressed="false">Kaca terang</button>
+      </div>
+      <div class="ctl" role="group" aria-label="Jumlah catatan" data-ctl="count">
+        <span class="ctl-label">Catatan</span>
+        <button type="button" class="opt" data-val="14" aria-pressed="true">14</button>
+        <button type="button" class="opt" data-val="4" aria-pressed="false">4</button>
+        <button type="button" class="opt" data-val="0" aria-pressed="false">Kosong</button>
+      </div>
+      <div class="ctl" role="group" aria-label="Bahasa Vale" data-ctl="lang">
+        <span class="ctl-label">Bahasa</span>
+        <button type="button" class="opt" data-val="id" aria-pressed="true">ID</button>
+        <button type="button" class="opt" data-val="en" aria-pressed="false">EN</button>
+      </div>
+      <button type="button" class="opt" id="zones" aria-pressed="false">Lihat zona roda</button>
+    </div>
+
+    <div class="stage" id="stage" data-theme="dark">
+      <div class="fit" id="fit">
+        <div class="vale" id="vale">
+          <div class="ph">
+            <span class="ph-title">Notes</span>
+            <div class="seg icons" id="seg" role="radiogroup" aria-label="Tampilan Notes">
+              <button type="button" role="radio" data-view="cards" aria-checked="true" tabindex="0">
+                <span class="st">Kartu</span>
+                <svg class="si" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="6.75" height="5.75" rx="1.5"/><rect x="14.25" y="4" width="6.75" height="5.75" rx="1.5"/><rect x="3" y="14.25" width="6.75" height="5.75" rx="1.5"/><rect x="14.25" y="14.25" width="6.75" height="5.75" rx="1.5"/></svg>
+              </button>
+              <button type="button" role="radio" data-view="list" aria-checked="false" tabindex="-1">
+                <span class="st">Daftar</span>
+                <svg class="si" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h1M4 12h1M4 18h1M9 6h11M9 12h11M9 18h11"/></svg>
+              </button>
+              <button type="button" role="radio" data-view="compact" aria-checked="false" tabindex="-1">
+                <span class="st">Ringkas</span>
+                <svg class="si" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.3" y="7.3" width="2.4" height="2.4" rx="0.6"/><rect x="10.8" y="7.3" width="2.4" height="2.4" rx="0.6"/><rect x="17.3" y="7.3" width="2.4" height="2.4" rx="0.6"/><rect x="4.3" y="14.3" width="2.4" height="2.4" rx="0.6"/><rect x="10.8" y="14.3" width="2.4" height="2.4" rx="0.6"/><rect x="17.3" y="14.3" width="2.4" height="2.4" rx="0.6"/></svg>
+              </button>
+            </div>
+            <button type="button" class="new" id="new">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+              <span id="newLabel">Baru</span>
+            </button>
+            <button type="button" class="gear" id="gear" aria-label="Settings">
+              <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3 6h7M14 6h1M3 12h2M9 12h6"/><circle cx="12" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/></svg>
+            </button>
+          </div>
+          <div class="list" id="list" role="group" aria-label="Catatan"><div class="inner" id="inner"></div></div>
+          <p class="empty" id="empty" hidden></p>
+          <div class="thumb" id="thumb" hidden></div>
+          <div class="dots" id="dots" aria-hidden="true"><i></i><i></i><i></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="zones" id="zoneov" hidden aria-hidden="true">
+            <div class="zone page" style="top:0;height:42px"><b>Roda: pindah halaman</b></div>
+            <div class="zone lst" style="top:42px;height:226px"><b id="zoneListLabel">Roda: gulir catatan</b></div>
+            <div class="zone page" style="top:268px;height:22px"><b>Roda: pindah halaman</b></div>
+          </div>
+          <div class="menu" id="menu" role="menu" hidden><button type="button" role="menuitem" id="menuItem">Tempel ke desktop</button></div>
+        </div>
+      </div>
+    </div>
+    <p class="status" id="status" aria-live="polite">Arahkan mouse ke panel, lalu putar roda.</p>
+    <p class="viewnote" id="viewnote"></p>
+    <p class="muted" style="font-size:12.5px">Panel Vale selalu gelap. Versi terang muncul kalau isi notch Kaca dan wallpaper di belakangnya terang. Isi catatan di sini contoh, mirip data demo Vale.</p>
+  </section>
+
+  <section aria-labelledby="ganti">
+    <h2 id="ganti">Cara ganti tampilan, dan apakah diingat</h2>
+    <ul>
+      <li>Klik ikon di kanan atas, sebelah + Baru: Kartu, Daftar atau Ringkas. Bentuk tombolnya sama dengan pilihan Hari / Minggu / Bulan di Kalender, isinya tiga ikon baru. Arahkan mouse ke ikon untuk melihat nama tampilan dan isinya.</li>
+      <li>Diingat: ya. Pilihannya disimpan di pengaturan Vale, dipakai lagi tiap panel dibuka dan setelah Vale restart, dan ikut terbawa lewat "Pindah ke PC lain".</li>
+      <li>Posisi gulir tidak diingat. Tiap panel dibuka, ganti tampilan, atau ada catatan disimpan, daftar mulai dari atas, dari catatan terbaru.</li>
+      <li>Ganti tampilan memakai fade singkat (160 ms) yang sudah ada di panel. Kalau animasi Windows dimatikan, langsung ganti tanpa animasi.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="roda">
+    <h2 id="roda">Aturan roda mouse di halaman Notes</h2>
+    <table>
+      <thead><tr><th scope="col">Di mana roda diputar</th><th scope="col">Yang terjadi</th></tr></thead>
+      <tbody>
+        <tr><td>Di atas catatan, catatan lebih banyak dari yang muat</td><td>Catatan bergulir, 40 px per putaran (sama dengan halaman Perangkat). Touchpad bergulir halus.</td></tr>
+        <tr><td>Di atas catatan, sudah mentok di atas atau bawah</td><td>Berhenti. Halaman tidak ikut pindah, jadi gulir panjang tidak kebablasan.</td></tr>
+        <tr><td>Di atas catatan, semua catatan muat</td><td>Pindah halaman, sama seperti sekarang.</td></tr>
+        <tr><td>Di judul "Notes" atau di titik halaman</td><td>Pindah halaman, sama seperti sekarang.</td></tr>
+        <tr><td>Geser dua jari ke samping, atau klik ikon di dock</td><td>Pindah halaman dari mana saja.</td></tr>
+      </tbody>
+    </table>
+    <p class="muted" style="margin-top:10px">Panel hanya menggambar ulang saat roda diputar. Tidak ada timer baru dan tidak ada yang jalan saat diam.</p>
+  </section>
+
+  <section aria-labelledby="tetap">
+    <h2 id="tetap">Yang tidak berubah</h2>
+    <ul>
+      <li>Klik catatan membuka editor. Klik kanan tetap memberi "Tempel ke desktop" atau "Lepas dari desktop".</li>
+      <li>Tombol kertas di tiap catatan tetap menempel atau melepas catatan dari desktop, berwarna aksenmu saat tertempel.</li>
+      <li>+ Baru, urutan terbaru di atas, dan teks saat kosong tetap sama, dalam bahasa Indonesia dan Inggris.</li>
+      <li>Pengingat dan tampilan Hari di Kalender masih memakai "+N lagi". Bisa menyusul kalau kamu mau.</li>
+      <li>Satu perbaikan kecil ikut masuk: tanggal di kartu sekarang abu-abu 75 % dengan kontras 4,0:1, di bawah batas 4,5:1. Di semua tampilan baru tanggal memakai abu-abu penuh: 6,1:1 di Gelap, 9,8:1 di Kaca terang.</li>
+    </ul>
+  </section>
+</main>
+
+<footer>
+  <p>Ukuran di mockup diambil dari kode Vale: panel 560 × 290, kartu 92 px, baris Daftar 34 px, kotak Ringkas 44 px, roda 40 px per putaran. Warna dari palet Espresso (Gelap) dan Kaca (terang).</p>
+</footer>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  // Newest first, as the Notes page sorts them. Month is 0-based.
+  const NOTES = [
+    { t: 'Ide fasad', s: 'Kisi-kisi kayu vertikal, jarak 8 cm, bayangan sore jatuh ke ruang tamu.', d: { k: 'today', h: 10, m: 2 } },
+    { t: 'Daftar material', s: 'Bata ekspos, terakota lantai 30×30, kaca low-e, baja ringan.', d: { k: 'today', h: 9, m: 12 }, desk: true },
+    { t: 'Catatan rapat', s: 'Klien minta skylight di tangga. Cek ulang beban atap, lalu kirim revisi potongan dan detail kusen jendela kamar tidur.', d: { k: 'yday' } },
+    { t: 'Belanja', s: 'Kopi, kertas kalkir A2, pensil 2B, cutter.', d: { k: 'date', day: 13, mon: 11 }, desk: true, img: 2 },
+    { t: 'Perpanjang lisensi software', s: '', d: { k: 'date', day: 8, mon: 11 } },
+    { t: 'Telepon vendor kaca', s: 'Tanya stok kaca low-e 6 mm dan waktu kirim ke Kemang.', d: { k: 'date', day: 2, mon: 11 } },
+    { t: 'Survey lokasi', s: 'Bawa meteran laser, kamera dan denah lama. Parkir lewat gang belakang.', d: { k: 'date', day: 28, mon: 10 } },
+    { t: 'Revisi denah lantai 2', s: 'Tangga geser 60 cm ke timur, kamar mandi tamu jadi 2 × 2,4 m.', d: { k: 'date', day: 20, mon: 10 } },
+    { t: 'Jadwal servis AC', s: 'AC ruang rapat bunyi. Teknisi datang Kamis jam 10.', d: { k: 'date', day: 11, mon: 10 }, desk: true },
+    { t: 'Ide hadiah', s: 'Sketchbook A4, pensil warna, tanaman kecil buat meja.', d: { k: 'date', day: 30, mon: 9 } },
+    { t: 'Checklist presentasi', s: 'Render final, gambar kerja, RAB ringkas, contoh material.', d: { k: 'date', day: 14, mon: 9 } },
+    { t: 'Resep sambal', s: 'Cabai rawit 10, bawang putih 2, tomat 1, garam, sedikit gula.', d: { k: 'date', day: 3, mon: 8 } },
+    { t: 'Bacaan liburan', s: 'Buku tipografi, buku sketsa kota, satu novel ringan.', d: { k: 'date', day: 19, mon: 6 } },
+    { t: 'Arsip proyek lama', s: 'Pindahkan ke drive eksternal.', d: { k: 'date', day: 12, mon: 7, year: 2025 } },
+  ].map(n => ({ ...n, desk: !!n.desk }));
+
+  const MON = {
+    id: ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'],
+    en: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+  };
+  const L = {
+    id: { new: 'Baru', cards: 'Kartu', list: 'Daftar', compact: 'Ringkas', empty: 'Belum ada catatan. Klik + Baru untuk menulis.', stick: 'Tempel ke desktop', unstick: 'Lepas dari desktop', open: 'Buka catatan', views: 'Tampilan Notes' },
+    en: { new: 'New', cards: 'Cards', list: 'List', compact: 'Compact', empty: 'No notes yet. Click + New to write one.', stick: 'Stick to desktop', unstick: 'Unstick from desktop', open: 'Open note', views: 'Notes view' },
+  };
+  // The second line of each icon's tip, as Vale's panel tips have one.
+  const ABOUT = {
+    id: { cards: 'Judul, dua baris isi dan waktu, dua kolom.', list: 'Satu catatan per baris.', compact: 'Judul dan waktu saja, tiga kolom.' },
+    en: { cards: 'Title, two lines and the time, in two columns.', list: 'One note per line.', compact: 'Title and time only, in three columns.' },
+  };
+  const NAME = { cards: 'Kartu', list: 'Daftar', compact: 'Ringkas' };
+  const DESC = {
+    cards: 'Kartu: seperti sekarang. Dua kolom, judul, dua baris isi, waktu. Empat kartu muat penuh; baris ketiga mengintip di bawah sebagai tanda masih ada catatan lain.',
+    list: 'Daftar: satu catatan per baris, berisi judul, potongan isi dan waktu. Enam baris muat penuh, baris ketujuh mengintip.',
+    compact: 'Ringkas: judul dan waktu saja, tiga kolom. Dua belas catatan muat penuh.',
+  };
+  const PAGES = ['Pintasan', 'Kalender', 'Pengingat', 'Notes', 'Musik', 'Clipboard', 'Notifikasi', 'Sistem', 'Perangkat'];
+  const HERE = 3;
+  const LIST_H = 226, LIST_TOP = 42, LIST_W = 520;
+  const GEO = {
+    cards: { cols: 2, w: (LIST_W - 9) / 2, h: 92, gx: 9, gy: 9 },
+    list: { cols: 1, w: LIST_W, h: 34, gx: 0, gy: 0 },
+    compact: { cols: 3, w: (LIST_W - 16) / 3, h: 44, gx: 8, gy: 8 },
+  };
+  const ICON = {
+    sticky: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5h10v7l-3.5 4H3z"/><path d="M9.5 13.5v-4H13"/></svg>',
+    image: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><circle cx="6" cy="6.5" r="1.2"/><path d="M2.5 12l3.8-3.6 2.6 2.4 1.8-1.6 3 2.8"/></svg>',
+  };
+
+  const S = { theme: 'dark', count: 14, lang: 'id', view: 'cards', zones: false, scroll: 0 };
+  const stage = $('#stage'), fit = $('#fit'), vale = $('#vale'), listEl = $('#list'), inner = $('#inner');
+  const thumb = $('#thumb'), emptyEl = $('#empty'), seg = $('#seg'), dotsEl = $('#dots');
+  const menu = $('#menu'), menuItem = $('#menuItem'), statusEl = $('#status'), viewnote = $('#viewnote');
+
+  const pad = n => String(n).padStart(2, '0');
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  function when(d, lang) {
+    if (d.k === 'today') return lang === 'id' ? `hari ini ${pad(d.h)}.${pad(d.m)}` : `Today ${pad(d.h)}:${pad(d.m)}`;
+    if (d.k === 'yday') return lang === 'id' ? 'kemarin' : 'Yesterday';
+    const s = `${d.day} ${MON[lang][d.mon]}`;
+    return d.year ? `${s} ${d.year}` : s;
+  }
+  const shown = () => NOTES.slice(0, S.count);
+  function place(i) {
+    const g = GEO[S.view], col = i % g.cols, row = Math.floor(i / g.cols);
+    return { x: col * (g.w + g.gx), y: row * (g.h + g.gy), w: g.w, h: g.h };
+  }
+  function contentH() {
+    const n = shown().length;
+    if (!n) return 0;
+    const g = GEO[S.view], rows = Math.ceil(n / g.cols);
+    return rows * g.h + (rows - 1) * g.gy;
+  }
+  const maxScroll = () => Math.max(0, contentH() - LIST_H);
+  const say = msg => { statusEl.textContent = msg; };
+
+  function pinLabel(n) { return n.desk ? L[S.lang].unstick : L[S.lang].stick; }
+  function render() {
+    const T = L[S.lang];
+    inner.innerHTML = '';
+    const list = shown();
+    emptyEl.hidden = list.length > 0;
+    emptyEl.textContent = T.empty;
+    list.forEach((n, i) => {
+      const p = place(i);
+      const el = document.createElement('div');
+      el.className = S.view === 'cards' ? 'card' : S.view === 'list' ? 'row' : 'tile';
+      el.style.left = p.x + 'px';
+      el.style.top = p.y + 'px';
+      if (S.view !== 'list') { el.style.width = p.w + 'px'; el.style.height = p.h + 'px'; }
+      const w = `<span class="w">${when(n.d, S.lang)}</span>`;
+      const img = n.img ? `<span class="img">${ICON.image}<span>${n.img}</span></span>` : '';
+      // Always present in a row, so the time stays at the right end.
+      const snip = `<span class="s">${esc(n.s)}</span>`;
+      const title = `<span class="t">${esc(n.t)}</span>`;
+      const body = S.view === 'cards' ? title + snip + w + img
+        : S.view === 'list' ? title + snip + img + w
+        : title + w;
+      el.innerHTML =
+        `<button type="button" class="open" data-i="${i}" aria-label="${T.open}: ${esc(n.t)}">${body}</button>` +
+        `<button type="button" class="pin" data-pin="${i}" aria-pressed="${n.desk}" aria-label="${pinLabel(n)}: ${esc(n.t)}" title="${pinLabel(n)}">${ICON.sticky}</button>`;
+      inner.appendChild(el);
+    });
+  }
+
+  function applyScroll() {
+    const max = maxScroll();
+    S.scroll = Math.min(Math.max(S.scroll, 0), max);
+    inner.style.transform = `translateY(${-S.scroll}px)`;
+    if (max > 0) {
+      const h = Math.min(LIST_H, Math.max(24, LIST_H * LIST_H / (max + LIST_H)));
+      thumb.hidden = false;
+      thumb.style.height = h + 'px';
+      thumb.style.top = (LIST_TOP + (LIST_H - h) * S.scroll / max) + 'px';
+    } else {
+      thumb.hidden = true;
+    }
+    $('#zoneListLabel').textContent = max > 0
+      ? 'Roda: gulir catatan, mentok = berhenti'
+      : (shown().length ? 'Semua muat: roda pindah halaman' : 'Kosong: roda pindah halaman');
+  }
+
+  function syncSeg() {
+    const T = L[S.lang];
+    seg.setAttribute('aria-label', T.views);
+    $$('button', seg).forEach(b => {
+      const v = b.dataset.view;
+      const on = v === S.view;
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+      $('.st', b).textContent = T[v];
+      b.setAttribute('aria-label', T[v]);
+      b.title = `${T[v]}\n${ABOUT[S.lang][v]}`;
+    });
+    $('#newLabel').textContent = T.new;
+  }
+
+  function describe() { viewnote.textContent = DESC[S.view]; }
+
+  function fade() {
+    if (reduce.matches || !inner.animate) return;
+    inner.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+  }
+
+  function setView(v) {
+    if (v === S.view) return;
+    S.view = v;
+    S.scroll = 0;
+    syncSeg(); render(); applyScroll(); describe(); fade();
+    say(`Tampilan ${NAME[v]}. Pilihan ini disimpan, jadi panel berikutnya juga dibuka sebagai ${NAME[v]}.`);
+  }
+
+  // The panel's view selector: a radio group (click, or arrow keys).
+  seg.addEventListener('click', e => {
+    const b = e.target.closest('button[data-view]');
+    if (b) setView(b.dataset.view);
+  });
+  seg.addEventListener('keydown', e => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const views = $$('button', seg).filter(b => !b.hidden).map(b => b.dataset.view);
+    const i = views.indexOf(S.view);
+    const step = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
+    setView(views[(i + step + views.length) % views.length]);
+    $(`button[data-view="${S.view}"]`, seg).focus();
+  });
+
+  // The wheel, by Vale's rules: the list takes it while it overflows (an end
+  // spends the notch); everywhere else on the panel it turns the page.
+  let acc = 0, lastWheel = 0, quietUntil = 0, flashTimer = 0;
+  function flash(to) {
+    const dots = $$('i', dotsEl);
+    clearTimeout(flashTimer);
+    dots.forEach((d, i) => d.classList.toggle('on', i === to));
+    flashTimer = setTimeout(() => dots.forEach((d, i) => d.classList.toggle('on', i === HERE)), 900);
+  }
+  function turnPage(dy, why) {
+    const now = performance.now();
+    if (now - lastWheel > 150) acc = 0;
+    lastWheel = now;
+    if (now < quietUntil) return;
+    acc += dy;
+    if (Math.abs(acc) < 100) return;
+    const to = HERE + (acc > 0 ? 1 : -1);
+    acc = 0;
+    quietUntil = now + 500;
+    flash(to);
+    say(`${why} Di Vale panel geser ke ${PAGES[to]}; di mockup ini tetap di Notes.`);
+  }
+  vale.addEventListener('wheel', e => {
+    e.preventDefault();
+    hideMenu();
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 33;
+    else if (e.deltaMode === 2) dy *= LIST_H;
+    const r = listEl.getBoundingClientRect();
+    const inList = e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+    const max = maxScroll();
+    if (inList && max > 0) {
+      const next = Math.min(Math.max(S.scroll + dy * 0.4, 0), max);
+      if (next === S.scroll) {
+        say(dy > 0
+          ? 'Mentok di bawah. Roda berhenti di sini, halaman tidak ikut pindah.'
+          : 'Mentok di atas. Roda berhenti di sini, halaman tidak ikut pindah.');
+      } else {
+        S.scroll = next;
+        applyScroll();
+        say('Roda di atas catatan: catatan bergulir.');
+      }
+      return;
+    }
+    turnPage(dy, inList
+      ? 'Semua catatan muat, jadi roda pindah halaman, sama seperti sekarang.'
+      : 'Roda di luar daftar catatan: pindah halaman, sama seperti sekarang.');
+  }, { passive: false });
+
+  // A focused card comes into view (Tab through the mockup).
+  listEl.addEventListener('scroll', () => { listEl.scrollTop = 0; listEl.scrollLeft = 0; });
+  inner.addEventListener('focusin', e => {
+    const item = e.target.closest('.card, .row, .tile');
+    if (!item) return;
+    const top = parseFloat(item.style.top), h = item.offsetHeight;
+    if (top < S.scroll) S.scroll = top;
+    else if (top + h > S.scroll + LIST_H) S.scroll = top + h - LIST_H;
+    applyScroll();
+  });
+
+  function setDesk(i, on) {
+    const n = shown()[i];
+    n.desk = on;
+    const pin = $(`.pin[data-pin="${i}"]`, inner);
+    if (pin) {
+      pin.setAttribute('aria-pressed', String(on));
+      pin.setAttribute('aria-label', `${pinLabel(n)}: ${n.t}`);
+      pin.title = pinLabel(n);
+    }
+    say(on ? `"${n.t}" ditempel ke desktop. Tandanya jadi warna aksen.` : `"${n.t}" dilepas dari desktop.`);
+  }
+  inner.addEventListener('click', e => {
+    const pin = e.target.closest('.pin');
+    if (pin) { const i = +pin.dataset.pin; setDesk(i, !shown()[i].desk); return; }
+    const open = e.target.closest('.open');
+    if (open) say(`Klik "${shown()[+open.dataset.i].t}": di Vale editor catatan terbuka. Setelah disimpan, daftar kembali ke atas.`);
+  });
+
+  // Right-click: the one-item menu Vale already has.
+  let menuFor = -1, menuReturn = null;
+  function hideMenu() {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    if (menuReturn && document.activeElement === menuItem) menuReturn.focus();
+    menuReturn = null;
+  }
+  inner.addEventListener('contextmenu', e => {
+    const item = e.target.closest('.card, .row, .tile');
+    if (!item) return;
+    e.preventDefault();
+    const open = $('.open', item);
+    menuFor = +open.dataset.i;
+    menuReturn = document.activeElement && item.contains(document.activeElement) ? document.activeElement : open;
+    const vr = vale.getBoundingClientRect(), k = vr.width / 560;
+    let cx = e.clientX, cy = e.clientY;
+    if (!cx && !cy) { const ir = item.getBoundingClientRect(); cx = ir.left + 16; cy = ir.top + 16; }
+    menuItem.textContent = pinLabel(shown()[menuFor]);
+    menu.hidden = false;
+    const x = Math.min((cx - vr.left) / k, 560 - menu.offsetWidth - 8);
+    const y = Math.min((cy - vr.top) / k, 290 - menu.offsetHeight - 8);
+    menu.style.left = x + 'px';
+    menu.style.top = y + 'px';
+    menuItem.focus();
+  });
+  menuItem.addEventListener('click', () => {
+    const i = menuFor;
+    hideMenu();
+    setDesk(i, !shown()[i].desk);
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') hideMenu(); });
+  document.addEventListener('pointerdown', e => { if (!menu.hidden && !menu.contains(e.target)) hideMenu(); });
+
+  $('#new').addEventListener('click', () => say('Di Vale: editor catatan baru terbuka. Catatan baru masuk paling atas, daftar kembali ke atas.'));
+  $('#gear').addEventListener('click', () => say('Di Vale: jendela Settings terbuka.'));
+
+  // The page's own controls.
+  $$('[data-ctl]').forEach(group => group.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const key = group.dataset.ctl;
+    S[key] = key === 'count' ? +b.dataset.val : b.dataset.val;
+    $$('button', group).forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    if (key === 'theme') stage.dataset.theme = S.theme;
+    if (key !== 'theme') S.scroll = 0;
+    syncSeg(); render(); applyScroll(); describe();
+  }));
+  $('#zones').addEventListener('click', e => {
+    S.zones = !S.zones;
+    e.currentTarget.setAttribute('aria-pressed', String(S.zones));
+    $('#zoneov').hidden = !S.zones;
+  });
+
+  // Scale the 560 x 290 panel down on narrow screens, never up.
+  function scale() {
+    const room = stage.clientWidth - 48;
+    const k = Math.min(1, room / 560);
+    vale.style.transform = `scale(${k})`;
+    fit.style.width = 560 * k + 'px';
+    fit.style.height = 290 * k + 'px';
+  }
+  if (window.ResizeObserver) new ResizeObserver(scale).observe(stage);
+  window.addEventListener('resize', scale);
+
+  syncSeg(); render(); applyScroll(); describe(); scale();
+})();
+</script>
+</body>
+</html>
