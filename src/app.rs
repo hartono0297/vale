@@ -172,6 +172,10 @@ use clip::{ClipSetting, ClipState, SEARCH_LIMIT};
 mod devices_page;
 use devices_page::{DevicesState, TIMER_DEVICES};
 
+#[path = "app_notes.rs"]
+mod notes_page;
+use notes_page::NotesListState;
+
 #[path = "app_arrange.rs"]
 mod arrange_page;
 use arrange_page::ArrangeState;
@@ -800,6 +804,7 @@ pub fn run(media_log_flag: bool, start: Start) {
             lyrics_card: LyricsCardState::default(),
             cap: CaptionState::default(),
             devices: DevicesState::default(),
+            notes_list: NotesListState::default(),
             arrange: ArrangeState::default(),
             hotkeys: HotkeyState::default(),
             widgets: WidgetsState::default(),
@@ -1502,6 +1507,9 @@ struct App {
     /// The Devices page: the drives, their worker and the page's state
     /// (`app_devices`).
     devices: DevicesState,
+    /// The Notes page's scrolling list: its scroll offset and whether it
+    /// showed (`app_notes`).
+    notes_list: NotesListState,
     /// The Susun page: monitors, the pick step, the mover's results, the
     /// name field and the hotkey (`app_arrange`).
     arrange: ArrangeState,
@@ -3232,6 +3240,7 @@ impl App {
             }
             Effect::SaveNotesView(view) => {
                 self.config.notes_view = view;
+                self.notes_list.scroll = 0.0;
                 self.save_config();
             }
             Effect::MoleDetect => return self.mole_detect(),
@@ -4544,6 +4553,8 @@ impl App {
         // one deleted meanwhile, gets a fresh one; `None` = emptied and deleted).
         // The editor is gone, so nothing else holds an id to update.
         let _id = self.notes.upsert(id, text, Local::now().timestamp());
+        // The saved note moves to the top of the list.
+        self.notes_list.scroll = 0.0;
         self.persist_notes(Instant::now());
         // The same note on the desktop shows the new text (or goes, emptied).
         self.widgets_sync();
@@ -5879,6 +5890,7 @@ impl App {
         self.sync_shelf();
         self.sync_phone_timer(now);
         self.sync_devices();
+        self.sync_notes();
         self.sync_arrange();
         self.sync_notif();
         self.sync_outside_timer();
@@ -7957,6 +7969,12 @@ impl App {
         {
             // The device cards scrolled; with everything fitting, the notch
             // turns the page below.
+        } else if over_devices
+            && self.state.view() == View::Panel(Page::Notes)
+            && self.notes_wheel(delta)
+        {
+            // The notes scrolled (or an end spent the notch); with everything
+            // fitting, the notch turns the page below.
         } else if over_notifs
             && self.state.view() == View::Panel(Page::Notifications)
             && self.notif_wheel(delta)
@@ -9186,7 +9204,7 @@ impl App {
             },
             notes: self.notes.list(),
             notes_view: state.notes_view(),
-            notes_scroll: 0.0,
+            notes_scroll: self.notes_list.scroll,
             reminders: self.reminders.upcoming(),
             reminders_page: leaving.map_or(state.reminders_page(), |shown| shown.reminders_page),
             day_page: leaving.map_or(state.day_page(), |shown| shown.day_page),
