@@ -23,6 +23,23 @@ pub(super) struct NotesListState {
     pub(super) shown: bool,
 }
 
+impl NotesListState {
+    /// Keeps `scroll` in step with whether the page is shown: resets to 0
+    /// when it comes into view, clamps to `max` while shown so a shrunk list
+    /// cannot jump if notes are added later, and leaves `scroll` untouched
+    /// when hidden for the closing fade.
+    pub(super) fn sync(&mut self, wanted: bool, max: f32) {
+        if wanted {
+            if !self.shown {
+                self.scroll = 0.0;
+            } else {
+                self.scroll = self.scroll.min(max.max(0.0));
+            }
+        }
+        self.shown = wanted;
+    }
+}
+
 /// The list's scroll after a wheel turn of `delta` (120 a notch, positive
 /// away from the user: up). `None` when everything fits (`max <= 0`), so the
 /// notch turns the page as anywhere else; otherwise the notch belongs to the
@@ -68,14 +85,14 @@ impl App {
         true
     }
 
-    /// The Notes page just came into view: the list starts at the top. It
-    /// leaving does nothing; what it showed stays for its closing fade.
+    /// The Notes page came into view (starts at the top) or stayed in view
+    /// (clamps the stored scroll to the current end, so a shrunk list cannot
+    /// jump if notes are added later). Leaving does nothing; what it showed
+    /// stays for its closing fade.
     pub(super) fn sync_notes(&mut self) {
         let wanted = self.notes_page_shown();
-        if wanted && !self.notes_list.shown {
-            self.notes_list.scroll = 0.0;
-        }
-        self.notes_list.shown = wanted;
+        let max = if wanted { self.notes_max_scroll() } else { 0.0 };
+        self.notes_list.sync(wanted, max);
     }
 }
 
@@ -96,5 +113,32 @@ mod tests {
         assert_eq!(notes_wheel_step(300.0, -120, 300.0), Some(300.0));
         // A stale scroll past a list that shrank moves on the first notch up.
         assert_eq!(notes_wheel_step(900.0, 120, 300.0), Some(260.0));
+    }
+
+    #[test]
+    fn notes_list_sync_resets_on_show_clamps_while_shown_and_keeps_on_close() {
+        let mut s = NotesListState {
+            scroll: 250.0,
+            shown: false,
+        };
+        // Coming into view resets to the top.
+        s.sync(true, 400.0);
+        assert_eq!((s.scroll, s.shown), (0.0, true));
+
+        // Staying in view keeps the scroll, clamping when the list shrinks so
+        // a later addition does not jump back to the stale offset.
+        s.scroll = 350.0;
+        s.sync(true, 400.0);
+        assert_eq!(s.scroll, 350.0);
+        s.sync(true, 200.0);
+        assert_eq!(s.scroll, 200.0);
+        s.sync(true, 400.0);
+        assert_eq!(s.scroll, 200.0);
+
+        // Leaving keeps the scroll for the closing fade; showing again resets.
+        s.sync(false, 0.0);
+        assert_eq!((s.scroll, s.shown), (200.0, false));
+        s.sync(true, 400.0);
+        assert_eq!((s.scroll, s.shown), (0.0, true));
     }
 }
