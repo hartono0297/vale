@@ -141,7 +141,8 @@ Today's card, unchanged except where noted:
   the time), 10 dip gap, one line of the text (`note_snippet`, `secondary`,
   12 dip, trimmed with an ellipsis, takes what is left), the picture mark
   when the note has pictures (icon 12 dip and count, `secondary`), the time
-  (caption 10.5, `secondary`, right-aligned in an 84 dip column), and the pin
+  (caption 10.5, `secondary`, right-aligned in a 90 dip column, wide enough
+  for "hari ini 22.58" in JetBrains Mono), and the pin
   (22 dip, centred on the row, 6 dip after the time, flush with the list's
   right edge).
 - An empty note's title is "Catatan kosong" (`Key::StickyEmpty`) in

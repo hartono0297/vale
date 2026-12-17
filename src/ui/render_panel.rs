@@ -5378,10 +5378,8 @@ impl Renderer {
         let (title_rect, snippet_rect) = note_row_text_rects(&parts, measured, pictures > 0);
         self.text_colored(title_text, &self.fonts.body_medium, title_rect, title_ink, 1.0);
         let snippet = note_snippet(&note.text);
-        if let Some(area) = snippet_rect
-            && !snippet.is_empty()
-        {
-            self.text2(&snippet, &self.fonts.secondary, area);
+        if !snippet.is_empty() {
+            self.text2(&snippet, &self.fonts.secondary, snippet_rect);
         }
         if pictures > 0 {
             let (icon, count) = parts.images;
@@ -6416,24 +6414,22 @@ fn note_when(note: &Note, lang: Lang, today: NaiveDate) -> String {
 /// Title and snippet slots inside a Daftar row's text column: the title takes
 /// what it measured up to 55 % of the text rect, then a 10 dip gap, then the
 /// snippet to the column's end (or 10 dip before the picture icon).
-fn note_row_text_rects(parts: &NoteRowParts, title_w: f32, has_images: bool) -> (Rect, Option<Rect>) {
+fn note_row_text_rects(parts: &NoteRowParts, title_w: f32, has_images: bool) -> (Rect, Rect) {
     let end = if has_images {
         parts.images.0.x - 10.0
     } else {
         parts.text.right()
     };
-    let cap = (parts.text.w * 0.55).min((end - parts.text.x).max(0.0));
     let title = Rect {
-        w: title_w.min(cap).max(0.0),
+        w: title_w.min(parts.text.w * 0.55).max(0.0),
         ..parts.text
     };
     let sx = title.right() + 10.0;
-    let sw = (end - sx).max(0.0);
-    let snippet = (sw > 0.0).then_some(Rect {
+    let snippet = Rect {
         x: sx,
-        w: sw,
+        w: (end - sx).max(0.0),
         ..parts.text
-    });
+    };
     (title, snippet)
 }
 
@@ -7323,16 +7319,40 @@ mod tests {
         // Short title without pictures: snippet reaches the end of the text column.
         let (title, snip) = note_row_text_rects(&parts, 80.0, false);
         assert_eq!(title, Rect { w: 80.0, ..parts.text });
-        let snip = snip.expect("room for snippet");
         assert_eq!(snip.x, title.right() + 10.0);
         assert_eq!(snip.right(), parts.text.right());
         // Long title with pictures: capped at 55 % of the text column, snippet
         // stops 10 dip before the picture icon.
         let (title, snip) = note_row_text_rects(&parts, 500.0, true);
         assert_eq!(title.w, parts.text.w * 0.55);
-        let snip = snip.expect("room for snippet");
         assert_eq!(snip.x, title.right() + 10.0);
         assert_eq!(snip.right(), parts.images.0.x - 10.0);
+    }
+
+    #[test]
+    fn notes_list_time_column_holds_today_in_both_fonts() {
+        use crate::ui::fonts;
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut r = Renderer::new().expect("renderer");
+        if !fonts::embedded(&r.dwrite).loaded.jetbrains_mono {
+            eprintln!("skipped: the embedded fonts are not in this binary");
+            return;
+        }
+        let parts = note_row_parts(Rect { x: 20.0, y: 42.0, w: 520.0, h: 34.0 });
+        let today = date(2026, 12, 17);
+        let id_today = note_time_label(Lang::Id, at(today, 22, 58), today);
+        let en_today = note_time_label(Lang::En, at(today, 22, 58), today);
+        let en_dated = note_time_label(Lang::En, at(date(2025, 9, 28), 8, 0), today);
+        assert_eq!(id_today, "hari ini 22.58");
+        assert_eq!(en_today, "Today 22:58");
+        for ui in [UiFont::Sans, UiFont::Mono] {
+            r.set_ui_font(ui).expect("font");
+            for label in [&id_today, &en_today, &en_dated] {
+                ink_fits(&r, label, &r.fonts.small_right, parts.time);
+            }
+        }
     }
 
     #[test]
