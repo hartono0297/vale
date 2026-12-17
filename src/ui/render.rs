@@ -2634,8 +2634,9 @@ impl Renderer {
             .is_some_and(|r| r.contains(x / self.scale, y / self.scale))
     }
 
-    /// Whether this client point (physical pixels) is over the Devices
-    /// page's list, where the wheel scrolls it while it overflows.
+    /// Whether this client point (physical pixels) is over the list of the
+    /// Perangkat, Susun or Notes page, where the wheel scrolls it while it
+    /// overflows.
     pub fn over_devices_list(&self, x: f32, y: f32) -> bool {
         self.regions
             .devices_list

@@ -130,14 +130,14 @@ pub struct NoteRowParts {
 /// The reminders page: a title, "+ Baru" and the items.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListLayout {
-    /// "Notes" / "Pengingat" title.
+    /// "Pengingat" title.
     pub header: Rect,
     /// "+ Baru".
     pub new_button: Rect,
-    /// Reminders: each day group's heading in this chunk, by the day it
-    /// stands for ("Hari ini", "Besok", a date). Empty for notes.
+    /// Each day group's heading in this chunk, by the day it stands for
+    /// ("Hari ini", "Besok", a date).
     pub groups: Vec<(NaiveDate, Rect)>,
-    /// Note id and card, or reminder id and row.
+    /// Reminder id and row.
     pub rows: Vec<(String, Rect)>,
     /// Items after this chunk and the clickable rect: "+N lagi", or
     /// "Kembali ke atas" when the count is 0 (last chunk).

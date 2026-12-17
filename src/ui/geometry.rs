@@ -1475,7 +1475,7 @@ pub struct HitRegions {
     pub notif_list: Option<Rect>,
     /// The Mixer page's slider tracks, by row: where a press sets a level.
     pub mixer_tracks: Vec<Rect>,
-    /// The Devices page's list, where the wheel scrolls it.
+    /// The Perangkat, Susun or Notes page's list, where the wheel scrolls it.
     pub devices_list: Option<Rect>,
     /// The Music page's cover: where the wheel turns the volume.
     pub media_art: Option<Rect>,
