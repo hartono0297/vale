@@ -4552,9 +4552,11 @@ impl App {
         // The note's id from here on is the one `upsert` returns (a new note, or
         // one deleted meanwhile, gets a fresh one; `None` = emptied and deleted).
         // The editor is gone, so nothing else holds an id to update.
-        let _id = self.notes.upsert(id, text, Local::now().timestamp());
-        // The saved note moves to the top of the list.
-        self.notes_list.scroll = 0.0;
+        if self.notes.upsert(id, text, Local::now().timestamp()).is_some() {
+            // The saved note moves to the top of the list; emptying one deletes
+            // it and keeps the scroll where it was.
+            self.notes_list.scroll = 0.0;
+        }
         self.persist_notes(Instant::now());
         // The same note on the desktop shows the new text (or goes, emptied).
         self.widgets_sync();
