@@ -413,6 +413,8 @@ pub mod radius {
     pub const BADGE: f32 = 13.0;
     /// Week view day columns.
     pub const COLUMN: f32 = 12.0;
+    /// Compact (Ringkas) note tiles.
+    pub const NOTE_TILE: f32 = 12.0;
     /// Controls: the view selector's track, buttons.
     pub const CONTROL: f32 = 10.0;
     /// Day view event blocks.

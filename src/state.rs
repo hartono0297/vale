@@ -5,7 +5,7 @@ use chrono::{Days, Months, NaiveDate};
 
 use crate::calendar::range_for;
 use crate::clean::{CleanCat, CleanMode};
-use crate::config::{OpenMode, ToastStyle};
+use crate::config::{NotesView, OpenMode, ToastStyle};
 use crate::i18n::{self, Key, text};
 use crate::lyrics;
 use crate::model::{
@@ -198,7 +198,6 @@ pub struct ShownPanel {
     pub cli_tall: bool,
     pub cli_menu: bool,
     pub clip_preview: Option<u64>,
-    pub notes_page: usize,
     pub reminders_page: usize,
     pub day_page: usize,
     pub strip: Option<Notice>,
@@ -393,7 +392,8 @@ pub struct IslandState {
     tiles: ShortcutTiles,
     /// Wheel delta not yet worth a whole page; cleared when the panel closes.
     wheel: i32,
-    notes_page: usize,
+    /// The Notes page's view last used (Kartu by default).
+    notes_view: NotesView,
     reminders_page: usize,
     /// Day view: which chunk of the day's events "+N lagi" has paged to.
     day_page: usize,
@@ -551,7 +551,7 @@ impl IslandState {
             pages: PanelPages::default(),
             tiles: ShortcutTiles::default(),
             wheel: 0,
-            notes_page: 0,
+            notes_view: NotesView::Cards,
             reminders_page: 0,
             day_page: 0,
             today,
@@ -1071,6 +1071,7 @@ impl IslandState {
             Event::CleanFinished => self.clean_finished(now, &mut effects),
             Event::CleanScanFailed => self.own_scan_at = None,
             Event::CleanModeSetting(mode) => self.clean_mode = mode,
+            Event::NotesViewSetting(view) => self.notes_view = view,
             Event::PanelPages(pages) => self.set_pages(pages),
             Event::ShortcutTiles(tiles) => self.tiles = tiles,
             // Files over the island: the panel opens on the shelf and stays
@@ -1291,7 +1292,6 @@ impl IslandState {
                 self.leave_hidden_page();
             }
             self.wheel = 0;
-            self.notes_page = 0;
             self.reminders_page = 0;
             self.cli_tall = false;
             self.cli_scroll = 0;
@@ -2263,7 +2263,12 @@ impl IslandState {
             Hit::NoteNew => effects.push(Effect::OpenNoteEditor(None)),
             Hit::NoteOpen(id) => effects.push(Effect::OpenNoteEditor(Some(id))),
             Hit::NoteSticky(id) => effects.push(Effect::ToggleNoteSticky(id)),
-            Hit::NotesMore => self.notes_page += 1,
+            Hit::NotesView(view) => {
+                if self.notes_view != view {
+                    self.notes_view = view;
+                    effects.push(Effect::SaveNotesView(view));
+                }
+            }
             Hit::ReminderNew => effects.push(Effect::OpenReminderEditor(None)),
             Hit::ReminderOpen(id) => effects.push(Effect::OpenReminderEditor(Some(id))),
             Hit::RemindersMore => self.reminders_page += 1,
@@ -3549,7 +3554,6 @@ impl IslandState {
             cli_tall: self.cli_tall,
             cli_menu: self.cli_menu,
             clip_preview: self.clip_preview,
-            notes_page: self.notes_page,
             reminders_page: self.reminders_page,
             day_page: self.day_page,
             strip: self.waiting_strip_any().cloned(),
@@ -3630,10 +3634,9 @@ impl IslandState {
         range_for(self.cal_view, self.cal_anchor)
     }
 
-    /// How many times "+N lagi" was clicked since the panel opened; the notes
-    /// layout wraps it around the list.
-    pub fn notes_page(&self) -> usize {
-        self.notes_page
+    /// The Notes page's current view (Kartu, Daftar or Ringkas).
+    pub fn notes_view(&self) -> NotesView {
+        self.notes_view
     }
 
     /// How many times the day view's "+N lagi" was clicked on the open day;
@@ -8427,13 +8430,13 @@ mod tests {
         let mut s = st();
         s.apply(Event::Hover(true), t0);
         assert_eq!(s.next_deadline(), None, "hover alone arms nothing");
-        s.apply(Event::Click(Hit::NotesMore), t0 + secs(1));
+        s.apply(Event::Click(Hit::RemindersMore), t0 + secs(1));
         assert_eq!(s.next_deadline(), Some(t0 + secs(5)));
         // Leaving keeps what is left; a new click re-arms it.
         s.apply(Event::Hover(false), t0 + secs(2));
         assert_eq!(s.view(), View::Panel(Page::Calendar));
         s.apply(Event::Hover(true), t0 + secs(3));
-        s.apply(Event::Click(Hit::NotesMore), t0 + secs(3));
+        s.apply(Event::Click(Hit::RemindersMore), t0 + secs(3));
         s.apply(Event::Hover(false), t0 + secs(3));
         assert_eq!(s.next_deadline(), Some(t0 + secs(7)));
         s.apply(Event::Tick, t0 + secs(6));
@@ -8521,7 +8524,7 @@ mod tests {
         let t0 = Instant::now();
         let mut s = st();
         s.apply(Event::Hover(true), t0);
-        s.apply(Event::Click(Hit::NotesMore), t0);
+        s.apply(Event::Click(Hit::RemindersMore), t0);
         assert!(s.next_deadline().is_some());
         // A tile: the panel shuts for it, linger and all, under the pointer.
         let effects = s.apply(Event::Click(Hit::SystemProcess), t0 + secs(1));
@@ -8569,7 +8572,7 @@ mod tests {
         assert_eq!(s.view(), View::Idle);
         // Now closed: the same events open nothing.
         s.apply(Event::EditorOpen(false), t0 + secs(6));
-        s.apply(Event::Click(Hit::NotesMore), t0 + secs(6));
+        s.apply(Event::Click(Hit::RemindersMore), t0 + secs(6));
         s.apply(Event::Wheel(-120), t0 + secs(6));
         s.apply(Event::CliFocus(false), t0 + secs(6));
         s.apply(Event::ClipFocus(false), t0 + secs(6));
@@ -9846,19 +9849,6 @@ mod tests {
         assert_eq!(s.view(), View::Panel(Page::Reminders));
         s.apply(Event::Wheel(-120), t0);
         assert_eq!(s.view(), View::Panel(Page::Notes));
-    }
-
-    #[test]
-    fn notes_more_advances_and_resets_on_close() {
-        let t0 = Instant::now();
-        let mut s = st();
-        open_on(&mut s, Page::Notes, t0);
-        assert_eq!(s.notes_page(), 0);
-        s.apply(Event::Click(Hit::NotesMore), t0);
-        s.apply(Event::Click(Hit::NotesMore), t0);
-        assert_eq!(s.notes_page(), 2);
-        leave(&mut s, t0);
-        assert_eq!(s.notes_page(), 0);
     }
 
     // ---- v2.2: lyrics ----
@@ -13265,5 +13255,24 @@ mod tests {
 
         open_on(&mut s, Page::Notes, t0);
         assert!(s.apply(Event::Click(Hit::ClipPreviewImage), t0).is_empty());
+    }
+
+    #[test]
+    fn notes_view_is_picked_by_its_button_and_saved_once() {
+        let t0 = Instant::now();
+        let mut s = st();
+        assert_eq!(s.notes_view(), NotesView::Cards);
+        open_on(&mut s, Page::Notes, t0);
+        assert_eq!(
+            s.apply(Event::Click(Hit::NotesView(NotesView::List)), t0),
+            vec![Effect::SaveNotesView(NotesView::List)]
+        );
+        assert_eq!(s.notes_view(), NotesView::List);
+        // The view already shown: nothing to save.
+        assert!(s.apply(Event::Click(Hit::NotesView(NotesView::List)), t0).is_empty());
+        // At startup the saved view is set without a save.
+        let mut fresh = st();
+        assert!(fresh.apply(Event::NotesViewSetting(NotesView::Compact), t0).is_empty());
+        assert_eq!(fresh.notes_view(), NotesView::Compact);
     }
 }

@@ -99,7 +99,7 @@ use crate::cli::{Output, Shell};
 use crate::cli_panel::{Echoes, RunState};
 use crate::clipboard::Clip;
 use crate::clipboard::image::Thumb;
-use crate::config::{NotchStyle, Style, UiFont};
+use crate::config::{NotchStyle, NotesView, Style, UiFont};
 use crate::devices::{Device, Veto};
 use crate::i18n::{self, Key};
 use crate::lyrics::{self, ShownLine};
@@ -212,7 +212,8 @@ pub struct Frame<'a> {
     /// The Rekam page.
     pub record: RecordView<'a>,
     pub notes: &'a [Note],
-    pub notes_page: usize,
+    pub notes_view: NotesView,
+    pub notes_scroll: f32,
     /// Upcoming (not done) reminders, earliest first.
     pub reminders: &'a [Reminder],
     pub reminders_page: usize,
@@ -2633,8 +2634,9 @@ impl Renderer {
             .is_some_and(|r| r.contains(x / self.scale, y / self.scale))
     }
 
-    /// Whether this client point (physical pixels) is over the Devices
-    /// page's list, where the wheel scrolls it while it overflows.
+    /// Whether this client point (physical pixels) is over the list of the
+    /// Perangkat, Susun or Notes page, where the wheel scrolls it while it
+    /// overflows.
     pub fn over_devices_list(&self, x: f32, y: f32) -> bool {
         self.regions
             .devices_list
@@ -7815,7 +7817,8 @@ mod tests {
                 today,
             },
             notes: &[],
-            notes_page: 0,
+            notes_view: NotesView::Cards,
+            notes_scroll: 0.0,
             reminders: &[],
             reminders_page: 0,
             day_page: 0,
@@ -9621,7 +9624,22 @@ mod tests {
         };
         let notes = leaked(vec![
             Note { id: "n1".into(), text: "Ide fasad\nKisi-kisi kayu vertikal.".into(), updated: 1_700_000_000, sticky: None },
-            Note { id: "n2".into(), text: "Daftar material\nBata ekspos, kaca low-e.".into(), updated: 1_700_000_100, sticky: None },
+            Note {
+                id: "n2".into(),
+                text: "Daftar material\nBata ekspos, kaca low-e.".into(),
+                updated: 1_700_000_100,
+                sticky: Some(crate::widgets::sticky::Sticky {
+                    images: vec!["a.png".into(), "b.png".into()],
+                    ..Default::default()
+                }),
+            },
+            Note { id: "n3".into(), text: String::new(), updated: 1_700_000_200, sticky: Some(Default::default()) },
+            Note {
+                id: "n4".into(),
+                text: "Judul catatan yang sangat panjang sekali untuk menguji pemotongan di tampilan Daftar dan Ringkas\nPotongan isi catatan yang juga cukup panjang untuk diuji.".into(),
+                updated: 1_700_000_300,
+                sticky: None,
+            },
         ]);
         let reminders = leaked(vec![crate::reminders::Reminder {
             id: "r1".into(),
@@ -9814,6 +9832,8 @@ mod tests {
             ("pomodoro paused", Page::Pomodoro, Box::new(move |f: &mut Frame| f.pomodoro = paused)),
             ("reminders", Page::Reminders, Box::new(move |f: &mut Frame| f.reminders = reminders)),
             ("notes", Page::Notes, Box::new(move |f: &mut Frame| f.notes = notes)),
+            ("notes list", Page::Notes, Box::new(move |f: &mut Frame| { f.notes = notes; f.notes_view = NotesView::List; })),
+            ("notes compact", Page::Notes, Box::new(move |f: &mut Frame| { f.notes = notes; f.notes_view = NotesView::Compact; })),
             ("clipboard", Page::Clipboard, Box::new(clip_view(false))),
             ("clipboard armed", Page::Clipboard, Box::new(clip_view(true))),
             ("notifications", Page::Notifications, Box::new(move |f: &mut Frame| f.notif.items = notifs)),

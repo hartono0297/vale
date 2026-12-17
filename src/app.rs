@@ -172,6 +172,10 @@ use clip::{ClipSetting, ClipState, SEARCH_LIMIT};
 mod devices_page;
 use devices_page::{DevicesState, TIMER_DEVICES};
 
+#[path = "app_notes.rs"]
+mod notes_page;
+use notes_page::NotesListState;
+
 #[path = "app_arrange.rs"]
 mod arrange_page;
 use arrange_page::ArrangeState;
@@ -800,6 +804,7 @@ pub fn run(media_log_flag: bool, start: Start) {
             lyrics_card: LyricsCardState::default(),
             cap: CaptionState::default(),
             devices: DevicesState::default(),
+            notes_list: NotesListState::default(),
             arrange: ArrangeState::default(),
             hotkeys: HotkeyState::default(),
             widgets: WidgetsState::default(),
@@ -869,6 +874,8 @@ pub fn run(media_log_flag: bool, start: Start) {
         app.apply(Event::LyricsSetting(lyrics_on), now);
         let clean_mode = app.config.clean_mode;
         app.apply(Event::CleanModeSetting(clean_mode), now);
+        let notes_view = app.config.notes_view;
+        app.apply(Event::NotesViewSetting(notes_view), now);
         let open_mode = app.config.open_mode;
         app.apply(Event::OpenMode(open_mode), now);
         let toast_style = app.config.notifications.toast_style;
@@ -1500,6 +1507,9 @@ struct App {
     /// The Devices page: the drives, their worker and the page's state
     /// (`app_devices`).
     devices: DevicesState,
+    /// The Notes page's scrolling list: its scroll offset and whether it
+    /// showed (`app_notes`).
+    notes_list: NotesListState,
     /// The Susun page: monitors, the pick step, the mover's results, the
     /// name field and the hotkey (`app_arrange`).
     arrange: ArrangeState,
@@ -3228,6 +3238,11 @@ impl App {
                 self.config.clean_mode = mode;
                 self.save_config();
             }
+            Effect::SaveNotesView(view) => {
+                self.config.notes_view = view;
+                self.notes_list.scroll = 0.0;
+                self.save_config();
+            }
             Effect::MoleDetect => return self.mole_detect(),
             Effect::MolePreview(opts) => return self.mole_preview(opts),
             Effect::MoleStopPreview => self.mole_stop_preview(),
@@ -3361,7 +3376,7 @@ impl App {
                 cal_view: s.cal_view(),
                 cal_anchor: s.cal_anchor(),
                 day_page: s.day_page(),
-                notes_page: s.notes_page(),
+                notes_view: s.notes_view(),
                 reminders_page: s.reminders_page(),
                 cleaner: cleaner.map(|c| c.mode),
                 mole: mole_code(s.mole_phase()),
@@ -4537,7 +4552,11 @@ impl App {
         // The note's id from here on is the one `upsert` returns (a new note, or
         // one deleted meanwhile, gets a fresh one; `None` = emptied and deleted).
         // The editor is gone, so nothing else holds an id to update.
-        let _id = self.notes.upsert(id, text, Local::now().timestamp());
+        if self.notes.upsert(id, text, Local::now().timestamp()).is_some() {
+            // The saved note moves to the top of the list; emptying one deletes
+            // it and keeps the scroll where it was.
+            self.notes_list.scroll = 0.0;
+        }
         self.persist_notes(Instant::now());
         // The same note on the desktop shows the new text (or goes, emptied).
         self.widgets_sync();
@@ -4592,6 +4611,7 @@ impl App {
     fn refresh(&mut self, now: Instant) {
         self.rec_follow_page(self.state.panel_page_under());
         self.screen_follow_page(self.state.panel_page_under());
+        self.sync_notes();
         self.draw_gen = self.draw_gen.wrapping_add(1);
         // The sleep clock follows mouse and keyboard input anywhere on the PC.
         self.fold_pc_input(now);
@@ -7951,6 +7971,12 @@ impl App {
         {
             // The device cards scrolled; with everything fitting, the notch
             // turns the page below.
+        } else if over_devices
+            && self.state.view() == View::Panel(Page::Notes)
+            && self.notes_wheel(delta)
+        {
+            // The notes scrolled (or an end spent the notch); with everything
+            // fitting, the notch turns the page below.
         } else if over_notifs
             && self.state.view() == View::Panel(Page::Notifications)
             && self.notif_wheel(delta)
@@ -9179,9 +9205,10 @@ impl App {
                 scroll: self.devices.scroll,
             },
             notes: self.notes.list(),
+            notes_view: state.notes_view(),
+            notes_scroll: self.notes_list.scroll,
             reminders: self.reminders.upcoming(),
             reminders_page: leaving.map_or(state.reminders_page(), |shown| shown.reminders_page),
-            notes_page: leaving.map_or(state.notes_page(), |shown| shown.notes_page),
             day_page: leaving.map_or(state.day_page(), |shown| shown.day_page),
             page_slide: self.slide.map_or(0.0, |s| s.offset(now)),
             page_trail: self
@@ -13421,7 +13448,6 @@ mod tests {
             cli_tall: false,
             cli_menu: false,
             clip_preview: None,
-            notes_page: 0,
             reminders_page: 0,
             day_page: 0,
             strip: None,
