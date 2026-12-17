@@ -379,6 +379,7 @@ use crate::theme::{
     Surface,
 };
 use crate::tiles::{CustomKind, CustomTile, ShortcutTiles};
+use crate::widgets::sticky::Sticky;
 
 const PHASE: Duration = Duration::from_millis(2000);
 /// The design's track position, 1:42 of 3:58 (about 43 %).
@@ -446,6 +447,8 @@ struct Scene {
     status: CalStatus,
     day_page: usize,
     notes: usize,
+    notes_view: NotesView,
+    notes_scroll: f32,
     /// Sample reminders on the reminder page: 5 or 12.
     reminders: usize,
     strip: bool,
@@ -870,6 +873,8 @@ const BASE: Scene = Scene {
     status: CalStatus::Ok,
     day_page: 0,
     notes: 4,
+    notes_view: NotesView::Cards,
+    notes_scroll: 0.0,
     reminders: 5,
     strip: false,
     lyric_at: 2_000,
@@ -1696,7 +1701,7 @@ const fn arrange_page(name: &'static str, which: ArrangeDemo) -> Scene {
     }
 }
 
-const SCENES: [Scene; 262] = [
+const SCENES: [Scene; 267] = [
     Scene {
         name: "idle",
         kind: ShapeKind::Idle,
@@ -2007,6 +2012,32 @@ const SCENES: [Scene; 262] = [
     Scene {
         notes: 30,
         ..panel("notes-30", Page::Notes)
+    },
+    Scene {
+        notes: 30,
+        notes_view: NotesView::List,
+        ..panel("notes-30-list", Page::Notes)
+    },
+    Scene {
+        notes: 30,
+        notes_view: NotesView::Compact,
+        ..panel("notes-30-compact", Page::Notes)
+    },
+    Scene {
+        notes: 30,
+        notes_scroll: 150.0,
+        ..panel("notes-30-scrolled", Page::Notes)
+    },
+    Scene {
+        notes: 30,
+        notes_view: NotesView::List,
+        strip: true,
+        ..panel("notes-30-strip", Page::Notes)
+    },
+    Scene {
+        notes: 6,
+        notes_view: NotesView::List,
+        ..panel("notes-6-list", Page::Notes)
     },
     panel("media", Page::Media),
     Scene {
@@ -3735,8 +3766,8 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     scroll: dev_scroll,
                 },
                 notes,
-                notes_view: NotesView::Cards,
-                notes_scroll: 0.0,
+                notes_view: scene.notes_view,
+                notes_scroll: scene.notes_scroll,
                 reminders: if scene.reminders == 12 {
                     &reminders12
                 } else {
@@ -5530,11 +5561,17 @@ fn demo_notes(today: NaiveDate) -> Vec<Note> {
              lalu kirim revisi potongan dan detail kusen jendela kamar tidur.",
             at(today - Days::new(1), 16, 0),
         ),
-        note(
-            "n4",
-            "Belanja\nKopi, kertas kalkir A2, pensil 2B, cutter.",
-            at(today - Days::new(4), 8, 0),
-        ),
+        Note {
+            sticky: Some(Sticky {
+                images: vec!["demo-1.png".into(), "demo-2.png".into()],
+                ..Sticky::default()
+            }),
+            ..note(
+                "n4",
+                "Belanja\nKopi, kertas kalkir A2, pensil 2B, cutter.",
+                at(today - Days::new(4), 8, 0),
+            )
+        },
         note(
             "n5",
             "Perpanjang lisensi software",
@@ -6621,5 +6658,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_notes_scenes_show_every_view() {
+        let named = |name: &str| SCENES.iter().find(|s| s.name == name).copied().expect(name);
+        assert_eq!(named("notes-30-list").notes_view, NotesView::List);
+        assert_eq!(named("notes-30-compact").notes_view, NotesView::Compact);
+        assert_eq!(named("notes-6-list").notes_view, NotesView::List);
+        let scrolled = named("notes-30-scrolled");
+        assert_eq!((scrolled.notes_view, scrolled.notes_scroll), (NotesView::Cards, 150.0));
+        let strip = named("notes-30-strip");
+        assert!(strip.strip && strip.notes == 30);
+        let pictures = demo_notes(NaiveDate::from_ymd_opt(2026, 12, 17).unwrap())[3]
+            .sticky
+            .as_ref()
+            .map_or(0, |s| s.images.len());
+        assert_eq!(pictures, 2, "Daftar shows a picture mark");
     }
 }
