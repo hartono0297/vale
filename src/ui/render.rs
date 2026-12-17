@@ -99,7 +99,7 @@ use crate::cli::{Output, Shell};
 use crate::cli_panel::{Echoes, RunState};
 use crate::clipboard::Clip;
 use crate::clipboard::image::Thumb;
-use crate::config::{NotchStyle, Style, UiFont};
+use crate::config::{NotchStyle, NotesView, Style, UiFont};
 use crate::devices::{Device, Veto};
 use crate::i18n::{self, Key};
 use crate::lyrics::{self, ShownLine};
@@ -212,7 +212,8 @@ pub struct Frame<'a> {
     /// The Rekam page.
     pub record: RecordView<'a>,
     pub notes: &'a [Note],
-    pub notes_page: usize,
+    pub notes_view: NotesView,
+    pub notes_scroll: f32,
     /// Upcoming (not done) reminders, earliest first.
     pub reminders: &'a [Reminder],
     pub reminders_page: usize,
@@ -7815,7 +7816,8 @@ mod tests {
                 today,
             },
             notes: &[],
-            notes_page: 0,
+            notes_view: NotesView::Cards,
+            notes_scroll: 0.0,
             reminders: &[],
             reminders_page: 0,
             day_page: 0,

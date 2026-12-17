@@ -358,7 +358,7 @@ use crate::cli_panel::{Echoes, RunState};
 use crate::clipboard::image::Thumb;
 use crate::clipboard::store::{ClipImage, PackState};
 use crate::clipboard::{Clip, ClipData, ClipKind};
-use crate::config::{GlassPart, NotchFill, NotchStyle, Style, UiFont};
+use crate::config::{GlassPart, NotchFill, NotchStyle, NotesView, Style, UiFont};
 use crate::devices::{self, Bus, Device, DeviceKind, Partition, Veto, VetoKind};
 use crate::i18n::{Key, tr};
 use crate::lyrics::{self, FADE, LyricsFound, LyricsState, Query};
@@ -3735,7 +3735,8 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     scroll: dev_scroll,
                 },
                 notes,
-                notes_page: 0,
+                notes_view: NotesView::Cards,
+                notes_scroll: 0.0,
                 reminders: if scene.reminders == 12 {
                     &reminders12
                 } else {
