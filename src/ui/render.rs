@@ -1584,17 +1584,19 @@ fn drawn_whole(px: (u32, u32), pixels: u32) -> bool {
 }
 
 /// Largest rect of shape `w` x `h` that fits inside `area`, centred and
-/// snapped to whole device pixels so linear sampling never blurs a 1:1 decode.
+/// snapped on the letterboxed axis so linear sampling never blurs a 1:1 decode.
 fn whole_rect(area: Rect, w: f32, h: f32, scale: f32) -> Rect {
     let (w, h) = (w.max(1.0), h.max(1.0));
-    let k = (area.w / w).min(area.h / h);
-    let (rw, rh) = (w * k, h * k);
+    let (kx, ky) = (area.w / w, area.h / h);
     let snap = |v: f32| (v * scale).round() / scale;
-    Rect {
-        x: snap(area.x + (area.w - rw) / 2.0),
-        y: snap(area.y + (area.h - rh) / 2.0),
-        w: rw,
-        h: rh,
+    if kx < ky {
+        let rh = h * kx;
+        Rect { x: area.x, y: snap(area.y + (area.h - rh) / 2.0), w: area.w, h: rh }
+    } else if ky < kx {
+        let rw = w * ky;
+        Rect { x: snap(area.x + (area.w - rw) / 2.0), y: area.y, w: rw, h: area.h }
+    } else {
+        area
     }
 }
 
@@ -12816,6 +12818,13 @@ mod tests {
         let (dw, dh) = art_decode_size(84, 150, (196.0 * 1.5) as u32, true);
         let tall = whole_rect(box_196, dw as f32, dh as f32, 1.5);
         assert!(whole_px(tall.x, 1.5) && whole_px(tall.y, 1.5), "{tall:?}");
+        // Only the letterboxed axis snaps; the filled axis stays at the area's origin.
+        let wide_shifted = whole_rect(Rect { x: 10.25, y: 20.0, w: 196.0, h: 196.0 }, 150.0, 84.0, 1.0);
+        assert_eq!(wide_shifted.x, 10.25);
+        assert!(whole_px(wide_shifted.y, 1.0), "{wide_shifted:?}");
+        let tall_shifted = whole_rect(Rect { x: 20.0, y: 10.25, w: 196.0, h: 196.0 }, 84.0, 150.0, 1.5);
+        assert_eq!(tall_shifted.y, 10.25);
+        assert!(whole_px(tall_shifted.x, 1.5), "{tall_shifted:?}");
     }
 
     #[test]
@@ -12920,5 +12929,41 @@ mod tests {
         });
         assert!(near_rgb(rgb_at(&px, 1.5, 3.0, 75.0), 0x00FF00, 24), "whole: the left band at the left edge");
         assert!(near_rgb(rgb_at(&px, 1.5, 75.0, 12.0), 0x800000, 16), "the dimmed copy above it");
+    }
+
+    #[test]
+    fn art_music_page_shows_a_wide_cover_whole() {
+        let mut r = renderer();
+        let view = leak(View::Panel(Page::Media));
+        let media = leaked(MediaInfo {
+            title: "Video".into(),
+            artist: "Channel".into(),
+            playing: true,
+            art: Some(banded_png(160, 90)),
+            source_app: "chrome.exe".into(),
+            session_key: 0,
+            can_seek: false,
+        });
+        let s = shape_for(Style::Pill, ShapeKind::Panel);
+        let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
+        let art = crate::ui::panel_layout::media_panel_layout(s, false).art;
+        let px = with_frame_tweaked(
+            None,
+            None,
+            None,
+            1.0,
+            |f| {
+                f.view = view;
+                f.page = Page::Media;
+                f.media = Some(media);
+            },
+            |frame| {
+                r.palette = frame.palette;
+                painted(&mut r, dip, |r| r.paint_island(Style::Pill, s, frame).unwrap())
+            },
+        );
+        // Whole frame: the green left band sits at the cover's left edge (cropped would be red).
+        let left = rgb_at(&px, 1.0, art.x + 4.0, art.y + art.h / 2.0);
+        assert!(near_rgb(left, 0x00FF00, 24), "{left:06X}");
     }
 }
