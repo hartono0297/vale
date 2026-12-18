@@ -127,7 +127,8 @@ pub use panel::arrange_paint::{
 };
 
 const SECONDARY_ALPHA: f32 = 0.7;
-/// Decoded album art kept at once: one per kind and size drawn (the notch's crop, the Music page picture and its blurred copy).
+/// Decoded album art kept at once: the notch crop, the Music page cover
+/// and its blurred copy.
 const ART_SLOTS: usize = 3;
 /// Shown for an instrumental gap and before the first lyric line.
 const LYRIC_REST: &str = "\u{266A}";
@@ -1582,14 +1583,16 @@ fn drawn_whole(px: (u32, u32), pixels: u32) -> bool {
     px.0.min(px.1) < pixels
 }
 
-/// Largest rect of shape `w` x `h` that fits inside `area`, centred.
-fn whole_rect(area: Rect, w: f32, h: f32) -> Rect {
+/// Largest rect of shape `w` x `h` that fits inside `area`, centred and
+/// snapped to whole device pixels so linear sampling never blurs a 1:1 decode.
+fn whole_rect(area: Rect, w: f32, h: f32, scale: f32) -> Rect {
     let (w, h) = (w.max(1.0), h.max(1.0));
     let k = (area.w / w).min(area.h / h);
     let (rw, rh) = (w * k, h * k);
+    let snap = |v: f32| (v * scale).round() / scale;
     Rect {
-        x: area.x + (area.w - rw) / 2.0,
-        y: area.y + (area.h - rh) / 2.0,
+        x: snap(area.x + (area.w - rw) / 2.0),
+        y: snap(area.y + (area.h - rh) / 2.0),
         w: rw,
         h: rh,
     }
@@ -5722,7 +5725,7 @@ impl Renderer {
                 self.fill_round(area, radius);
             }
         }
-        let at = whole_rect(area, width, height);
+        let at = whole_rect(area, width, height, self.scale);
         // Made before the clip goes on, so no `?` can return with the clip still pushed.
         let brush = self.art_brush(&bitmap, &cover_transform(at, width, height))?;
         let target = self.target.as_ref().expect("target ensured by paint");
@@ -5737,6 +5740,7 @@ impl Renderer {
         Ok(())
     }
 
+    /// Places `bitmap` via `transform` so `FillRoundedRectangle` clips to the corners.
     fn art_brush(&self, bitmap: &ID2D1Bitmap, transform: &Matrix3x2) -> Result<ID2D1Brush> {
         let target = self.target.as_ref().expect("target ensured by paint");
         unsafe {
@@ -12793,12 +12797,25 @@ mod tests {
     #[test]
     fn art_whole_rect_centres_the_picture() {
         let square = Rect { x: 10.0, y: 20.0, w: 196.0, h: 196.0 };
-        assert_eq!(whole_rect(square, 196.0, 110.0), Rect { x: 10.0, y: 63.0, w: 196.0, h: 110.0 });
-        assert_eq!(whole_rect(square, 110.0, 196.0), Rect { x: 53.0, y: 20.0, w: 110.0, h: 196.0 });
+        assert_eq!(whole_rect(square, 196.0, 110.0, 1.0), Rect { x: 10.0, y: 63.0, w: 196.0, h: 110.0 });
+        assert_eq!(whole_rect(square, 110.0, 196.0, 1.0), Rect { x: 53.0, y: 20.0, w: 110.0, h: 196.0 });
         // A bitmap measured in other units is scaled to fit, as large as it can.
-        let r = whole_rect(Rect { x: 0.0, y: 0.0, w: 150.0, h: 150.0 }, 196.0, 110.0);
+        let r = whole_rect(Rect { x: 0.0, y: 0.0, w: 150.0, h: 150.0 }, 196.0, 110.0, 1.0);
         assert!((r.w - 150.0).abs() < 0.01 && (r.h - 150.0 * 110.0 / 196.0).abs() < 0.01, "{r:?}");
-        assert!((r.y - (150.0 - r.h) / 2.0).abs() < 0.01, "{r:?}");
+        assert!((r.y - (150.0 - r.h) / 2.0).abs() <= 0.5, "{r:?}");
+    }
+
+    #[test]
+    fn art_whole_rect_snaps_origin_to_device_pixels() {
+        let box_196 = Rect { x: 0.0, y: 0.0, w: 196.0, h: 196.0 };
+        let whole_px = |v: f32, scale: f32| ((v * scale) - (v * scale).round()).abs() < 0.001;
+        let wide = whole_rect(box_196, 150.0, 84.0, 1.0);
+        assert!(whole_px(wide.x, 1.0) && whole_px(wide.y, 1.0), "{wide:?}");
+        let tall_raw = whole_rect(box_196, 84.0, 150.0, 1.5);
+        assert!(whole_px(tall_raw.x, 1.5) && whole_px(tall_raw.y, 1.5), "{tall_raw:?}");
+        let (dw, dh) = art_decode_size(84, 150, (196.0 * 1.5) as u32, true);
+        let tall = whole_rect(box_196, dw as f32, dh as f32, 1.5);
+        assert!(whole_px(tall.x, 1.5) && whole_px(tall.y, 1.5), "{tall:?}");
     }
 
     #[test]
