@@ -29,6 +29,22 @@ pub struct Entry {
 /// Newest first. Add the entry for a version before bumping it.
 pub static ENTRIES: &[Entry] = &[
     Entry {
+        version: "5.11.1",
+        id: &[
+            "Gambar video dari browser, seperti YouTube, kini tampil utuh di halaman Musik.",
+            "Sisa ruang di sekitarnya diisi versi blur dari gambar yang sama.",
+            "Gambar sampul yang kecil kini diperbesar lebih halus, jadi tidak terlalu buram.",
+            "Gambar kecil di kartu lirik tidak lagi gepeng: sekarang dipotong di bagian tengah.",
+        ],
+        en: &[
+            "A video picture from the browser, like YouTube, now shows whole on the Music page.",
+            "The room around it is filled with a blurred copy of the same picture.",
+            "Small covers are now enlarged more smoothly, so they look less blurry.",
+            "The small picture on the lyrics card is no longer squashed: it is cropped to the centre.",
+        ],
+        go: &[],
+    },
+    Entry {
         version: "5.11.0",
         id: &[
             "Halaman Notes sekarang digulir dengan roda mouse atau touchpad, tanpa tombol \"+N lagi\".",
