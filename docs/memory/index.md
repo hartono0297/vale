@@ -53,6 +53,7 @@ One note per decision, gotcha or convention. Link each new note here.
 - [[image-to-text]]: Ambil teks (2026-12-04): Windows' own offline OCR of the screenshot with its annotations (pixelated text stays hidden), button in the editor and the On screen bar plus Ctrl+Shift+C, the text copied as the island's own copy with a notch card; the card is held while the island still thinks fullscreen; editor now about 1100 logical px wide (open: clips Tutup on 1000-1095 px work areas)
 - [[panel-pages]]
 - [[notes-view]]: the Notes page scrolls and comes as Kartu, Daftar or Ringkas (2026-12-17): why it paged before, the wheel rule, the remembered view, when the list goes back to the top, `sync_notes` before the draw, icon and Mono gotchas
+- [[music-cover-whole]]: a wide music cover (Chrome's 150 x 84 YouTube frame) shows whole over a blurred copy on the Music page instead of being cropped and stretched (2026-12-18): the 1.3 rule, cubic enlarging capped at 1024 px, the lyrics card crop, snap only the letterboxed side; with [[media-session-priority]], [[lyrics-card]], [[d2d-bitmaps-vs-pixels]]
 - [[vale-rename]]: the Vale rename, what keeps the old name, and the 2026-11-01 repo rename to hartono0297/vale
 - [[google-built-in-client]]
 - [[github-pages]]: site/ goes to GitHub Pages through the Actions source (Pages cannot serve site/ directly), upload and deploy in two jobs since 2026-11-21 (deploy-pages#451); Geist woff2 fonts, one preload; site/img holds only logo.svg

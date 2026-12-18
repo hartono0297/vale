@@ -606,3 +606,17 @@ the delta may also hold setup v3's last small fixes:
 | af1774c (notes-view branch) | 6,816,256 (+8,704, +8.5 KiB, +0.13 %) |
 
 No new crate or `windows` feature.
+
+## Music cover whole (2026-12-18)
+
+`cargo build --release --locked` by the final reviewer on the music-art branch
+at 2034f03 (before its last small fix), [[music-cover-whole]]; the folder name
+is one character shorter than notes-view's, so up to 512 bytes of the delta
+may be the PDB path:
+
+| Build | Bytes |
+|---|---|
+| af1774c (notes-view branch) | 6,816,256 |
+| 2034f03 (music-art branch) | 6,819,840 (+3,584, +3.5 KiB, +0.05 %) |
+
+No new crate or `windows` feature.
