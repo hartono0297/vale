@@ -36,9 +36,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICBitmapSource,
-    IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapLockRead,
-    WICRect, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut,
-    WICDecodeMetadataCacheOnDemand,
+    IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapInterpolationMode,
+    WICBitmapInterpolationModeFant, WICBitmapInterpolationModeHighQualityCubic, WICBitmapLockRead,
+    WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand, WICRect,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -127,8 +127,9 @@ pub use panel::arrange_paint::{
 };
 
 const SECONDARY_ALPHA: f32 = 0.7;
-/// Decoded album art kept at once: one per size drawn (compact and media page).
-const ART_SLOTS: usize = 2;
+/// Decoded album art kept at once: the notch crop, the Music page cover
+/// and its blurred copy.
+const ART_SLOTS: usize = 3;
 /// Shown for an instrumental gap and before the first lyric line.
 const LYRIC_REST: &str = "\u{266A}";
 /// How far a lyric line rises while it crossfades into the next.
@@ -1482,6 +1483,7 @@ impl Drop for Surface {
 struct CachedArt<B = ID2D1Bitmap> {
     key: ArtKey,
     pixels: u32,
+    kind: ArtKind,
     bitmap: Option<B>,
 }
 
@@ -1491,16 +1493,17 @@ fn art_key(bytes: &[u8]) -> ArtKey {
     (bytes.len(), bytes[..bytes.len().min(64)].to_vec())
 }
 
-/// The cached decode of `key` at `pixels` (`Some(None)`: it failed before),
+/// The cached decode of `key` at `pixels` and `kind` (`Some(None)`: it failed before),
 /// moved to the front as most recently used.
 fn art_lookup<B: Clone>(
     cache: &mut Vec<CachedArt<B>>,
     key: &ArtKey,
     pixels: u32,
+    kind: ArtKind,
 ) -> Option<Option<B>> {
     let i = cache
         .iter()
-        .position(|a| &a.key == key && a.pixels == pixels)?;
+        .position(|a| &a.key == key && a.pixels == pixels && a.kind == kind)?;
     let hit = cache.remove(i);
     let bitmap = hit.bitmap.clone();
     cache.insert(0, hit);
@@ -1508,18 +1511,117 @@ fn art_lookup<B: Clone>(
 }
 
 /// Adds a decode in front, dropping other tracks' art (never drawn again)
-/// and the least recently used size beyond `ART_SLOTS`.
-fn art_store<B>(cache: &mut Vec<CachedArt<B>>, key: ArtKey, pixels: u32, bitmap: Option<B>) {
-    cache.retain(|a| a.key == key && a.pixels != pixels);
+/// and the least recently used entry beyond `ART_SLOTS`.
+fn art_store<B>(
+    cache: &mut Vec<CachedArt<B>>,
+    key: ArtKey,
+    pixels: u32,
+    kind: ArtKind,
+    bitmap: Option<B>,
+) {
+    cache.retain(|a| a.key == key && (a.pixels != pixels || a.kind != kind));
     cache.truncate(ART_SLOTS - 1);
     cache.insert(
         0,
         CachedArt {
             key,
             pixels,
+            kind,
             bitmap,
         },
     );
+}
+
+/// Short side of the blurred copy behind a whole cover, in px, whatever the box or DPI.
+const BLUR_SIDE: u32 = 48;
+/// Box radius of the copy's three blur passes: about 14 dip once stretched over a 196 dip cover.
+const BLUR_RADIUS: u32 = 3;
+/// Brightness the copy keeps, so the picture stands out over it.
+const BLUR_DIM: f32 = 0.5;
+/// No art decode grows past this on its long side: a 1 x 20000 sliver is a few KB as a PNG.
+const ART_DECODE_MAX: u32 = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArtKind {
+    /// Cropped to fill its square (the compact view).
+    Crop,
+    /// Cropped, or whole when `shows_whole` (the Music page).
+    Fit,
+    /// The blurred, dimmed copy behind a whole picture.
+    Blurred,
+}
+
+/// Wide or tall enough (past 1.3:1) to show whole on the Music page instead of cropping.
+fn shows_whole(w: u32, h: u32) -> bool {
+    let (long, short) = (w.max(h) as u64, w.min(h) as u64);
+    short > 0 && long * 10 > short * 13
+}
+
+/// Target decode size in px for a `w` x `h` image in a `pixels` square.
+fn art_decode_size(w: u32, h: u32, pixels: u32, whole: bool) -> (u32, u32) {
+    let (long, short) = (w.max(h).max(1), w.min(h).max(1));
+    let fill = if whole && shows_whole(w, h) { long } else { short };
+    let k = (pixels as f32 / fill as f32).min(ART_DECODE_MAX as f32 / long as f32);
+    let side = |n: u32| ((n as f32 * k).round() as u32).max(1);
+    (side(w), side(h))
+}
+
+/// WIC scaler for `from` -> `to`: Fant shrinks, cubic enlarges.
+/// D2D's linear stretch of a small thumbnail is what made the cover look soft.
+fn art_scaler(from: (u32, u32), to: (u32, u32)) -> Option<WICBitmapInterpolationMode> {
+    if from == to {
+        None
+    } else if (to.0 as u64) * (to.1 as u64) < (from.0 as u64) * (from.1 as u64) {
+        Some(WICBitmapInterpolationModeFant)
+    } else {
+        Some(WICBitmapInterpolationModeHighQualityCubic)
+    }
+}
+
+/// A Fit decode's short side fills the box unless it chose the whole picture.
+fn drawn_whole(px: (u32, u32), pixels: u32) -> bool {
+    px.0.min(px.1) < pixels
+}
+
+/// Largest rect of shape `w` x `h` that fits inside `area`, centred and
+/// snapped on the letterboxed axis so linear sampling never blurs a 1:1 decode.
+fn whole_rect(area: Rect, w: f32, h: f32, scale: f32) -> Rect {
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let (kx, ky) = (area.w / w, area.h / h);
+    let snap = |v: f32| (v * scale).round() / scale;
+    if kx < ky {
+        let rh = h * kx;
+        Rect { x: area.x, y: snap(area.y + (area.h - rh) / 2.0), w: area.w, h: rh }
+    } else if ky < kx {
+        let rw = w * ky;
+        Rect { x: snap(area.x + (area.w - rw) / 2.0), y: area.y, w: rw, h: area.h }
+    } else {
+        area
+    }
+}
+
+/// Brush transform that cover-fills `area` with a `w` x `h` bitmap, centred.
+fn cover_transform(area: Rect, w: f32, h: f32) -> Matrix3x2 {
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let k = (area.w / w).max(area.h / h);
+    Matrix3x2 {
+        M11: k,
+        M12: 0.0,
+        M21: 0.0,
+        M22: k,
+        M31: area.x + (area.w - w * k) / 2.0,
+        M32: area.y + (area.h - h * k) / 2.0,
+    }
+}
+
+/// Blurs, dims and makes opaque the BGRA copy drawn behind a whole cover.
+fn blurred_copy(bgra: &mut [u8], w: u32, h: u32) {
+    glass::box_blur3(bgra, w, h, BLUR_RADIUS);
+    glass::grade(bgra, 1.0, BLUR_DIM);
+    // The colour is premultiplied, so a transparent picture reads as over black.
+    for p in bgra.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
 }
 
 /// The columns of the accessories sheet: each one's cell in `card` and
@@ -4853,7 +4955,7 @@ impl Renderer {
             // The face nods instead of singing notes.
             Some(r) if self.face.get().is_some() => self.paint_mascot(layout.art, r, layout.text.x),
             Some(r) => self.paint_robot(layout.art, note_placed(r, layout.art, shape)),
-            None => self.paint_art(layout.art, radius::ART, media.art.as_deref())?,
+            None => self.paint_art(layout.art, radius::ART, media.art.as_deref(), false)?,
         }
         // The song, as in the design; the artist when the player gives no title.
         let label = if media.title.is_empty() {
@@ -5575,61 +5677,99 @@ impl Renderer {
         Ok(Some(bitmap))
     }
 
-    /// Album art cropped to a rounded square; a music-note tile when absent or undecodable.
-    fn paint_art(&mut self, area: Rect, radius: f32, bytes: Option<&[u8]>) -> Result<()> {
+    /// Album art in a rounded square; a music-note tile when absent or undecodable.
+    /// `whole` (the Music page): a wide or tall picture shows whole over a blurred
+    /// copy of itself; otherwise the art is cropped to fill the square.
+    fn paint_art(
+        &mut self,
+        area: Rect,
+        radius: f32,
+        bytes: Option<&[u8]>,
+        whole: bool,
+    ) -> Result<()> {
+        let pixels = (area.w.min(area.h) * self.scale).ceil().max(1.0) as u32;
+        let kind = if whole { ArtKind::Fit } else { ArtKind::Crop };
         let bitmap = match bytes {
-            Some(bytes) => self.art_bitmap(bytes, area.w.min(area.h))?,
+            Some(bytes) => self.art_bitmap(bytes, pixels, kind)?,
             None => None,
         };
-        let target = self.target.as_ref().expect("target ensured by paint");
-        let Some(bitmap) = bitmap else {
-            unsafe { target.brush.SetColor(&color(self.palette.placeholder, 1.0)) };
+        let (Some(bytes), Some(bitmap)) = (bytes, bitmap) else {
+            self.set_color(self.palette.placeholder, 1.0);
             self.fill_round(area, radius);
             self.solid_ink(|| self.icon(Icon::Music, area, 16.0, SECONDARY_ALPHA, true));
             return Ok(());
         };
+        let D2D_SIZE_F { width, height } = unsafe { bitmap.GetSize() };
+        let px = unsafe { bitmap.GetPixelSize() };
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(area),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        if !(whole && drawn_whole((px.width, px.height), pixels)) {
+            let brush = self.art_brush(&bitmap, &cover_transform(area, width, height))?;
+            let target = self.target.as_ref().expect("target ensured by paint");
+            unsafe { target.rt.FillRoundedRectangle(&rounded, &brush) };
+            return Ok(());
+        }
+        match self.art_bitmap(bytes, BLUR_SIDE, ArtKind::Blurred)? {
+            Some(copy) => {
+                let D2D_SIZE_F {
+                    width: cw,
+                    height: ch,
+                } = unsafe { copy.GetSize() };
+                let brush = self.art_brush(&copy, &cover_transform(area, cw, ch))?;
+                let target = self.target.as_ref().expect("target ensured by paint");
+                unsafe { target.rt.FillRoundedRectangle(&rounded, &brush) };
+            }
+            None => {
+                self.set_color(self.palette.placeholder, 1.0);
+                self.fill_round(area, radius);
+            }
+        }
+        let at = whole_rect(area, width, height, self.scale);
+        // Made before the clip goes on, so no `?` can return with the clip still pushed.
+        let brush = self.art_brush(&bitmap, &cover_transform(at, width, height))?;
+        let target = self.target.as_ref().expect("target ensured by paint");
         unsafe {
-            let D2D_SIZE_F { width, height } = bitmap.GetSize();
-            // Cover the square: scale the short side to fit, center the long one.
-            let k = area.w / width.min(height).max(1.0);
-            let transform = Matrix3x2 {
-                M11: k,
-                M12: 0.0,
-                M21: 0.0,
-                M22: k,
-                M31: area.x + (area.w - width * k) / 2.0,
-                M32: area.y + (area.h - height * k) / 2.0,
-            };
-            let brush = target.rt.CreateBitmapBrush(&bitmap, None, None)?;
-            brush.SetTransform(&transform);
-            let brush: ID2D1Brush = brush.cast()?;
-            target.rt.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: d2d_rect(area),
-                    radiusX: radius,
-                    radiusY: radius,
-                },
-                &brush,
-            );
+            // The rounded fill clipped to the picture: inside the corners, never smeared past its edges.
+            target
+                .rt
+                .PushAxisAlignedClip(&d2d_rect(at), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            target.rt.FillRoundedRectangle(&rounded, &brush);
+            target.rt.PopAxisAlignedClip();
         }
         Ok(())
     }
 
-    /// The cached bitmap for these bytes drawn `side` logical px square,
-    /// decoding (and downscaling to that size) only when the art, the size or
-    /// the DPI changed.
-    fn art_bitmap(&mut self, bytes: &[u8], side: f32) -> Result<Option<ID2D1Bitmap>> {
+    /// Places `bitmap` via `transform` so `FillRoundedRectangle` clips to the corners.
+    fn art_brush(&self, bitmap: &ID2D1Bitmap, transform: &Matrix3x2) -> Result<ID2D1Brush> {
+        let target = self.target.as_ref().expect("target ensured by paint");
+        unsafe {
+            let brush = target.rt.CreateBitmapBrush(bitmap, None, None)?;
+            brush.SetTransform(transform);
+            brush.cast()
+        }
+    }
+
+    /// The cached bitmap for these bytes at `pixels` device px and `kind`,
+    /// decoding only when the art, size, kind or DPI changed.
+    fn art_bitmap(
+        &mut self,
+        bytes: &[u8],
+        pixels: u32,
+        kind: ArtKind,
+    ) -> Result<Option<ID2D1Bitmap>> {
         let key = art_key(bytes);
-        let pixels = (side * self.scale).ceil().max(1.0) as u32;
-        if let Some(bitmap) = art_lookup(&mut self.art, &key, pixels) {
+        if let Some(bitmap) = art_lookup(&mut self.art, &key, pixels, kind) {
             return Ok(bitmap);
         }
-        let bitmap = self.decode_art(bytes, pixels).ok();
-        art_store(&mut self.art, key, pixels, bitmap.clone());
+        let bitmap = self.decode_art(bytes, pixels, kind).ok();
+        art_store(&mut self.art, key, pixels, kind, bitmap.clone());
         Ok(bitmap)
     }
 
-    fn decode_art(&self, bytes: &[u8], pixels: u32) -> Result<ID2D1Bitmap> {
+    fn decode_art(&self, bytes: &[u8], pixels: u32, kind: ArtKind) -> Result<ID2D1Bitmap> {
         let target = self.target.as_ref().expect("target ensured by paint");
         unsafe {
             // The stream borrows `bytes`; everything reading it is done before returning.
@@ -5643,15 +5783,14 @@ impl Renderer {
             let frame = decoder.GetFrame(0)?;
             let (mut w, mut h) = (0u32, 0u32);
             frame.GetSize(&mut w, &mut h)?;
-            let factor = pixels as f32 / w.min(h).max(1) as f32;
-            let source: IWICBitmapSource = if factor < 1.0 {
-                let scaler = self.wic.CreateBitmapScaler()?;
-                let sw = ((w as f32 * factor).round() as u32).max(1);
-                let sh = ((h as f32 * factor).round() as u32).max(1);
-                scaler.Initialize(&frame, sw, sh, WICBitmapInterpolationModeFant)?;
-                scaler.cast()?
-            } else {
-                frame.cast()?
+            let (tw, th) = art_decode_size(w, h, pixels, kind == ArtKind::Fit);
+            let source: IWICBitmapSource = match art_scaler((w, h), (tw, th)) {
+                Some(mode) => {
+                    let scaler = self.wic.CreateBitmapScaler()?;
+                    scaler.Initialize(&frame, tw, th, mode)?;
+                    scaler.cast()?
+                }
+                None => frame.cast()?,
             };
             let converter = self.wic.CreateFormatConverter()?;
             converter.Initialize(
@@ -5662,6 +5801,14 @@ impl Renderer {
                 0.0,
                 WICBitmapPaletteTypeMedianCut,
             )?;
+            if kind == ArtKind::Blurred {
+                let mut px = vec![0u8; (tw * th * 4) as usize];
+                converter.CopyPixels(std::ptr::null(), tw * 4, &mut px)?;
+                blurred_copy(&mut px, tw, th);
+                return self
+                    .bgra_bitmap(tw, th, &px)?
+                    .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+            }
             target.rt.CreateBitmapFromWicBitmap(&converter, None)
         }
     }
@@ -7314,20 +7461,23 @@ mod tests {
     fn art_is_cached_per_drawn_size() {
         let mut cache: Vec<CachedArt<u32>> = Vec::new();
         let track = art_key(&[1; 100]);
-        assert_eq!(art_lookup(&mut cache, &track, 36), None);
-        art_store(&mut cache, track.clone(), 36, Some(1));
-        art_store(&mut cache, track.clone(), 128, Some(2));
-        // Compact and media page both stay decoded: no decode per frame.
-        assert_eq!(art_lookup(&mut cache, &track, 36), Some(Some(1)));
-        assert_eq!(art_lookup(&mut cache, &track, 128), Some(Some(2)));
-        assert_eq!(sizes(&cache), [(100, 128), (100, 36)], "most recent first");
-        // A third size (DPI change) evicts the least recently used one.
-        art_store(&mut cache, track.clone(), 54, Some(3));
-        assert_eq!(sizes(&cache), [(100, 54), (100, 128)]);
+        assert_eq!(art_lookup(&mut cache, &track, 36, ArtKind::Crop), None);
+        art_store(&mut cache, track.clone(), 36, ArtKind::Crop, Some(1));
+        art_store(&mut cache, track.clone(), 128, ArtKind::Fit, Some(2));
+        art_store(&mut cache, track.clone(), BLUR_SIDE, ArtKind::Blurred, Some(3));
+        // The notch, the Music page picture and its blurred copy all stay decoded: no decode per frame.
+        assert_eq!(art_lookup(&mut cache, &track, 36, ArtKind::Crop), Some(Some(1)));
+        assert_eq!(art_lookup(&mut cache, &track, 128, ArtKind::Fit), Some(Some(2)));
+        assert_eq!(art_lookup(&mut cache, &track, BLUR_SIDE, ArtKind::Blurred), Some(Some(3)));
+        assert_eq!(art_lookup(&mut cache, &track, 128, ArtKind::Crop), None, "same size, other kind");
+        assert_eq!(sizes(&cache), [(100, BLUR_SIDE), (100, 128), (100, 36)], "most recent first");
+        // A fourth entry (a DPI change) evicts the least recently used one.
+        art_store(&mut cache, track.clone(), 54, ArtKind::Crop, Some(4));
+        assert_eq!(sizes(&cache), [(100, 54), (100, BLUR_SIDE), (100, 128)]);
         // A failed decode is remembered, so bad bytes are not retried.
         let bad = art_key(&[9; 10]);
-        art_store(&mut cache, bad.clone(), 36, None);
-        assert_eq!(art_lookup(&mut cache, &bad, 36), Some(None));
+        art_store(&mut cache, bad.clone(), 36, ArtKind::Crop, None);
+        assert_eq!(art_lookup(&mut cache, &bad, 36, ArtKind::Crop), Some(None));
         // A new track drops the old one's art.
         assert_eq!(sizes(&cache), [(10, 36)]);
     }
@@ -12591,5 +12741,229 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn art_shows_whole_only_past_1_3() {
+        assert!(shows_whole(150, 84), "Chrome's 16:9 video frame");
+        assert!(shows_whole(84, 150), "a tall one too");
+        assert!(shows_whole(480, 360), "4:3");
+        assert!(shows_whole(131, 100));
+        assert!(!shows_whole(130, 100), "exactly 1.3 stays cropped");
+        assert!(!shows_whole(240, 192), "the demo cover (1.25) stays cropped");
+        assert!(!shows_whole(150, 150));
+        assert!(!shows_whole(0, 0));
+    }
+
+    #[test]
+    fn art_decode_size_fills_the_box() {
+        // Cropped: the short side fills the box.
+        assert_eq!(art_decode_size(150, 84, 196, false), (350, 196));
+        assert_eq!(art_decode_size(240, 192, 196, true), (245, 196), "near-square stays cropped");
+        assert_eq!(art_decode_size(150, 150, 196, true), (196, 196));
+        // Whole: the long side fills it.
+        assert_eq!(art_decode_size(150, 84, 196, true), (196, 110));
+        assert_eq!(art_decode_size(84, 150, 196, true), (110, 196));
+        // The blurred copy.
+        assert_eq!(art_decode_size(150, 84, BLUR_SIDE, false), (86, 48));
+    }
+
+    #[test]
+    fn art_decode_size_never_grows_past_the_cap() {
+        assert_eq!(art_decode_size(1, 20000, 22, false), (1, ART_DECODE_MAX));
+        assert_eq!(art_decode_size(20000, 1, BLUR_SIDE, false), (ART_DECODE_MAX, 1));
+        assert_eq!(art_decode_size(4000, 4000, 196, true), (196, 196), "shrinking is not capped");
+    }
+
+    #[test]
+    fn art_scaler_enlarges_with_cubic_and_shrinks_with_fant() {
+        assert_eq!(art_scaler((150, 84), (150, 84)), None);
+        assert_eq!(art_scaler((640, 640), (196, 196)), Some(WICBitmapInterpolationModeFant));
+        assert_eq!(art_scaler((150, 84), (196, 110)), Some(WICBitmapInterpolationModeHighQualityCubic));
+        assert_eq!(art_scaler((150, 150), (196, 196)), Some(WICBitmapInterpolationModeHighQualityCubic));
+    }
+
+    #[test]
+    fn art_drawn_whole_matches_the_decode() {
+        for pixels in [22, 196, 245, 294] {
+            for (w, h) in [
+                (150, 84), (84, 150), (150, 150), (240, 192), (130, 100), (131, 100),
+                (480, 360), (1280, 720), (64, 64), (1, 3), (3, 1), (1, 1),
+            ] {
+                let size = art_decode_size(w, h, pixels, true);
+                assert_eq!(drawn_whole(size, pixels), shows_whole(w, h), "{w}x{h} in {pixels}");
+            }
+        }
+    }
+
+    #[test]
+    fn art_whole_rect_centres_the_picture() {
+        let square = Rect { x: 10.0, y: 20.0, w: 196.0, h: 196.0 };
+        assert_eq!(whole_rect(square, 196.0, 110.0, 1.0), Rect { x: 10.0, y: 63.0, w: 196.0, h: 110.0 });
+        assert_eq!(whole_rect(square, 110.0, 196.0, 1.0), Rect { x: 53.0, y: 20.0, w: 110.0, h: 196.0 });
+        // A bitmap measured in other units is scaled to fit, as large as it can.
+        let r = whole_rect(Rect { x: 0.0, y: 0.0, w: 150.0, h: 150.0 }, 196.0, 110.0, 1.0);
+        assert!((r.w - 150.0).abs() < 0.01 && (r.h - 150.0 * 110.0 / 196.0).abs() < 0.01, "{r:?}");
+        assert!((r.y - (150.0 - r.h) / 2.0).abs() <= 0.5, "{r:?}");
+    }
+
+    #[test]
+    fn art_whole_rect_snaps_origin_to_device_pixels() {
+        let box_196 = Rect { x: 0.0, y: 0.0, w: 196.0, h: 196.0 };
+        let whole_px = |v: f32, scale: f32| ((v * scale) - (v * scale).round()).abs() < 0.001;
+        let wide = whole_rect(box_196, 150.0, 84.0, 1.0);
+        assert!(whole_px(wide.x, 1.0) && whole_px(wide.y, 1.0), "{wide:?}");
+        let tall_raw = whole_rect(box_196, 84.0, 150.0, 1.5);
+        assert!(whole_px(tall_raw.x, 1.5) && whole_px(tall_raw.y, 1.5), "{tall_raw:?}");
+        let (dw, dh) = art_decode_size(84, 150, (196.0 * 1.5) as u32, true);
+        let tall = whole_rect(box_196, dw as f32, dh as f32, 1.5);
+        assert!(whole_px(tall.x, 1.5) && whole_px(tall.y, 1.5), "{tall:?}");
+        // Only the letterboxed axis snaps; the filled axis stays at the area's origin.
+        let wide_shifted = whole_rect(Rect { x: 10.25, y: 20.0, w: 196.0, h: 196.0 }, 150.0, 84.0, 1.0);
+        assert_eq!(wide_shifted.x, 10.25);
+        assert!(whole_px(wide_shifted.y, 1.0), "{wide_shifted:?}");
+        let tall_shifted = whole_rect(Rect { x: 20.0, y: 10.25, w: 196.0, h: 196.0 }, 84.0, 150.0, 1.5);
+        assert_eq!(tall_shifted.y, 10.25);
+        assert!(whole_px(tall_shifted.x, 1.5), "{tall_shifted:?}");
+    }
+
+    #[test]
+    fn art_cover_transform_crops_the_long_side() {
+        let m = cover_transform(Rect { x: 0.0, y: 0.0, w: 196.0, h: 196.0 }, 350.0, 196.0);
+        assert_eq!((m.M11, m.M22, m.M31, m.M32), (1.0, 1.0, -77.0, 0.0));
+        let m = cover_transform(Rect { x: 5.0, y: 5.0, w: 98.0, h: 98.0 }, 48.0, 86.0);
+        assert!((m.M11 - 98.0 / 48.0).abs() < 1e-4 && (m.M31 - 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn art_blur_dims_and_makes_opaque() {
+        // A flat picture stays flat, at half brightness.
+        let mut flat = [200u8, 100, 50, 255].repeat(20 * 10);
+        blurred_copy(&mut flat, 20, 10);
+        assert!(flat.chunks_exact(4).all(|p| p == [100, 50, 25, 255]), "{:?}", &flat[..4]);
+        // A transparent picture reads as over black, and opaque.
+        let mut clear = vec![0u8; 8 * 8 * 4];
+        blurred_copy(&mut clear, 8, 8);
+        assert!(clear.chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
+        // One white column spreads sideways and is dimmed.
+        let (w, h) = (21u32, 5u32);
+        let mut line = [0u8, 0, 0, 255].repeat((w * h) as usize);
+        for y in 0..h {
+            let o = ((y * w + 10) * 4) as usize;
+            line[o..o + 3].copy_from_slice(&[255, 255, 255]);
+        }
+        blurred_copy(&mut line, w, h);
+        let at = |x: u32| line[((2 * w + x) * 4) as usize];
+        assert!(at(10) > 0 && at(10) < 128, "{}", at(10));
+        assert!(at(7) > 0, "three pixels away it is still lit");
+        assert_eq!(at(0), 0, "ten pixels away the blur does not reach");
+    }
+
+    /// A `w` x `h` PNG: green columns left of x 30, blue from `w - 30`, red between.
+    fn banded_png(w: u32, h: u32) -> Vec<u8> {
+        let mut bgra: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..h {
+            for x in 0..w {
+                bgra.extend_from_slice(match x {
+                    x if x < 30 => &[0, 255, 0, 255],
+                    x if x >= w - 30 => &[255, 0, 0, 255],
+                    _ => &[0, 0, 255, 255],
+                });
+            }
+        }
+        crate::screenshot::win::encode_png(w, h, &bgra).expect("a PNG in memory")
+    }
+
+    #[test]
+    fn art_paint_whole_shows_the_left_edge_over_a_dark_band() {
+        let mut r = renderer();
+        let png = banded_png(160, 90);
+        let area = Rect { x: 0.0, y: 0.0, w: 196.0, h: 196.0 };
+        let px = painted(&mut r, (196.0, 196.0), |r| {
+            r.paint_art(area, radius::COVER, Some(&png), true).unwrap()
+        });
+        // The whole frame: the green left band at the cover's left edge, the blue one at the right.
+        let left = rgb_at(&px, 1.0, 4.0, 98.0);
+        assert!(near_rgb(left, 0x00FF00, 24), "{left:06X}");
+        assert!(near_rgb(rgb_at(&px, 1.0, 192.0, 98.0), 0x0000FF, 24));
+        // Above the frame: the blurred copy of the red middle at half brightness, opaque.
+        let band = rgb_at(&px, 1.0, 98.0, 20.0);
+        assert!(near_rgb(band, 0x800000, 16), "{band:06X}");
+        assert_eq!(px.alpha(98, 20), 255.0);
+    }
+
+    #[test]
+    fn art_paint_crop_still_crops_a_wide_picture() {
+        let mut r = renderer();
+        let png = banded_png(160, 90);
+        let area = Rect { x: 0.0, y: 0.0, w: 44.0, h: 44.0 };
+        let px = painted(&mut r, (44.0, 44.0), |r| {
+            r.paint_art(area, radius::ART, Some(&png), false).unwrap()
+        });
+        // The middle fills the square: red at the left edge and at the top, full brightness.
+        assert!(near_rgb(rgb_at(&px, 1.0, 2.0, 22.0), 0xFF0000, 24));
+        assert!(near_rgb(rgb_at(&px, 1.0, 22.0, 3.0), 0xFF0000, 24));
+    }
+
+    #[test]
+    fn art_paint_whole_lets_a_square_cover_fill_the_square() {
+        let mut r = renderer();
+        let png = banded_png(96, 96);
+        let area = Rect { x: 0.0, y: 0.0, w: 196.0, h: 196.0 };
+        let px = painted(&mut r, (196.0, 196.0), |r| {
+            r.paint_art(area, radius::COVER, Some(&png), true).unwrap()
+        });
+        // No band: the picture itself reaches the top and the left edge.
+        assert!(near_rgb(rgb_at(&px, 1.0, 98.0, 4.0), 0xFF0000, 24));
+        assert!(near_rgb(rgb_at(&px, 1.0, 4.0, 98.0), 0x00FF00, 24));
+    }
+
+    #[test]
+    fn art_paint_whole_holds_at_150_percent_in_a_smaller_box() {
+        let mut r = renderer();
+        r.scale = 1.5;
+        let png = banded_png(160, 90);
+        let area = Rect { x: 0.0, y: 0.0, w: 150.0, h: 150.0 };
+        let px = painted(&mut r, (150.0, 150.0), |r| {
+            r.paint_art(area, radius::COVER, Some(&png), true).unwrap()
+        });
+        assert!(near_rgb(rgb_at(&px, 1.5, 3.0, 75.0), 0x00FF00, 24), "whole: the left band at the left edge");
+        assert!(near_rgb(rgb_at(&px, 1.5, 75.0, 12.0), 0x800000, 16), "the dimmed copy above it");
+    }
+
+    #[test]
+    fn art_music_page_shows_a_wide_cover_whole() {
+        let mut r = renderer();
+        let view = leak(View::Panel(Page::Media));
+        let media = leaked(MediaInfo {
+            title: "Video".into(),
+            artist: "Channel".into(),
+            playing: true,
+            art: Some(banded_png(160, 90)),
+            source_app: "chrome.exe".into(),
+            session_key: 0,
+            can_seek: false,
+        });
+        let s = shape_for(Style::Pill, ShapeKind::Panel);
+        let dip = (s.x + s.w + 24.0, s.y + s.h + 24.0);
+        let art = crate::ui::panel_layout::media_panel_layout(s, false).art;
+        let px = with_frame_tweaked(
+            None,
+            None,
+            None,
+            1.0,
+            |f| {
+                f.view = view;
+                f.page = Page::Media;
+                f.media = Some(media);
+            },
+            |frame| {
+                r.palette = frame.palette;
+                painted(&mut r, dip, |r| r.paint_island(Style::Pill, s, frame).unwrap())
+            },
+        );
+        // Whole frame: the green left band sits at the cover's left edge (cropped would be red).
+        let left = rgb_at(&px, 1.0, art.x + 4.0, art.y + art.h / 2.0);
+        assert!(near_rgb(left, 0x00FF00, 24), "{left:06X}");
     }
 }

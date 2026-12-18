@@ -5491,7 +5491,7 @@ impl Renderer {
         volume: Option<f32>,
     ) -> Result<()> {
         let p = self.palette;
-        self.paint_art(l.art, radius::COVER, media.and_then(|m| m.art.as_deref()))?;
+        self.paint_art(l.art, radius::COVER, media.and_then(|m| m.art.as_deref()), true)?;
         if let Some(level) = volume {
             // Over the cover's lower part, where the wheel works.
             let strip = Rect {

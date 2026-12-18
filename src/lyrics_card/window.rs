@@ -31,6 +31,7 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA,
     IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
     WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    WICRect,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -89,8 +90,21 @@ struct Art {
 const SMALL_SIDE: u32 = 16;
 const THUMB_SIDE: u32 = 128;
 
+/// The largest centred square of a `w` x `h` picture: `(x, y, side)`.
+fn centre_square(w: u32, h: u32) -> (u32, u32, u32) {
+    let side = w.min(h);
+    ((w - side) / 2, (h - side) / 2, side)
+}
+
 /// `bytes` decoded and scaled to `side` x `side` in `format`.
-fn decode_pixels(wic: &IWICImagingFactory, bytes: &[u8], side: u32, premultiplied: bool) -> Option<Vec<u8>> {
+/// With `crop`, the centre square is taken first, so a wide picture is not stretched.
+fn decode_pixels(
+    wic: &IWICImagingFactory,
+    bytes: &[u8],
+    side: u32,
+    premultiplied: bool,
+    crop: bool,
+) -> Option<Vec<u8>> {
     unsafe {
         let stream = wic.CreateStream().ok()?;
         stream.InitializeFromMemory(bytes).ok()?;
@@ -98,9 +112,29 @@ fn decode_pixels(wic: &IWICImagingFactory, bytes: &[u8], side: u32, premultiplie
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
             .ok()?;
         let frame = decoder.GetFrame(0).ok()?;
+        let input: IWICBitmapSource = if crop {
+            let (mut w, mut h) = (0u32, 0u32);
+            frame.GetSize(&mut w, &mut h).ok()?;
+            let (x, y, s) = centre_square(w, h);
+            let clipper = wic.CreateBitmapClipper().ok()?;
+            clipper
+                .Initialize(
+                    &frame,
+                    &WICRect {
+                        X: x as i32,
+                        Y: y as i32,
+                        Width: s as i32,
+                        Height: s as i32,
+                    },
+                )
+                .ok()?;
+            clipper.cast().ok()?
+        } else {
+            frame.cast().ok()?
+        };
         let scaler = wic.CreateBitmapScaler().ok()?;
         scaler
-            .Initialize(&frame, side, side, WICBitmapInterpolationModeFant)
+            .Initialize(&input, side, side, WICBitmapInterpolationModeFant)
             .ok()?;
         let source: IWICBitmapSource = scaler.cast().ok()?;
         let converter = wic.CreateFormatConverter().ok()?;
@@ -129,9 +163,9 @@ fn decode_art(bytes: &[u8]) -> Option<Art> {
     let wic: IWICImagingFactory =
         unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
     Some(Art {
-        small: decode_pixels(&wic, bytes, SMALL_SIDE, false)?,
+        small: decode_pixels(&wic, bytes, SMALL_SIDE, false, false)?,
         small_side: SMALL_SIDE,
-        thumb: decode_pixels(&wic, bytes, THUMB_SIDE, true)?,
+        thumb: decode_pixels(&wic, bytes, THUMB_SIDE, true, true)?,
         thumb_side: THUMB_SIDE,
     })
 }
@@ -1985,5 +2019,37 @@ mod tests {
         t.go(5.0, 350, false, t0);
         assert_eq!(t.at(t0), 5.0);
         assert!(!t.moving(t0));
+    }
+
+    /// A `w` x `h` PNG: green columns left of x 30, red from there on.
+    fn green_left_png(w: u32, h: u32) -> Vec<u8> {
+        let mut bgra: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..h {
+            for x in 0..w {
+                bgra.extend_from_slice(if x < 30 { &[0, 255, 0, 255] } else { &[0, 0, 255, 255] });
+            }
+        }
+        crate::screenshot::win::encode_png(w, h, &bgra).expect("a PNG in memory")
+    }
+
+    #[test]
+    fn thumb_centre_square_of_wide_tall_and_square() {
+        assert_eq!(centre_square(150, 84), (33, 0, 84));
+        assert_eq!(centre_square(84, 150), (0, 33, 84));
+        assert_eq!(centre_square(128, 128), (0, 0, 128));
+        assert_eq!(centre_square(3, 2), (0, 0, 2));
+    }
+
+    #[test]
+    fn thumb_of_a_wide_cover_is_cropped_not_stretched() {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // Chrome's 150 x 84 video frame: its middle square starts at x 33, right of the green band.
+        let art = decode_art(&green_left_png(150, 84)).expect("decodes");
+        let thumb_left = &art.thumb[(64 * THUMB_SIDE * 4) as usize..][..4];
+        assert!(thumb_left[2] > 200 && thumb_left[1] < 40, "the left edge is red: {thumb_left:?}");
+        // The colour sample still reads the whole picture, green band included.
+        let small_left = &art.small[(8 * SMALL_SIDE * 4) as usize..][..4];
+        assert!(small_left[1] > 200 && small_left[2] < 40, "{small_left:?}");
     }
 }
