@@ -13,9 +13,9 @@
 //! picked in popovers (`editor_popover`), never Windows' date controls.
 //!
 //! Every editor's last result is `NoteSaved`, `NoteDeleted`, `ReminderSaved`,
-//! `ReminderDeleted` or `Closed` (`EditorResult::closes_editor`), posted as
-//! the window goes away. `EventSave` is not last: the event editor waits for
-//! `WM_APP_EDITOR_STATUS`.
+//! `ReminderDeleted`, `EventDeleted` or `Closed`
+//! (`EditorResult::closes_editor`), posted as the window goes away.
+//! `EventSave` is not last: the event editor waits for `WM_APP_EDITOR_STATUS`.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -56,9 +56,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, EC_LEFTMARGIN, EC_RIGHTMARGIN,
     EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
     ES_READONLY, ES_WANTRETURN, GW_OWNER, GetClientRect, GetForegroundWindow, GetParent, GetWindow,
-    GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, HideCaret, IDC_ARROW,
-    IsChild, IsWindow, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, HideCaret,
+    IDC_ARROW, IsChild, IsWindow, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SW_SHOW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos,
     SetWindowTextW, ShowCaret, ShowWindow, SwitchToThisWindow, WA_INACTIVE, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETFONT, WM_KEYDOWN,
@@ -69,8 +69,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 use super::editor_layout::{
-    CHEVRON, DANGER_PAD, Form, Item, Labels, Layout, QuickTime, ROW_ICON, Shortcut, Spec, Text,
-    WEEK, layout,
+    CHEVRON, DANGER_PAD, Form, Item, Labels, Layout, Place, QuickTime, ROW_ICON, Shortcut, Spec,
+    Text, WEEK, layout,
 };
 use super::editor_paint::{Align, Gfx, Painter, Target};
 use super::editor_popover::{
@@ -80,7 +80,7 @@ use super::editor_popover::{
 use super::geometry::Rect;
 use super::icons::Icon;
 use super::tooltip::{self, KeyHint, Tip};
-use crate::calendar::EventDraft;
+use crate::calendar::{EventDraft, LOCAL_CALENDAR, Remind};
 use crate::i18n::{self, Key, Lang, text, tr};
 use crate::reminders::{Repeat, local_unix};
 use crate::theme::{self, Accent, WindowPalette, radius};
@@ -106,13 +106,18 @@ pub enum EditorKind {
     Note { id: Option<String>, text: String },
     /// `event_id` is `None` for a new event. `read_only` (calendar not
     /// writable, or the event does not fit a draft) shows the fields
-    /// disabled and only "Tutup". The footer names the Google account when
-    /// `calendar_id` is one (it contains "@"), else just "Google Calendar".
+    /// disabled and only "Tutup". `calendar_id` is `LOCAL_CALENDAR` for an
+    /// event on this PC, new or existing: it has a reminder, and Hapus once it
+    /// exists. A new event with `None` goes to Google. The footer says which
+    /// (`account_label`).
     Event {
         event_id: Option<String>,
         calendar_id: Option<String>,
         draft: EventDraft,
         read_only: bool,
+        /// A new event may go to Google or to this PC: the editor shows the
+        /// two segments.
+        choose_place: bool,
     },
     /// `id` is `None` for a new reminder. `days`: a weekly one's weekdays
     /// (an old one saved without them: its date's weekday).
@@ -153,6 +158,10 @@ pub enum EditorResult {
         days: Vec<Weekday>,
     },
     ReminderDeleted {
+        id: String,
+    },
+    /// Only an event on this PC.
+    EventDeleted {
         id: String,
     },
     Closed,
@@ -246,12 +255,15 @@ fn from_edit_text(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// The footer of the event editor: "Google Calendar · rani@example.com"
-/// when the calendar is a Google account's own (its id is the address),
-/// else just "Google Calendar". Shared, holiday and imported calendars
-/// (`…@group.calendar.google.com` and the like) are not an account. Never
-/// makes an address up.
+/// The footer of the event editor: "Disimpan di komputer ini" for an event on
+/// this PC, "Google Calendar · rani@example.com" when the calendar is a
+/// Google account's own (its id is the address), else just "Google Calendar".
+/// Shared, holiday and imported calendars (`…@group.calendar.google.com` and
+/// the like) are not an account. Never makes an address up.
 pub fn account_label(lang: Lang, calendar_id: Option<&str>) -> String {
+    if calendar_id == Some(LOCAL_CALENDAR) {
+        return text(lang, Key::SavedOnThisComputer).to_owned();
+    }
     let name = text(lang, Key::GoogleCalendar);
     let is_account = |c: &&str| {
         c.split_once('@').is_some_and(|(user, domain)| {
@@ -273,6 +285,8 @@ struct EventState {
     all_day: bool,
     start: NaiveTime,
     end: NaiveTime,
+    /// Shown and used only while the event goes to this PC.
+    remind: Remind,
     /// For the shortcut pills.
     today: NaiveDate,
 }
@@ -291,7 +305,15 @@ impl EventState {
             start: self.start,
             end: self.end,
             description: from_edit_text(notes),
+            remind: self.remind,
         }
+    }
+
+    /// Timed and all-day events have different reminders, so the row goes back
+    /// to the new kind's first pick.
+    fn toggle_all_day(&mut self) {
+        self.all_day = !self.all_day;
+        self.remind = Remind::first_pick(self.all_day);
     }
 
     /// Minutes from start to end, for the time row.
@@ -310,6 +332,7 @@ enum Mode {
         calendar_id: Option<String>,
         ev: EventState,
         read_only: bool,
+        choose_place: bool,
         /// An `EventSave` was posted; Simpan stays off until the status arrives.
         saving: bool,
     },
@@ -386,6 +409,22 @@ impl Mode {
         *fresh = false;
         true
     }
+
+    /// A place segment: where a new event is saved.
+    fn set_place(&mut self, p: Place) {
+        if let Mode::Event {
+            calendar_id,
+            choose_place: true,
+            ..
+        } = self
+        {
+            *calendar_id = match p {
+                Place::Pc => Some(LOCAL_CALENDAR.to_owned()),
+                Place::Google => None,
+            };
+        }
+    }
+
     fn form(&self) -> Form {
         match self {
             Mode::Note { .. } => Form::Note,
@@ -434,6 +473,7 @@ impl Mode {
             ev,
             read_only: false,
             saving: false,
+            ..
         } = self
         else {
             return None;
@@ -500,6 +540,23 @@ fn title_key(mode: &Mode) -> Key {
         Mode::Reminder { id: None, .. } => Key::EditorNewReminder,
         Mode::Reminder { .. } => Key::EditorEditReminder,
     }
+}
+
+/// What an event's editor shows besides the usual rows: the reminder pills,
+/// the place segments, Hapus.
+fn event_rows(mode: &Mode) -> (bool, bool, bool) {
+    let Mode::Event {
+        event_id,
+        calendar_id,
+        read_only: false,
+        choose_place,
+        ..
+    } = mode
+    else {
+        return (false, false, false);
+    };
+    let pc = calendar_id.as_deref() == Some(LOCAL_CALENDAR);
+    (pc, *choose_place, pc && event_id.is_some())
 }
 
 /// What a field's keyboard asks of the editor.
@@ -925,6 +982,7 @@ pub fn open_editor(owner: HWND, anchor_bottom_center: POINT, kind: EditorKind) -
             calendar_id,
             draft,
             read_only,
+            choose_place,
         } => (
             Mode::Event {
                 event_id,
@@ -934,9 +992,11 @@ pub fn open_editor(owner: HWND, anchor_bottom_center: POINT, kind: EditorKind) -
                     all_day: draft.all_day,
                     start: draft.start,
                     end: draft.end,
+                    remind: draft.remind,
                     today,
                 },
                 read_only,
+                choose_place,
                 saving: false,
             },
             Some(draft.title),
@@ -1217,6 +1277,20 @@ fn quick_label(lang: Lang, q: QuickTime) -> &'static str {
     text(lang, key)
 }
 
+/// A reminder pill's text: "Tidak", "Saat mulai", "10 mnt" ...
+fn remind_label(lang: Lang, r: Remind) -> &'static str {
+    let key = match r {
+        Remind::None => Key::RemindNone,
+        Remind::AtStart => Key::RemindAtStart,
+        Remind::Min10 => Key::RemindMin10,
+        Remind::Min30 => Key::RemindMin30,
+        Remind::Hour1 => Key::RemindHour1,
+        Remind::Morning => Key::RemindMorning,
+        Remind::EveningBefore => Key::RemindEveningBefore,
+    };
+    text(lang, key)
+}
+
 fn label_text(mode: &Mode, lang: Lang) -> LabelText {
     let now = chrono::Local::now().date_naive();
     let (date, start, end, time, today) = match mode {
@@ -1262,10 +1336,17 @@ fn pill_label(lang: Lang, s: Shortcut, today: NaiveDate) -> String {
 
 fn compute_layout(mode: &Mode, error: bool, lang: Lang, gfx: &Gfx) -> Layout {
     let labels = label_text(mode, lang);
+    let (reminder, places, delete_event) = event_rows(mode);
     let (all_day, delete) = match mode {
-        Mode::Event { ev, .. } => (ev.all_day, false),
+        Mode::Event { ev, .. } => (ev.all_day, delete_event),
         Mode::Note { id } => (false, id.is_some()),
         Mode::Reminder { id, .. } => (false, id.is_some()),
+    };
+    let remind: Vec<&str> = if reminder {
+        let choices = Remind::choices(all_day).iter();
+        choices.map(|r| remind_label(lang, *r)).collect()
+    } else {
+        Vec::new()
     };
     let cancel = if mode.read_only() {
         Key::Close
@@ -1303,6 +1384,8 @@ fn compute_layout(mode: &Mode, error: bool, lang: Lang, gfx: &Gfx) -> Layout {
                 text(lang, Key::RepeatWeekly),
             ],
             quick: labels.quick,
+            remind: &remind,
+            places: places.then(|| [Key::PlaceThisPc, Key::PlaceGoogle].map(|k| text(lang, k))),
             delete: text(lang, Key::Delete),
             cancel: text(lang, cancel),
             save: text(lang, Key::Save),
@@ -1419,7 +1502,8 @@ impl Editor {
     fn save_event(&mut self) {
         let notes = self.notes_text();
         match self.mode.event_save(&self.title, &notes) {
-            None => {}
+            // The time row says this one in full already.
+            None | Some(Err(Key::EndBeforeStart)) => {}
             Some(Err(message)) => self.status = Some((tr(message).into(), true)),
             Some(Ok(result)) => {
                 if !post_result(self.owner, result) {
@@ -1620,31 +1704,30 @@ impl Editor {
             }
         };
 
+        // `.seg`: a field-filled track with a hairline.
+        for track in [l.repeat_track, l.place_track].into_iter().flatten() {
+            pt.fill_round(track, radius::CONTROL, p.field, 1.0);
+            pt.hairline(track, radius::CONTROL, p.border, 1.0);
+        }
+        let pill = |item: Item, label: &str, on: bool| {
+            if let Some(r) = l.item(item) {
+                draw_pill(pt, r, label, on, hovered(item), ring_on(item), enabled_a);
+            }
+        };
+        let segment = |item: Item, key: Key, on: bool| {
+            if let Some(r) = l.item(item) {
+                draw_segment(pt, r, tr(key), on, hovered(item), ring_on(item));
+            }
+        };
+
         match &self.mode {
-            Mode::Event { ev, .. } => {
+            Mode::Event {
+                ev, calendar_id, ..
+            } => {
                 chip(Item::DateChip, &labels.date, true, false);
                 let active = Shortcut::matching(ev.today, ev.date);
                 for (s, label) in Shortcut::ALL.into_iter().zip(&labels.pills) {
-                    let item = Item::Pill(s);
-                    let Some(r) = l.item(item) else {
-                        continue;
-                    };
-                    let a = enabled_a;
-                    let full = r.h / 2.0;
-                    let ink = if active == Some(s) {
-                        pt.fill_rgba(r, full, p.selection, a);
-                        p.accent
-                    } else {
-                        if hovered(item) {
-                            pt.fill_round(r, full, p.hover, a);
-                        }
-                        pt.hairline(r, full, p.border, a);
-                        p.secondary
-                    };
-                    pt.text(label, Text::Mini, Align::Center, r, ink, a);
-                    if ring_on(item) {
-                        focus_ring(pt, r, full);
-                    }
+                    pill(Item::Pill(s), label, active == Some(s));
                 }
                 if let (Some(label), Some(toggle)) = (l.all_day_label, l.toggle) {
                     let all_day = tr(Key::AllDayToggle);
@@ -1675,6 +1758,12 @@ impl Editor {
                         pt.text(&length, Text::Small, Align::Left, d, p.secondary, 1.0);
                     }
                 }
+                for r in Remind::choices(ev.all_day) {
+                    pill(Item::Remind(*r), remind_label(lang, *r), ev.remind == *r);
+                }
+                let pc = calendar_id.as_deref() == Some(LOCAL_CALENDAR);
+                segment(Item::Place(Place::Pc), Key::PlaceThisPc, pc);
+                segment(Item::Place(Place::Google), Key::PlaceGoogle, !pc);
             }
             Mode::Reminder {
                 date,
@@ -1689,25 +1778,7 @@ impl Editor {
                 // `.quick`: the pill whose time is the one set reads as on.
                 let now = chrono::Local::now().naive_local();
                 for (q, label) in QuickTime::ALL.into_iter().zip(labels.quick) {
-                    let item = Item::Quick(q);
-                    let Some(r) = l.item(item) else {
-                        continue;
-                    };
-                    let full = r.h / 2.0;
-                    let ink = if q.target(now) == (*date, *time) {
-                        pt.fill_rgba(r, full, p.selection, 1.0);
-                        p.accent
-                    } else {
-                        if hovered(item) {
-                            pt.fill_round(r, full, p.hover, 1.0);
-                        }
-                        pt.hairline(r, full, p.border, 1.0);
-                        p.secondary
-                    };
-                    pt.text(label, Text::Mini, Align::Center, r, ink, 1.0);
-                    if ring_on(item) {
-                        focus_ring(pt, r, full);
-                    }
+                    pill(Item::Quick(q), label, q.target(now) == (*date, *time));
                 }
                 // `.days`: accent circles for the days on, rings for the rest.
                 for day in WEEK {
@@ -1737,35 +1808,12 @@ impl Editor {
                         focus_ring(pt, r, radius);
                     }
                 }
-                if let Some(track) = l.repeat_track {
-                    // `.seg`: a field-filled track with a hairline.
-                    pt.fill_round(track, radius::CONTROL, p.field, 1.0);
-                    pt.hairline(track, radius::CONTROL, p.border, 1.0);
-                    for (r, key) in [
-                        (Repeat::Once, Key::RepeatOnce),
-                        (Repeat::Daily, Key::RepeatDaily),
-                        (Repeat::Weekly, Key::RepeatWeekly),
-                    ] {
-                        let item = Item::Repeat(r);
-                        let Some(seg) = l.item(item) else {
-                            continue;
-                        };
-                        let on = *repeat == r;
-                        if on {
-                            pt.fill_round(seg, radius::SEGMENT, p.accent, 1.0);
-                        } else if hovered(item) {
-                            pt.fill_round(seg, radius::SEGMENT, p.text, 0.07);
-                        }
-                        let (style, ink) = if on {
-                            (Text::SmallStrong, p.on_accent)
-                        } else {
-                            (Text::Small, p.secondary)
-                        };
-                        pt.text(tr(key), style, Align::Center, seg, ink, 1.0);
-                        if ring_on(item) {
-                            focus_ring(pt, seg, radius::SEGMENT);
-                        }
-                    }
+                for (r, key) in [
+                    (Repeat::Once, Key::RepeatOnce),
+                    (Repeat::Daily, Key::RepeatDaily),
+                    (Repeat::Weekly, Key::RepeatWeekly),
+                ] {
+                    segment(Item::Repeat(r), key, *repeat == r);
                 }
                 if let Some(line) = l.summary
                     && *fresh
@@ -1868,7 +1916,7 @@ impl Editor {
                 };
                 pt.fill_round(*r, full, fill, a);
                 pt.text(label, Text::ButtonStrong, Align::Center, *r, p.on_accent, a);
-            } else if *item == Item::Delete && self.mode.form() == Form::Reminder {
+            } else if *item == Item::Delete && !self.is_note() {
                 // `.btn.dng`: no fill until hovered, the text in the error colour.
                 if pressed {
                     pt.fill_round(*r, full, p.button_hover, 1.0);
@@ -1901,6 +1949,46 @@ impl Editor {
                 focus_ring(pt, *r, full);
             }
         }
+    }
+}
+
+/// A pill: the one that is on in the selection colour with accent text, the
+/// rest an outline. `a`: how solid it is (read-only ones are dimmed).
+fn draw_pill(pt: &Painter, r: Rect, label: &str, on: bool, hovered: bool, ring: bool, a: f32) {
+    let p = pt.p;
+    let full = r.h / 2.0;
+    let ink = if on {
+        pt.fill_rgba(r, full, p.selection, a);
+        p.accent
+    } else {
+        if hovered {
+            pt.fill_round(r, full, p.hover, a);
+        }
+        pt.hairline(r, full, p.border, a);
+        p.secondary
+    };
+    pt.text(label, Text::Mini, Align::Center, r, ink, a);
+    if ring {
+        focus_ring(pt, r, full);
+    }
+}
+
+/// A segment inside its track: the one that is on is accent.
+fn draw_segment(pt: &Painter, r: Rect, label: &str, on: bool, hovered: bool, ring: bool) {
+    let p = pt.p;
+    if on {
+        pt.fill_round(r, radius::SEGMENT, p.accent, 1.0);
+    } else if hovered {
+        pt.fill_round(r, radius::SEGMENT, p.text, 0.07);
+    }
+    let (style, ink) = if on {
+        (Text::SmallStrong, p.on_accent)
+    } else {
+        (Text::Small, p.secondary)
+    };
+    pt.text(label, style, Align::Center, r, ink, 1.0);
+    if ring {
+        focus_ring(pt, r, radius::SEGMENT);
     }
 }
 
@@ -1940,7 +2028,14 @@ fn focus_ring(pt: &Painter, r: Rect, radius: f32) {
     pt.stroke(outset(r, 2.5), radius + 2.5, 1.5, pt.p.accent, 1.0);
 }
 
-/// Lays the editor out again and moves the window size and EDITs to match.
+/// The top of a window `height` px tall that was at `top`: moved up when its
+/// bottom would leave `work`, but not above `work`'s top.
+fn kept_top(top: i32, height: i32, work: RECT) -> i32 {
+    top.min((work.bottom - height).max(work.top))
+}
+
+/// Lays the editor out again and moves the window size and EDITs to match,
+/// keeping the footer's buttons on screen.
 /// Call with no editor borrow held: resizing sends `WM_SIZE`.
 fn refresh(hwnd: HWND) {
     let Some(plan) = with_editor(hwnd, |ed| {
@@ -1953,14 +2048,21 @@ fn refresh(hwnd: HWND) {
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
         if (rc.right - rc.left, rc.bottom - rc.top) != plan.size {
+            let mut frame = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut frame);
+            let (_, work) = monitor_at(POINT {
+                x: (frame.left + frame.right) / 2,
+                y: (frame.top + frame.bottom) / 2,
+            });
+            let top = kept_top(frame.top, plan.size.1, work);
             let _ = SetWindowPos(
                 hwnd,
                 None,
-                0,
-                0,
+                frame.left,
+                top,
                 plan.size.0,
                 plan.size.1,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
         for (edit, rc) in plan.edits {
@@ -2085,6 +2187,9 @@ fn activate(hwnd: HWND, item: Item, keyboard: bool) {
                 Mode::Reminder { id: Some(id), .. } => {
                     Next::Finish(EditorResult::ReminderDeleted { id: id.clone() })
                 }
+                Mode::Event {
+                    event_id: Some(id), ..
+                } => Next::Finish(EditorResult::EventDeleted { id: id.clone() }),
                 _ => Next::Nothing,
             },
             Item::Title | Item::Notes => ed.edit(item).map_or(Next::Nothing, Next::Focus),
@@ -2097,8 +2202,21 @@ fn activate(hwnd: HWND, item: Item, keyboard: bool) {
             }
             Item::AllDay => {
                 if let Mode::Event { ev, .. } = &mut ed.mode {
-                    ev.all_day = !ev.all_day;
+                    ev.toggle_all_day();
                 }
+                ed.after_change();
+                Next::Refresh
+            }
+            Item::Remind(r) => {
+                if let Mode::Event { ev, .. } = &mut ed.mode {
+                    ev.remind = r;
+                }
+                ed.after_change();
+                Next::Refresh
+            }
+            // Only a PC event has the reminder row: the window may resize.
+            Item::Place(p) => {
+                ed.mode.set_place(p);
                 ed.after_change();
                 Next::Refresh
             }
@@ -2804,7 +2922,7 @@ fn demo_popover(which: &str) {
     activate(hwnd, item, true);
 }
 
-/// `--demo-editor note|note-new|event|event-new|event-ro|event-allday|event-bad|reminder|reminder-new|reminder-weekly|reminder-past`
+/// `--demo-editor note|note-new|event|event-new|event-ro|event-allday|event-bad|event-local|event-choose|reminder|reminder-new|reminder-weekly|reminder-past`
 /// (debug builds only): opens one editor under where the panel would be,
 /// with a hidden owner that prints each result. `EventSave` gets a failure
 /// after 1.5 s, then success on the next try. Ends when the editor closes.
@@ -2919,6 +3037,7 @@ pub fn run_demo(which: Option<&str>) {
         start,
         end,
         description: "Bawa maket skala 1:100".into(),
+        remind: Remind::None,
     };
     let event =
         |event_id: Option<&str>, calendar: &str, draft: EventDraft, read_only| EditorKind::Event {
@@ -2926,6 +3045,7 @@ pub fn run_demo(which: Option<&str>) {
             calendar_id: Some(calendar.into()),
             draft,
             read_only,
+            choose_place: false,
         };
     let account = "kamu@example.com";
     let review = "Review desain klien";
@@ -2944,16 +3064,12 @@ pub fn run_demo(which: Option<&str>) {
             draft(review, false, hm(10, 0), hm(11, 30)),
             false,
         ),
-        "event-new" => EditorKind::Event {
+        "event-new" | "event-choose" => EditorKind::Event {
             event_id: None,
             calendar_id: None,
-            draft: EventDraft {
-                title: String::new(),
-                date,
-                description: String::new(),
-                ..draft("", false, hm(9, 0), hm(10, 0))
-            },
+            draft: crate::calendar::new_draft(date),
             read_only: false,
+            choose_place: which == Some("event-choose"),
         },
         "event-ro" => event(
             Some("demo-event"),
@@ -2971,6 +3087,15 @@ pub fn run_demo(which: Option<&str>) {
             Some("demo-event"),
             account,
             draft(review, false, hm(10, 0), hm(9, 30)),
+            false,
+        ),
+        "event-local" => event(
+            Some("demo-event"),
+            LOCAL_CALENDAR,
+            EventDraft {
+                remind: Remind::Min30,
+                ..draft("Servis motor", false, hm(16, 0), hm(17, 0))
+            },
             false,
         ),
         "reminder" => EditorKind::Reminder {
@@ -3014,7 +3139,8 @@ pub fn run_demo(which: Option<&str>) {
         other => {
             eprintln!(
                 "demo-editor: unknown kind `{other}` (note|note-new|event|event-new|event-ro|\
-                 event-allday|event-bad|reminder|reminder-new|reminder-weekly|reminder-past)"
+                 event-allday|event-bad|event-local|event-choose|\
+                 reminder|reminder-new|reminder-weekly|reminder-past)"
             );
             return;
         }
@@ -3158,6 +3284,7 @@ mod tests {
             start: t(start.0, start.1),
             end: t(end.0, end.1),
             description: String::new(),
+            remind: Remind::None,
         }
     }
 
@@ -3167,7 +3294,20 @@ mod tests {
             calendar_id: Some("rani@example.com".into()),
             ev,
             read_only,
+            choose_place: false,
             saving,
+        }
+    }
+
+    /// An event on this PC.
+    fn pc_mode(event_id: Option<&str>, choose_place: bool, ev: EventState) -> Mode {
+        Mode::Event {
+            event_id: event_id.map(Into::into),
+            calendar_id: Some(LOCAL_CALENDAR.into()),
+            ev,
+            read_only: false,
+            choose_place,
+            saving: false,
         }
     }
 
@@ -3177,6 +3317,7 @@ mod tests {
             all_day,
             start,
             end,
+            remind: Remind::None,
             today: date(26),
         }
     }
@@ -3384,6 +3525,7 @@ mod tests {
                     start: t(10, 0),
                     end: t(11, 30),
                     description: "Bawa maket\nskala 1:100".into(),
+                    remind: Remind::None,
                 },
             }))
         );
@@ -3484,6 +3626,291 @@ mod tests {
         let lparam = LPARAM(Box::into_raw(Box::new(saved.clone())) as isize);
         assert_eq!(unsafe { take_result(lparam) }, Some(saved));
         assert_eq!(unsafe { take_result(LPARAM(0)) }, None);
+    }
+
+    #[test]
+    fn a_pc_event_saves_with_its_reminder() {
+        let state = EventState {
+            remind: Remind::Min30,
+            ..ev(false, t(10, 0), t(11, 0))
+        };
+        assert_eq!(
+            pc_mode(None, false, state).event_save("Servis motor", ""),
+            Some(Ok(EditorResult::EventSave {
+                event_id: None,
+                calendar_id: Some("vale-local".into()),
+                draft: EventDraft {
+                    date: date(28),
+                    remind: Remind::Min30,
+                    ..draft("Servis motor", false, (10, 0), (11, 0))
+                },
+            }))
+        );
+    }
+
+    #[test]
+    fn the_all_day_toggle_resets_the_reminder() {
+        let mut state = EventState {
+            remind: Remind::Min30,
+            ..ev(false, t(10, 0), t(11, 0))
+        };
+        state.toggle_all_day();
+        assert_eq!((state.all_day, state.remind), (true, Remind::None));
+        state.toggle_all_day();
+        assert_eq!((state.all_day, state.remind), (false, Remind::Min10));
+    }
+
+    /// Where `mode` would save.
+    fn saves_to(mode: &Mode) -> Option<String> {
+        match mode.event_save("Rapat", "") {
+            Some(Ok(EditorResult::EventSave { calendar_id, .. })) => calendar_id,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn choosing_a_place_switches_where_it_saves() {
+        let state = ev(false, t(10, 0), t(11, 0));
+        let mut mode = pc_mode(None, true, state);
+        mode.set_place(Place::Google);
+        assert_eq!(saves_to(&mode), None);
+        mode.set_place(Place::Pc);
+        assert_eq!(saves_to(&mode).as_deref(), Some("vale-local"));
+        // No choice: it stays where it is.
+        let mut pc = pc_mode(Some("e"), false, state);
+        pc.set_place(Place::Google);
+        assert_eq!(saves_to(&pc).as_deref(), Some("vale-local"));
+        let mut google = event_mode(false, false, state);
+        google.set_place(Place::Pc);
+        assert_eq!(saves_to(&google).as_deref(), Some("rani@example.com"));
+    }
+
+    #[test]
+    fn rows_and_delete_follow_the_kind_of_event() {
+        let state = ev(false, t(10, 0), t(11, 0));
+        // (reminder, places, delete)
+        assert_eq!(
+            event_rows(&pc_mode(Some("e"), false, state)),
+            (true, false, true)
+        );
+        assert_eq!(
+            event_rows(&pc_mode(None, false, state)),
+            (true, false, false)
+        );
+        let mut new = pc_mode(None, true, state);
+        assert_eq!(event_rows(&new), (true, true, false));
+        new.set_place(Place::Google);
+        assert_eq!(event_rows(&new), (false, true, false));
+        for read_only in [false, true] {
+            assert_eq!(
+                event_rows(&event_mode(read_only, false, state)),
+                (false, false, false)
+            );
+        }
+        assert_eq!(event_rows(&Mode::Note { id: None }), (false, false, false));
+    }
+
+    #[test]
+    fn the_footer_says_where_a_pc_event_lives() {
+        let gfx = Gfx::new().expect("fonts");
+        let mode = pc_mode(Some("e"), false, ev(false, t(10, 0), t(11, 0)));
+        for (lang, want) in [
+            (Lang::Id, "Disimpan di komputer ini"),
+            (Lang::En, "Saved on this computer"),
+        ] {
+            let label = account_label(lang, Some(LOCAL_CALENDAR));
+            assert_eq!(label, want);
+            // Beside Hapus, the dot and both buttons, in the real font.
+            let room = compute_layout(&mode, false, lang, &gfx).status.w;
+            let w = gfx.width(&label, Text::Mini);
+            assert!(w <= room, "{label:?} is {w} wide, room {room}");
+        }
+    }
+
+    #[test]
+    fn deleting_an_event_closes_the_editor() {
+        assert!(EditorResult::EventDeleted { id: "e".into() }.closes_editor());
+    }
+
+    /// A hidden window to own an editor.
+    fn owner_window() -> HWND {
+        unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("owner window")
+    }
+
+    /// Opens a timed event in the real window, never shown under test.
+    fn open_event(
+        owner: HWND,
+        anchor: POINT,
+        event_id: Option<&str>,
+        calendar_id: Option<&str>,
+        choose_place: bool,
+    ) -> HWND {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let kind = EditorKind::Event {
+            event_id: event_id.map(Into::into),
+            calendar_id: calendar_id.map(Into::into),
+            draft: EventDraft {
+                remind: Remind::Min30,
+                ..draft("Servis motor", false, (10, 0), (11, 0))
+            },
+            read_only: false,
+            choose_place,
+        };
+        let editor = open_editor(owner, anchor, kind).expect("editor");
+        let visible = unsafe { IsWindowVisible(editor) }.as_bool();
+        assert!(!visible, "never on screen in tests");
+        editor
+    }
+
+    /// A PC event through the real window: its reminder comes in with the
+    /// draft, a pill changes it, all day swaps the pills, and Hapus posts the
+    /// last result.
+    #[test]
+    fn a_pc_event_is_edited_and_deleted_through_its_rows() {
+        use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW};
+        let owner = owner_window();
+        let editor = open_event(
+            owner,
+            POINT { x: 400, y: 300 },
+            Some("event-1-0"),
+            Some(LOCAL_CALENDAR),
+            false,
+        );
+        // The reminder that is on, and the pills shown.
+        let reminder = || {
+            with_editor(editor, |ed| {
+                let Mode::Event { ev, .. } = &ed.mode else {
+                    panic!("not an event");
+                };
+                let items = ed.layout.items.iter();
+                let pills: Vec<Remind> = items
+                    .filter_map(|(i, _)| match i {
+                        Item::Remind(r) => Some(*r),
+                        _ => None,
+                    })
+                    .collect();
+                (ev.remind, pills)
+            })
+            .expect("editor state")
+        };
+        let (timed, day) = (Remind::choices(false), Remind::choices(true));
+        assert_eq!(reminder(), (Remind::Min30, timed.to_vec()));
+        activate(editor, Item::Remind(Remind::Hour1), false);
+        assert_eq!(reminder(), (Remind::Hour1, timed.to_vec()));
+        activate(editor, Item::AllDay, false);
+        assert_eq!(reminder(), (Remind::None, day.to_vec()));
+        activate(editor, Item::Delete, false);
+        unsafe {
+            assert!(!IsWindow(Some(editor)).as_bool(), "gone");
+            let mut msg = MSG::default();
+            let posted = PeekMessageW(
+                &mut msg,
+                Some(owner),
+                WM_APP_EDITOR_RESULT,
+                WM_APP_EDITOR_RESULT,
+                PM_REMOVE,
+            );
+            assert!(posted.as_bool());
+            assert_eq!(
+                take_result(msg.lParam),
+                Some(EditorResult::EventDeleted {
+                    id: "event-1-0".into()
+                })
+            );
+            let _ = DestroyWindow(owner);
+        }
+    }
+
+    #[test]
+    fn the_place_segments_switch_where_the_editor_saves() {
+        let owner = owner_window();
+        let editor = open_event(owner, POINT { x: 400, y: 300 }, None, None, true);
+        let place = || with_editor(editor, |ed| saves_to(&ed.mode)).expect("editor state");
+        let pc = Item::Place(Place::Pc);
+        let seg = with_editor(editor, |ed| ed.layout.item(pc).expect("segment")).unwrap();
+        activate(editor, pc, false);
+        assert_eq!(place().as_deref(), Some(LOCAL_CALENDAR));
+        // The reminder row came in below: the pointer is still on "PC ini".
+        let (x, y) = (seg.x + seg.w / 2.0, seg.y + seg.h / 2.0);
+        assert_eq!(with_editor(editor, |ed| ed.layout.hit(x, y)), Some(Some(pc)));
+        activate(editor, Item::Place(Place::Google), false);
+        assert_eq!(place(), None);
+        assert_eq!(close_open_editor(), Some(EditorResult::Closed));
+        unsafe {
+            let _ = DestroyWindow(owner);
+        }
+    }
+
+    #[test]
+    fn a_window_moves_up_only_as_far_as_it_must() {
+        let work = rect(0, 0, 1366, 728);
+        assert_eq!(kept_top(100, 400, work), 100, "it fits: not moved");
+        assert_eq!(kept_top(350, 400, work), 328, "up to the bottom edge");
+        assert_eq!(kept_top(350, 900, work), 0, "taller than the work area");
+        assert_eq!(kept_top(-20, 400, work), -20, "never moved down");
+    }
+
+    #[test]
+    fn a_growing_window_stays_above_the_taskbar() {
+        let owner = owner_window();
+        let (_, work) = monitor_at(POINT { x: 400, y: 300 });
+        let anchor = POINT {
+            x: 400,
+            y: work.bottom - 1,
+        };
+        let editor = open_event(owner, anchor, None, None, true);
+        let bounds = || {
+            let mut rc = RECT::default();
+            unsafe { GetWindowRect(editor, &mut rc) }.expect("window rect");
+            rc
+        };
+        let before = bounds();
+        assert_eq!(before.bottom, work.bottom);
+        activate(editor, Item::Place(Place::Pc), false);
+        let after = bounds();
+        assert!(after.bottom - after.top > before.bottom - before.top, "grew");
+        assert_eq!((after.left, after.bottom), (before.left, work.bottom));
+        assert_eq!(close_open_editor(), Some(EditorResult::Closed));
+        unsafe {
+            let _ = DestroyWindow(owner);
+        }
+    }
+
+    /// The time row already says it in full; the footer has no room for it.
+    #[test]
+    fn an_end_before_the_start_is_not_repeated_in_the_footer() {
+        let owner = owner_window();
+        let editor = open_event(
+            owner,
+            POINT { x: 400, y: 300 },
+            Some("event-1-0"),
+            Some(LOCAL_CALENDAR),
+            false,
+        );
+        with_editor(editor, |ed| ed.apply_pick(Item::EndChip, Pick::Time(t(9, 0))));
+        activate(editor, Item::Save, false);
+        let shown = with_editor(editor, |ed| (ed.error, ed.status.clone()));
+        assert_eq!(shown, Some((Some(Key::EndBeforeStart), None)));
+        assert_eq!(close_open_editor(), Some(EditorResult::Closed));
+        unsafe {
+            let _ = DestroyWindow(owner);
+        }
     }
 
     #[test]

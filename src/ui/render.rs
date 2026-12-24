@@ -9724,6 +9724,10 @@ mod tests {
             color,
             editable: true,
         };
+        let pc = |id: &str, title: &str, start, end| CalEvent {
+            calendar_id: crate::calendar::LOCAL_CALENDAR.into(),
+            ..ev(id, title, start, end, None)
+        };
         let snapshot = leaked(CalendarSnapshot {
             status: CalStatus::Ok,
             events: vec![
@@ -9732,10 +9736,17 @@ mod tests {
                 ev("c", "Kopi pagi dengan tim", at(7, 0), at(7, 45), Some(p.plum)),
                 ev("d", "Rapat koordinasi MEP", at(13, 0), at(14, 0), Some(p.ochre)),
                 ev("e", "Review desain klien", at(16, 0), at(17, 30), None),
+                pc("f", "Servis motor", at(9, 0), at(10, 0)),
+                pc("g", "Arisan keluarga", EventTime::AllDay(today - chrono::Days::new(1)), EventTime::AllDay(today)),
             ],
             from: today - chrono::Days::new(40),
             to: today + chrono::Days::new(40),
             fetched_at: None,
+        });
+        let no_login = leaked(CalendarSnapshot { status: CalStatus::NeedsLogin, ..snapshot.clone() });
+        let pc_band = leaked(CalendarSnapshot {
+            events: vec![pc("h", "Arisan keluarga", EventTime::AllDay(today), EventTime::AllDay(today + chrono::Days::new(1)))],
+            ..snapshot.clone()
         });
         let media = leaked(MediaInfo {
             title: "Senja di Kemang".into(),
@@ -9978,6 +9989,8 @@ mod tests {
             ("calendar month", Page::Calendar, Box::new(move |f: &mut Frame| f.calendar = snapshot)),
             ("calendar day", Page::Calendar, Box::new(move |f: &mut Frame| { f.calendar = snapshot; f.cal_view = CalView::Day; })),
             ("calendar week", Page::Calendar, Box::new(move |f: &mut Frame| { f.calendar = snapshot; f.cal_view = CalView::Week; })),
+            ("calendar day pc band", Page::Calendar, Box::new(move |f: &mut Frame| { f.calendar = pc_band; f.cal_view = CalView::Day; })),
+            ("calendar no login", Page::Calendar, Box::new(move |f: &mut Frame| f.calendar = no_login)),
             ("pomodoro running", Page::Pomodoro, Box::new(move |f: &mut Frame| f.pomodoro = running)),
             ("pomodoro paused", Page::Pomodoro, Box::new(move |f: &mut Frame| f.pomodoro = paused)),
             ("reminders", Page::Reminders, Box::new(move |f: &mut Frame| f.reminders = reminders)),
@@ -10263,6 +10276,106 @@ mod tests {
             painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
         });
         (r, px)
+    }
+
+    #[test]
+    fn a_pc_event_carries_the_icon_only_beside_google() {
+        use crate::calendar::{CalEvent, CalStatus, EventTime, LOCAL_CALENDAR};
+        use chrono::TimeZone;
+        let today = NaiveDate::from_ymd_opt(2026, 11, 14).unwrap();
+        let at = |h: u32| {
+            let t = today.and_hms_opt(h, 0, 0).unwrap();
+            EventTime::At(Local.from_local_datetime(&t).earliest().unwrap())
+        };
+        let whole_day = (EventTime::AllDay(today), EventTime::AllDay(today + chrono::Days::new(1)));
+        let paint = |view, (start, end): &(EventTime, EventTime), calendar_id: &str, status| {
+            let event = CalEvent {
+                id: "e".into(),
+                calendar_id: calendar_id.into(),
+                title: "Servis motor".into(),
+                start: start.clone(),
+                end: end.clone(),
+                description: String::new(),
+                color: None,
+                editable: true,
+            };
+            let calendar = leaked(CalendarSnapshot {
+                events: vec![event],
+                ..CalendarSnapshot::empty(status, today)
+            });
+            let (r, px) = see_through_panel_paint(Page::Calendar, 1.0, &|f| {
+                f.calendar = calendar;
+                f.cal_view = view;
+            });
+            (r, px, &calendar.events)
+        };
+        let icons = |r: &Renderer| r.text_log.borrow().iter().filter(|t| t.3).count();
+        for view in [CalView::Day, CalView::Week, CalView::Month] {
+            for when in [(at(16), at(17)), whole_day.clone()] {
+                let (google, google_px, _) = paint(view, &when, "a", CalStatus::Ok);
+                let (pc, pc_px, _) = paint(view, &when, LOCAL_CALENDAR, CalStatus::Ok);
+                let (alone, ..) = paint(view, &when, LOCAL_CALENDAR, CalStatus::NeedsLogin);
+                assert_eq!(icons(&pc), icons(&google) + 1, "{view:?} {when:?}");
+                assert!(gap(&pc_px, &google_px).1 > 0, "{view:?} {when:?}");
+                assert_eq!(icons(&alone), icons(&google), "{view:?} {when:?}: no Google");
+            }
+        }
+
+        // The month list's icon, right after the time.
+        let s = shape_for(Style::Notch, panel_kind(Page::Calendar, false, false, false));
+        let inked = |status| {
+            let (r, px, events) = paint(CalView::Month, &(at(16), at(17)), LOCAL_CALENDAR, status);
+            let l = crate::ui::panel_layout::calendar_layout(
+                s, CalView::Month, today, today, events, &status, 0, false, 0.0, None,
+            );
+            let row = l.rows[0].1;
+            let line = Rect { x: row.x + 12.0, y: row.y + 16.0, w: row.w - 12.0, h: 14.0 };
+            let log = r.text_log.borrow();
+            let time = log.iter().find(|t| !t.3 && t.0.x >= line.x && t.0.y >= line.y - 1.0);
+            let time = time.expect("the time").0;
+            let m = panel::mark_rect(time.right(), line);
+            assert_eq!((m.x, m.w, m.h), (time.right() + 5.0, 11.0, 11.0));
+            let ground = rgb_at(&px, 1.0, m.x, m.y);
+            let (x0, y0) = (m.x.ceil() as usize, m.y.ceil() as usize);
+            (y0..y0 + 10).any(|y| (x0..x0 + 10).any(|x| rgb_at(&px, 1.0, x as f32, y as f32) != ground))
+        };
+        assert!(inked(CalStatus::Ok));
+        assert!(!inked(CalStatus::NeedsLogin));
+    }
+
+    #[test]
+    fn a_narrow_day_block_keeps_its_title_over_the_icon() {
+        use crate::calendar::{CalEvent, CalStatus, EventTime, LOCAL_CALENDAR};
+        use chrono::TimeZone;
+        let today = NaiveDate::from_ymd_opt(2026, 11, 14).unwrap();
+        let at = |h: u32| {
+            let t = today.and_hms_opt(h, 0, 0).unwrap();
+            EventTime::At(Local.from_local_datetime(&t).earliest().unwrap())
+        };
+        // `n` events at the same hour, so they share the width in lanes.
+        let icons = |n: usize, calendar_id: &str| {
+            let event = |i: usize| CalEvent {
+                id: format!("e{i}"),
+                calendar_id: calendar_id.into(),
+                title: "Servis motor".into(),
+                start: at(10),
+                end: at(11),
+                description: String::new(),
+                color: None,
+                editable: true,
+            };
+            let calendar = leaked(CalendarSnapshot {
+                events: (0..n).map(event).collect(),
+                ..CalendarSnapshot::empty(CalStatus::Ok, today)
+            });
+            let (r, _) = see_through_panel_paint(Page::Calendar, 1.0, &|f| {
+                f.calendar = calendar;
+                f.cal_view = CalView::Day;
+            });
+            r.text_log.borrow().iter().filter(|t| t.3).count()
+        };
+        assert_eq!(icons(2, LOCAL_CALENDAR), icons(2, "a") + 2, "wide lanes");
+        assert_eq!(icons(100, LOCAL_CALENDAR), icons(100, "a"), "44 dip lanes");
     }
 
     /// `px` (premultiplied) laid over a flat `rgb` backdrop.

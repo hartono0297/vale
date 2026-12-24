@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kalender: acara tanpa login Google</title>
+<!--fonts:start-->
+<style>
+  @font-face { font-family: 'Vale DM Sans'; font-weight: 400; src: url('../../assets/fonts/DMSans-400.ttf'); }
+  @font-face { font-family: 'Vale DM Sans'; font-weight: 500; src: url('../../assets/fonts/DMSans-500.ttf'); }
+  @font-face { font-family: 'Vale DM Sans'; font-weight: 600; src: url('../../assets/fonts/DMSans-600.ttf'); }
+  body { padding: 24px; }
+</style>
+<!--fonts:end-->
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--background, #ffffff);
+    color: var(--foreground, #171717);
+    font: 14px/1.55 var(--font-sans, 'Segoe UI', system-ui, sans-serif);
+  }
+  button, select, label[for] { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  h1 { font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 6px; }
+  h2 { font-size: 16px; line-height: 1.3; font-weight: 600; margin: 0 0 4px; }
+  p { margin: 0 0 8px; max-width: 72ch; }
+  section { margin-top: 32px; }
+  .muted { color: var(--muted-foreground, #5c5c5c); }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 14px 0; }
+  .ctl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ctl-label { font-size: 12.5px; color: var(--muted-foreground, #5c5c5c); margin-right: 2px; }
+  .opt {
+    font: inherit; font-size: 12.5px; line-height: 1; min-height: 32px; padding: 0 12px;
+    border: 1px solid var(--border, #d4d4d4); border-radius: 6px;
+    background: var(--background, #ffffff); color: var(--foreground, #171717);
+  }
+  .opt:hover { background: var(--accent, #f0f0f0); color: var(--accent-foreground, #171717); }
+  .opt:active { transform: translateY(1px); }
+  .opt[aria-pressed="true"] { background: var(--primary, #171717); color: var(--primary-foreground, #ffffff); border-color: var(--primary, #171717); }
+  .opt:focus-visible { outline: 2px solid var(--ring, #2563eb); outline-offset: 2px; }
+  @media (pointer: coarse) { .opt { min-height: 44px; } }
+
+  .status { min-height: 1.55em; margin: 12px 0 0; font-size: 13.5px; }
+
+  .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(268px, 1fr)); gap: 20px 16px; margin-top: 14px; }
+  .choice { display: flex; flex-direction: column; min-width: 0; }
+  .choice h3 { font-size: 14px; font-weight: 600; margin: 10px 0 2px; }
+  .choice p { font-size: 13px; margin: 0 0 10px; }
+  .choice .opt { align-self: flex-start; margin-top: auto; }
+
+  /* ---------- Vale, 1 CSS px = 1 dip, Espresso palette ---------- */
+  .desk, .snip {
+    --v-surface: #17120F; --v-raised: #241D18; --v-raised-hi: #3A2F27; --v-track: #332A23; --v-column: #1E1814;
+    --v-text: #F4EDE4; --v-secondary: #A89A8B; --v-accent: #E2683C; --v-dim: #4A3E35; --v-sage: #9DB59A;
+    font-family: 'Vale DM Sans', 'DM Sans', 'Segoe UI', sans-serif; color: var(--v-text);
+    line-height: 1.3; -webkit-font-smoothing: antialiased;
+  }
+  .desk { border-radius: 10px; padding: 24px; overflow: hidden; background: linear-gradient(160deg, #56616a, #39424a 60%, #2b3238); }
+  .fit { position: relative; margin: 0 auto; }
+  .scale { position: absolute; left: 0; top: 0; width: 560px; transform-origin: 0 0; }
+  .vale { position: relative; width: 560px; height: 290px; border-radius: 30px; overflow: hidden; background: var(--v-surface); }
+  .snip { background: var(--v-surface); border-radius: 14px; padding: 16px; height: 262px; }
+  .snip .side { position: relative; width: 236px; height: 230px; margin: 0 auto; }
+
+  .desk button, .desk input, .desk textarea, .desk select { font-family: inherit; }
+  .b { all: unset; box-sizing: border-box; cursor: pointer; }
+  .b:focus-visible, .chip:focus-visible { outline: 2px solid var(--v-text); outline-offset: 1px; }
+  .vale .b { position: absolute; }
+  .abs { position: absolute; }
+  .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .title { left: 20px; top: 14px; height: 22px; line-height: 22px; font-size: 20px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; display: flex; align-items: center; }
+  .title .b { position: static; width: 22px; height: 22px; display: grid; place-items: center; color: var(--v-secondary); border-radius: 6px; }
+  .title .b:first-of-type { margin-left: 8px; }
+  .title .b:hover { color: var(--v-text); }
+  .seg { right: 20px; top: 14px; display: flex; height: 22px; padding: 0 2px; border-radius: 10px; background: var(--v-raised); }
+  .seg .b { position: static; width: 50px; height: 18px; margin-top: 2px; border-radius: 8px; text-align: center; font-size: 10.5px; line-height: 18px; color: var(--v-secondary); }
+  .seg .b:hover { color: var(--v-text); }
+  .seg .b[aria-pressed="true"] { background: var(--v-raised-hi); color: var(--v-text); }
+  .wd { width: 36px; height: 16px; text-align: center; font-size: 9.5px; color: var(--v-secondary); }
+  .vale .day { width: 36px; height: 30px; font-size: 12px; text-align: center; line-height: 26px; }
+  .day span { display: block; width: 26px; height: 26px; margin: 0 auto; border-radius: 50%; }
+  .day.out { color: var(--v-dim); }
+  .day:hover span { background: var(--v-raised); }
+  .day.sel span { box-shadow: inset 0 0 0 1px var(--v-accent); }
+  .day.today span { background: var(--v-accent); color: var(--v-surface); font-weight: 600; }
+  .day i { position: absolute; left: 16.5px; bottom: 1px; width: 3px; height: 3px; border-radius: 50%; background: var(--v-sage); }
+  .rule { width: 1px; background: var(--v-track); }
+  .cap { font-size: 10.5px; color: var(--v-secondary); height: 18px; line-height: 16px; }
+
+  .side .b { position: absolute; }
+  .ev { left: 0; width: 100%; height: 38px; border-radius: 6px; }
+  .ev .bar { position: absolute; left: 0; top: 2px; width: 3px; height: 28px; border-radius: 1.5px; background: var(--c); }
+  .hollow .bar { background: none; box-shadow: inset 0 0 0 1px var(--c); width: 5px; border-radius: 2.5px; }
+  .ev .t { position: absolute; left: 12px; right: 0; top: 0; font-size: 12px; font-weight: 500; line-height: 17px; }
+  .ev .w { position: absolute; left: 12px; right: 0; top: 16px; font-size: 10.5px; line-height: 14px; color: var(--v-secondary); display: flex; align-items: center; gap: 5px; }
+  .ev:hover .t { color: #fff; }
+  .pc { width: 11px; height: 11px; flex: none; display: block; }
+  .more { font-size: 10.5px; color: var(--v-secondary); line-height: 20px; border-radius: 6px; }
+  .more:hover, .gtext:hover { color: var(--v-text); }
+  .add { height: 22px; line-height: 22px; font-size: 11px; color: var(--v-accent); display: flex; align-items: center; gap: 7px; border-radius: 6px; padding-right: 6px; }
+  .add svg { width: 13px; height: 13px; }
+  .add:hover { color: #F08A63; }
+  .gbtn { width: 180px; height: 26px; line-height: 26px; border-radius: 10px; background: var(--v-accent); color: var(--v-surface); font-size: 12px; text-align: center; }
+  .gbtn:hover { background: #F08A63; }
+  .gtext { height: 22px; line-height: 22px; font-size: 11px; color: var(--v-secondary); border-radius: 6px; text-decoration: underline; text-decoration-color: var(--v-dim); text-underline-offset: 3px; }
+
+  .col { background: var(--v-column); border-radius: 10px; }
+  .col .n { position: absolute; left: 0; right: 0; text-align: center; }
+  .wchip { border-radius: 7px; background: var(--v-raised); font-size: 9.5px; line-height: 13px; }
+  .wchip .bar { position: absolute; left: 1px; top: 3px; bottom: 3px; width: 2.5px; border-radius: 1.25px; background: var(--c); }
+  .wchip.hollow .bar { width: 4px; background: none; box-shadow: inset 0 0 0 1px var(--c); border-radius: 2px; }
+  .wchip.band { background: color-mix(in srgb, var(--c) 24%, transparent); }
+  .wchip .in { position: absolute; left: 7px; right: 3px; top: 3px; }
+  .wchip .w { color: var(--v-secondary); display: flex; align-items: center; gap: 3px; font-size: 9px; line-height: 11px; }
+  .wchip .pc { width: 9px; height: 9px; }
+  .hour { font-size: 9.5px; color: var(--v-secondary); line-height: 12px; }
+  .hline { height: 1px; background: var(--v-track); }
+  .block { border-radius: 6px; background: color-mix(in srgb, var(--c) 22%, transparent); color: color-mix(in srgb, var(--c) 45%, var(--v-text)); font-size: 11px; padding: 0 9px; display: flex; align-items: center; gap: 6px; }
+  .block.hollow { background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 70%, transparent); }
+  .now { height: 1.5px; background: var(--v-accent); }
+
+  /* editor */
+  .ed { width: 400px; margin: 8px auto 0; background: #1E1814; border: 1px solid rgba(244,237,228,.09); border-radius: 12px; font-size: 12px; box-shadow: 0 14px 30px rgba(0,0,0,.3); }
+  .ed .hd { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px 6px; }
+  .ed .hd b { font-size: 21px; font-weight: 600; letter-spacing: -.02em; }
+  .ed .x { width: 26px; height: 26px; border-radius: 50%; background: #33291F; display: grid; place-items: center; color: var(--v-secondary); }
+  .ed .x:hover { color: var(--v-text); }
+  .ed .x svg { width: 12px; height: 12px; }
+  .bd { padding: 0 18px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .bd input[type=text] { width: 100%; height: 42px; border: 0; border-bottom: 1.5px solid rgba(244,237,228,.16); background: none; color: var(--v-text); font-size: 17px; font-weight: 500; padding: 0; }
+  .bd input[type=text]:focus { outline: none; border-color: var(--v-accent); }
+  .bd ::placeholder { color: var(--v-secondary); font-weight: 400; opacity: 1; }
+  .r { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+  .r > svg { width: 17px; height: 17px; margin-right: 1px; color: var(--v-secondary); flex: none; }
+  .r[hidden] { display: none; }
+  .chip { appearance: none; height: 30px; padding: 0 11px; border-radius: 10px; border: 1px solid rgba(244,237,228,.12); background: #2C241D; color: var(--v-text); font-size: 12px; }
+  .chip:hover { background: #33291F; }
+  .push { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--v-secondary); font-size: 11px; cursor: pointer; }
+  .tog { appearance: none; margin: 0; width: 32px; height: 18px; border-radius: 9px; border: 1.5px solid var(--v-secondary); position: relative; cursor: pointer; }
+  .tog::after { content: ""; position: absolute; left: 2px; top: 1.5px; width: 12px; height: 12px; border-radius: 50%; background: var(--v-secondary); }
+  .tog:checked { background: var(--v-accent); border-color: var(--v-accent); }
+  .tog:checked::after { left: 15px; background: #17120F; }
+  .tog:focus-visible { outline: 2px solid var(--v-text); outline-offset: 2px; }
+  .pills { display: flex; gap: 6px; margin-left: 26px; }
+  .pills .b { height: 22px; line-height: 20px; padding: 0 10px; border-radius: 11px; border: 1px solid rgba(244,237,228,.12); color: var(--v-secondary); font-size: 10.5px; }
+  .pills .b:hover { color: var(--v-text); }
+  .pills .b[aria-pressed="true"] { background: rgba(226,104,60,.16); border-color: transparent; color: #F08A63; }
+  .segm { display: flex; padding: 2px; border: 1px solid rgba(244,237,228,.12); border-radius: 10px; background: #2C241D; }
+  .segm .b { height: 22px; line-height: 22px; padding: 0 11px; border-radius: 7px; font-size: 11px; color: var(--v-secondary); }
+  .segm .b:hover { color: var(--v-text); }
+  .segm .b[aria-pressed="true"] { background: #4A3C31; color: var(--v-text); font-weight: 500; }
+  .bd textarea { flex: 1; height: 62px; resize: none; border-radius: 12px; border: 1px solid rgba(244,237,228,.12); background: #2C241D; color: var(--v-text); padding: 9px 11px; font-size: 11.5px; }
+  .bd textarea:focus { outline: none; border-color: var(--v-accent); }
+  .err { color: #FF8A73; font-size: 10.5px; margin: -6px 0 0 26px; }
+  .err[hidden] { display: none; }
+  .ft { display: flex; align-items: center; gap: 8px; padding: 12px 18px 15px; border-top: 1px solid rgba(244,237,228,.09); font-size: 10.5px; color: var(--v-secondary); }
+  .ft .who { flex: 1; display: flex; align-items: center; gap: 6px; }
+  .ft .who i { width: 8px; height: 8px; border-radius: 50%; background: var(--v-sage); }
+  .btn { height: 29px; line-height: 29px; padding: 0 14px; border-radius: 14.5px; background: #33291F; color: var(--v-text); font-size: 11.5px; }
+  .btn:hover { background: #40352A; }
+  .btn.pri { background: var(--v-accent); color: #17120F; font-weight: 500; }
+  .btn.pri:hover { background: #F08A63; }
+  .btn.dng { background: none; color: #FF8A73; padding: 0 10px 0 0; }
+  .btn.dng:hover { color: #FFB3A3; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Kalender: acara tanpa login Google</h1>
+  <p class="muted">Mockup yang bisa dicoba. Acaranya contoh, dan "hari ini" dibuat tetap Rabu, 23 Desember 2026.</p>
+</header>
+<main>
+  <section aria-labelledby="coba">
+    <h2 id="coba">Coba alurnya</h2>
+    <p>Klik <b>Tambah acara</b>, isi judul, lalu Simpan. Klik acaranya lagi untuk mengubah atau menghapus.</p>
+    <div class="controls">
+      <div class="ctl" role="group" aria-label="Google"><span class="ctl-label">Google</span>
+        <button type="button" class="opt" data-set="google" data-val="no">Belum login</button>
+        <button type="button" class="opt" data-set="google" data-val="yes">Sudah login</button></div>
+      <div class="ctl" role="group" aria-label="Pengingat di form"><span class="ctl-label">Pengingat di form</span>
+        <button type="button" class="opt" data-set="remind" data-val="yes">Ada</button>
+        <button type="button" class="opt" data-set="remind" data-val="no">Tidak ada</button></div>
+    </div>
+    <div class="desk" id="desk"><div class="fit" id="fit"><div class="scale" id="scale">
+      <div class="vale" id="vale" role="group" aria-label="Panel Kalender Vale"></div>
+      <div id="edslot"></div>
+    </div></div></div>
+    <p class="status" id="status" role="status"></p>
+  </section>
+
+  <section aria-labelledby="p1">
+    <h2 id="p1">Pilihan 1: tanda acara PC saat sudah login Google</h2>
+    <p>Hanya dipakai kalau kedua jenis acara tampil bersama. Tanpa login, semua acara pasti dari PC, jadi tidak perlu tanda. Di contoh ini yang dari PC: Servis motor.</p>
+    <div class="choices" id="marks"></div>
+  </section>
+
+  <section aria-labelledby="p2">
+    <h2 id="p2">Pilihan 2: tombol Hubungkan Google saat belum login</h2>
+    <p>Sekarang tombolnya besar di atas daftar. Setelah kalender bisa dipakai tanpa Google, tombol itu tidak harus menonjol lagi.</p>
+    <div class="choices" id="conns"></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = s => document.querySelector(s);
+  const D = (d, m = 12, y = 2026) => new Date(y, m - 1, d);
+  const TODAY = D(23), NOW = 13 * 60 + 10;
+  const add = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  const same = (a, b) => +a === +b;
+  const monday = d => add(d, -((d.getDay() + 6) % 7));
+  const HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+  const hm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}.${String(m % 60).padStart(2, '0')}`;
+  const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const C = { sage: '#9DB59A', plum: '#B07A9A', ochre: '#D9A441', acc: '#E2683C' };
+  const SVG = {
+    pc: '<svg class="pc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Tersimpan di PC ini"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20.5h8M12 16v4.5"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    l: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg>',
+    r: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>',
+    x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
+    clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/></svg>',
+    bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4"/></svg>',
+    save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5M4.5 19.5h15"/></svg>',
+    note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3.5h10l4 4V20.5H5zM15 3.5v4h4M8 12h8M8 16h5"/></svg>',
+  };
+
+  let seq = 0;
+  const ev = (title, from, days, s, e, color, local, note = '', remind = 'none') =>
+    ({ id: 'e' + seq++, title, from, days, s, e, color, local, note, remind });
+  let events = [
+    ev('Pameran arsitektur Jakarta', D(22), 4, null, null, C.sage, false),
+    ev('Kopi pagi dengan tim', D(23), 1, 420, 465, C.plum, false),
+    ev('Review desain klien', D(23), 1, 600, 690, C.acc, false),
+    ev('Servis motor', D(23), 1, 960, 1020, C.acc, true, 'Bawa buku servis', '30'),
+    ev('Survey lokasi Kemang', D(24), 1, 510, 600, C.sage, false),
+    ev('Arisan keluarga', D(26), 1, null, null, C.sage, true),
+    ev('Kirim RAB', D(27), 1, 960, 1020, C.ochre, false),
+    ev('Cek progres lapangan', D(11), 1, 840, 900, C.acc, false),
+    ev('Bayar listrik kantor', D(15), 1, 540, 570, C.acc, true),
+  ];
+  const S = { google: 'no', remind: 'yes', mark: 'icon', conn: 'text', view: 'month', sel: TODAY, page: 0, ed: null };
+
+  const visible = google => events.filter(e => e.local || google === 'yes');
+  const on = (list, d) => list.filter(e => d >= e.from && d < add(e.from, e.days))
+    .sort((a, b) => (a.s ?? -1) - (b.s ?? -1));
+  const span = e => {
+    if (e.s !== null) return `${hm(e.s)} – ${hm(e.e)}`;
+    const k = d => `${d.getDate()} ${BULAN[d.getMonth()].slice(0, 3)}`;
+    return e.days > 1 ? `Seharian · ${k(e.from)} – ${k(add(e.from, e.days - 1))}` : 'Seharian';
+  };
+  const at = (x, y, w, h) => `style="left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+  const marked = (e, o) => o.google === 'yes' && e.local ? o.mark : '';
+
+  // The day's list of the month view: panel and comparison snippets share it.
+  function side(o) {
+    const list = on(visible(o.google), o.sel);
+    let h = `<div class="abs cap" style="left:0;top:0">${HARI[o.sel.getDay()]}, ${o.sel.getDate()} ${BULAN[o.sel.getMonth()]}</div>`, y = 24;
+    if (o.google === 'no' && o.conn === 'big') { h += `<button type="button" class="b gbtn" data-act="connect" style="left:0;top:${y}px">Hubungkan Google</button>`; y += 32; }
+    let k = Math.floor((226 - y - 26) / 38);
+    if (list.length > k) k = Math.floor((226 - y - 46) / 38);
+    for (const e of list.slice(0, k)) {
+      const m = marked(e, o);
+      h += `<button type="button" class="b ev ${m === 'hollow' ? 'hollow' : ''}" data-ev="${e.id}" style="top:${y}px;--c:${e.color}"><span class="bar"></span><span class="t one">${esc(e.title)}</span><span class="w one">${span(e)}${m === 'icon' ? SVG.pc : ''}</span></button>`;
+      y += 38;
+    }
+    if (list.length > k) { h += `<button type="button" class="b more" data-act="today" style="left:0;top:${y}px">+${list.length - k} lagi</button>`; y += 20; }
+    return h + foot(o, 0, y + 4);
+  }
+  function foot(o, x, y) {
+    let h = `<button type="button" class="b add" data-act="add" style="left:${x}px;top:${y}px">${SVG.plus}Tambah acara</button>`;
+    if (o.google === 'no' && o.conn === 'text') h += `<button type="button" class="b gtext" data-act="connect" style="left:${x + 122}px;top:${y}px">Hubungkan Google</button>`;
+    return h;
+  }
+
+  function month() {
+    const first = new Date(S.sel.getFullYear(), S.sel.getMonth(), 1), start = monday(first), list = visible(S.google);
+    let h = '';
+    for (let c = 0; c < 7; c++) h += `<div class="abs wd" style="left:${20 + c * 36}px;top:42px">${HARI[(c + 1) % 7].slice(0, 3)}</div>`;
+    for (let i = 0; i < 42; i++) {
+      const d = add(start, i), has = on(list, d).length, t = same(d, TODAY);
+      const cls = [d.getMonth() !== S.sel.getMonth() && 'out', t && 'today', same(d, S.sel) && 'sel'].filter(Boolean).join(' ');
+      h += `<button type="button" class="b day ${cls}" data-day="${i}" aria-label="${d.getDate()} ${BULAN[d.getMonth()]}${has ? ', ada acara' : ''}" style="left:${20 + (i % 7) * 36}px;top:${60 + Math.floor(i / 7) * 34.6}px"><span>${d.getDate()}</span>${has && !t ? '<i></i>' : ''}</button>`;
+    }
+    h += `<div class="abs rule" style="left:288px;top:42px;height:226px"></div>`;
+    return h + `<div class="abs side" style="left:304px;top:42px;width:236px;height:226px">${side(S)}</div>`;
+  }
+
+  function week() {
+    const m = monday(S.sel), list = visible(S.google), cw = (520 - 36) / 7;
+    let h = '';
+    for (let i = 0; i < 7; i++) {
+      const d = add(m, i), x = 20 + i * (cw + 6);
+      h += `<div class="abs col" ${at(x, 42, cw, 200)}"><div class="n" style="top:5px;font-size:9.5px;color:var(--v-secondary)">${HARI[d.getDay()].slice(0, 3)}</div><div class="n" style="top:17px;font-size:13px;font-weight:500${same(d, TODAY) ? ';color:var(--v-accent)' : ''}">${d.getDate()}</div></div>`;
+      let y = 78;
+      for (const e of on(list, d).slice(0, 4)) {
+        const k = marked(e, S), hh = e.s === null ? 20 : 30, pc = k === 'icon' ? SVG.pc : '';
+        h += `<button type="button" class="b wchip ${e.s === null ? 'band' : ''} ${k === 'hollow' ? 'hollow' : ''}" data-ev="${e.id}" ${at(x + 3, y, cw - 6, hh)};--c:${e.color}"><span class="bar"></span><span class="in">` +
+          (e.s === null ? `<span class="w" style="color:var(--v-text)"><span class="one">${esc(e.title)}</span>${pc}</span>` : `<span class="one" style="display:block">${esc(e.title)}</span><span class="w">${hm(e.s)}${pc}</span>`) + `</span></button>`;
+        y += hh + 3;
+      }
+    }
+    h += foot(S, 20, 246);
+    if (S.google === 'no' && S.conn === 'big') h += `<button type="button" class="b gbtn" data-act="connect" style="left:162px;top:244px">Hubungkan Google</button>`;
+    return h;
+  }
+
+  function day() {
+    const list = on(visible(S.google), S.sel), all = list.filter(e => e.s === null), timed = list.filter(e => e.s !== null);
+    let h = '', y = 42;
+    if (S.google === 'no' && S.conn === 'big') { h += `<button type="button" class="b gbtn" data-act="connect" style="left:20px;top:42px">Hubungkan Google</button>`; y += 32; }
+    if (all.length) {
+      const w = Math.min(260, (520 - (Math.min(all.length, 2) - 1) * 6) / Math.min(all.length, 2));
+      all.slice(0, 2).forEach((e, i) => {
+        const k = marked(e, S);
+        h += `<button type="button" class="b block ${k === 'hollow' ? 'hollow' : ''}" data-ev="${e.id}" ${at(20 + i * (w + 6), y, w, 22)};--c:${e.color}"><span class="one">Seharian · ${esc(e.title)}</span>${k === 'icon' ? SVG.pc : ''}</button>`;
+      });
+      y += 28;
+    }
+    const top = y + 6, n = Math.floor((236 - top) / 22);
+    let start = timed.length ? Math.max(0, Math.floor(timed[0].s / 60) - 1) : 8;
+    if (same(S.sel, TODAY) && NOW / 60 >= start + n) start = Math.floor(NOW / 60 - n / 2);
+    start = Math.min(start, 24 - n);
+    const starts = [start];
+    for (;;) {
+      const nxt = timed.find(e => !starts.some(s => e.s < (s + n) * 60 && e.e > s * 60));
+      if (!nxt) break;
+      starts.push(Math.min(Math.floor(nxt.s / 60), 24 - n));
+    }
+    const s0 = starts[S.page % starts.length], yy = m => top + (m - s0 * 60) / 60 * 22;
+    for (let i = 0; i <= n; i++) h += `<div class="abs hour" style="left:20px;top:${top + i * 22 - 6}px">${hm((s0 + i) * 60)}</div><div class="abs hline" style="left:56px;top:${top + i * 22}px;width:484px"></div>`;
+    const lanes = [], shown = timed.filter(e => e.s < (s0 + n) * 60 && e.e > s0 * 60);
+    for (const e of shown) { let l = lanes.findIndex(q => q <= e.s); if (l < 0) l = lanes.push(0) - 1; lanes[l] = e.e; e.lane = l; }
+    const lw = (478 - (lanes.length - 1) * 4) / Math.max(1, lanes.length);
+    for (const e of shown) {
+      const k = marked(e, S), a = Math.max(yy(e.s), top), b = Math.min(yy(e.e), top + n * 22);
+      h += `<button type="button" class="b block ${k === 'hollow' ? 'hollow' : ''}" data-ev="${e.id}" ${at(62 + e.lane * (lw + 4), a + 1, lw, Math.max(16, b - a - 2))};--c:${e.color}"><span class="one">${esc(e.title)} · ${hm(e.s)}</span>${k === 'icon' ? SVG.pc : ''}</button>`;
+    }
+    if (same(S.sel, TODAY) && NOW >= s0 * 60 && NOW <= (s0 + n) * 60) h += `<div class="abs now" style="left:54px;top:${yy(NOW)}px;width:486px"></div>`;
+    h += foot(S, 20, 246);
+    if (starts.length > 1) {
+      const p = S.page % starts.length, rest = timed.length - timed.filter(e => starts.slice(0, p + 1).some(s => e.s < (s + n) * 60 && e.e > s * 60)).length;
+      h += `<button type="button" class="b more" data-act="page" style="right:20px;top:246px">${rest ? `+${rest} lagi` : 'Kembali ke atas'}</button>`;
+    }
+    return h;
+  }
+
+  function titleOf() {
+    if (S.view === 'month') return `${BULAN[S.sel.getMonth()]} ${S.sel.getFullYear()}`;
+    if (S.view === 'day') return `${HARI[S.sel.getDay()]}, ${S.sel.getDate()} ${BULAN[S.sel.getMonth()]}`;
+    const a = monday(S.sel), b = add(a, 6), k = d => `${d.getDate()} ${BULAN[d.getMonth()].slice(0, 3)}`;
+    return `${k(a)} – ${k(b)}`;
+  }
+
+  function editor() {
+    const e = S.ed;
+    if (!e) return '';
+    const opts = (vals, cur) => vals.map(([v, t]) => `<option value="${v}"${String(v) === String(cur) ? ' selected' : ''}>${t}</option>`).join('');
+    const half = Array.from({ length: 48 }, (_, i) => [i * 30, hm(i * 30)]);
+    for (const v of [e.s, e.e]) if (!half.some(t => t[0] === v)) half.push([v, hm(v)]);
+    half.sort((a, b) => a[0] - b[0]);
+    const base = monday(D(1)), days = Array.from({ length: 77 }, (_, i) => add(base, i)).map(d => [+d, `${HARI[d.getDay()].slice(0, 3)}, ${d.getDate()} ${BULAN[d.getMonth()].slice(0, 3)} ${d.getFullYear()}`]);
+    if (!days.some(d => d[0] === +e.date)) days.push([+e.date, `${e.date.getDate()} ${BULAN[e.date.getMonth()].slice(0, 3)} ${e.date.getFullYear()}`]);
+    const pills = [['Hari ini', 0], ['Besok', 1], [HARI[add(TODAY, 2).getDay()], 2], ['Minggu depan', 7]];
+    const ro = e.days > 1;
+    const who = e.local ? 'Tersimpan di PC ini' : 'Google Calendar';
+    return `<form class="ed" id="ed" aria-label="${e.id ? 'Edit acara' : 'Tambah acara'}" novalidate>
+      <div class="hd"><b>${e.id ? 'Edit acara' : 'Tambah acara'}</b><button type="button" class="b x" data-act="cancel" aria-label="Tutup">${SVG.x}</button></div>
+      <div class="bd">
+        <input type="text" id="f-title" aria-label="Judul acara" placeholder="Judul acara" value="${esc(e.title)}" maxlength="80">
+        <div class="r">${SVG.cal}<select class="chip" data-f="date" aria-label="Tanggal">${opts(days, +e.date)}</select>
+          <label class="push">Sepanjang hari <input type="checkbox" class="tog" data-f="all"${e.all ? ' checked' : ''}></label></div>
+        <div class="pills">${pills.map(([t, n]) => `<button type="button" class="b" data-pill="${n}" aria-pressed="${same(e.date, add(TODAY, n))}">${t}</button>`).join('')}</div>
+        <div class="r"${e.all ? ' hidden' : ''}>${SVG.clock}<select class="chip" data-f="s" aria-label="Jam mulai">${opts(half, e.s)}</select><span class="muted" style="color:var(--v-secondary)">sampai</span><select class="chip" data-f="e" aria-label="Jam selesai">${opts(half, e.e)}</select></div>
+        <div class="err" id="f-err" role="alert"${e.err ? '' : ' hidden'}>${e.err || ''}</div>
+        ${S.remind === 'yes' && e.local ? `<div class="r">${SVG.bell}<div class="pills" style="margin:0" role="group" aria-label="Pengingat">${(e.all ? [['none', 'Tidak'], ['0', 'Hari itu 08.00'], ['30', 'Sehari sebelumnya 20.00']] : [['none', 'Tidak'], ['0', 'Saat mulai'], ['10', '10 mnt'], ['30', '30 mnt'], ['60', '1 jam']]).map(([v, t]) => `<button type="button" class="b" data-remind="${v}" aria-pressed="${e.remind === v}">${t}</button>`).join('')}</div></div>` : ''}
+        ${!e.id && S.google === 'yes' ? `<div class="r">${SVG.save}<div class="segm" role="group" aria-label="Simpan di"><button type="button" class="b" data-where="pc" aria-pressed="${e.local}">PC ini</button><button type="button" class="b" data-where="google" aria-pressed="${!e.local}">Google</button></div></div>` : ''}
+        <div class="r" style="align-items:flex-start">${SVG.note}<textarea id="f-note" aria-label="Catatan" placeholder="Tambah catatan">${esc(e.note)}</textarea></div>
+      </div>
+      <div class="ft">${e.id && e.local ? '<button type="button" class="b btn dng" data-act="delete">Hapus</button>' : ''}<span class="who"><i></i>${who}</span>
+        <button type="button" class="b btn" data-act="cancel">${ro ? 'Tutup' : 'Batal'}</button>${ro ? '' : '<button type="submit" class="b btn pri">Simpan</button>'}</div>
+    </form>`;
+  }
+
+  const MARKS = [
+    ['icon', 'Ikon PC kecil', 'Ikon komputer di sebelah jamnya. Artinya langsung terbaca. Ini yang saya sarankan.'],
+    ['hollow', 'Garis berongga', 'Garis warna acara PC tidak terisi. Lebih halus, tapi artinya harus dihafal.'],
+    ['none', 'Tanpa tanda', 'Semua acara sama. Paling bersih; asalnya baru kelihatan setelah acaranya dibuka.'],
+  ];
+  const CONNS = [
+    ['text', 'Teks kecil di bawah', 'Sebaris dengan Tambah acara. Tetap gampang ditemukan. Ini yang saya sarankan.'],
+    ['big', 'Tombol besar', 'Seperti sekarang. Paling menonjol, dan memakan tempat satu acara.'],
+    ['off', 'Tidak ada di kalender', 'Google hanya dihubungkan lewat Pengaturan, bagian Integrasi.'],
+  ];
+
+  function draw(focus) {
+    $('#vale').innerHTML = `<div class="abs title">${titleOf()}<button type="button" class="b" data-act="prev" aria-label="Sebelumnya">${SVG.l}</button><button type="button" class="b" data-act="next" aria-label="Berikutnya">${SVG.r}</button></div>
+      <div class="abs seg">${[['day', 'Hari'], ['week', 'Minggu'], ['month', 'Bulan']].map(([v, t]) => `<button type="button" class="b" data-view="${v}" aria-pressed="${S.view === v}">${t}</button>`).join('')}</div>` + { month, week, day }[S.view]();
+    $('#edslot').innerHTML = editor();
+    document.querySelectorAll('[data-set]').forEach(b => b.setAttribute('aria-pressed', S[b.dataset.set] === b.dataset.val));
+    // Snippets show the same list, but are pictures: only the button under them acts.
+    const cards = (key, rows, o) => rows.map(([v, t, d]) => `<div class="choice"><div class="snip" aria-hidden="true" inert><div class="side">${side({ sel: TODAY, mark: 'icon', conn: 'text', ...o, [key]: v })}</div></div><h3>${t}</h3><p>${d}</p><button type="button" class="opt" data-set="${key}" data-val="${v}" aria-pressed="${S[key] === v}">${S[key] === v ? 'Dipakai di panel atas' : 'Pakai di panel atas'}</button></div>`).join('');
+    $('#marks').innerHTML = cards('mark', MARKS, { google: 'yes' });
+    $('#conns').innerHTML = cards('conn', CONNS, { google: 'no' });
+    fitDesk();
+    if (focus) $(focus)?.focus({ preventScroll: true });
+  }
+  function fitDesk() {
+    const room = $('#desk').clientWidth - 48, k = Math.min(1, room / 560);
+    $('#scale').style.transform = `scale(${k})`;
+    $('#fit').style.width = 560 * k + 'px';
+    $('#fit').style.height = $('#scale').offsetHeight * k + 'px';
+  }
+  const say = t => { $('#status').textContent = t; };
+  const keep = () => { if (S.ed) { S.ed.title = $('#f-title').value; S.ed.note = $('#f-note').value; } };
+  const open = e => {
+    S.ed = e ? { id: e.id, title: e.title, date: e.from, days: e.days, all: e.s === null, s: e.s ?? 540, e: e.e ?? 600, note: e.note, remind: e.remind, local: e.local }
+      : { id: null, title: '', date: S.sel, days: 1, all: false, s: 540, e: 600, note: '', remind: '10', local: S.google === 'no' };
+    draw('#f-title');
+  };
+  const close = msg => { S.ed = null; draw('#vale .add'); if (msg) say(msg); };
+
+  document.addEventListener('click', ev => {
+    const b = ev.target.closest('button');
+    if (!b) return;
+    const d = b.dataset;
+    if (d.set) {
+      keep();
+      S[d.set] = d.val;
+      if (d.set === 'mark') S.google = 'yes';
+      if (d.set === 'conn') S.google = 'no';
+      if (d.set === 'google' && S.ed && (d.val === 'no') && !S.ed.local) S.ed = null;
+      S.page = 0;
+      const y = b.getBoundingClientRect().top, sel = `[data-set="${d.set}"][data-val="${d.val}"]`;
+      draw(sel);
+      window.scrollBy(0, $(sel).getBoundingClientRect().top - y);
+      say(S.google === 'yes' ? 'Sudah login: acara Google dan acara PC tampil bersama.' : 'Belum login: hanya acara yang tersimpan di PC.');
+    } else if (d.day) { S.sel = add(monday(new Date(S.sel.getFullYear(), S.sel.getMonth(), 1)), +d.day); draw(); $('#vale .day.sel')?.focus({ preventScroll: true }); }
+    else if (d.view) { S.view = d.view; S.page = 0; draw(`[data-view="${d.view}"]`); }
+    else if (d.ev) open(events.find(e => e.id === d.ev));
+    else if (d.pill) { keep(); S.ed.date = add(TODAY, +d.pill); draw(`[data-pill="${d.pill}"]`); }
+    else if (d.remind) { keep(); S.ed.remind = d.remind; draw(`[data-remind="${d.remind}"]`); }
+    else if (d.where) { keep(); S.ed.local = d.where === 'pc'; draw(`[data-where="${d.where}"]`); }
+    else if (d.act === 'add') open(null);
+    else if (d.act === 'cancel') close();
+    else if (d.act === 'today') { S.view = 'day'; draw(); }
+    else if (d.act === 'page') { S.page++; draw('[data-act="page"]'); }
+    else if (d.act === 'delete') { const t = S.ed.title; events = events.filter(e => e.id !== S.ed.id); close(`"${t}" dihapus dari PC.`); }
+    else if (d.act === 'connect') { S.google = 'yes'; draw('#vale .add'); say('Di Vale, ini membuka login Google di browser. Setelah berhasil, acara Google muncul di samping acara PC.'); }
+    else if (d.act === 'prev' || d.act === 'next') {
+      const n = d.act === 'next' ? 1 : -1;
+      S.sel = S.view === 'month' ? new Date(S.sel.getFullYear(), S.sel.getMonth() + n, 1) : add(S.sel, S.view === 'week' ? 7 * n : n);
+      S.page = 0; draw(`[data-act="${d.act}"]`);
+    }
+  });
+  document.addEventListener('change', ev => {
+    const f = ev.target.dataset.f, v = ev.target.value;
+    if (!f) return;
+    keep();
+    const e = S.ed;
+    if (f === 'all') { e.all = ev.target.checked; e.remind = e.all ? 'none' : '10'; }
+    else if (f === 'date') e.date = new Date(+v);
+    else if (f === 's') { const len = e.e - e.s; e.s = +v; if (len > 0) e.e = Math.min(e.s + len, 1410); }
+    else if (f === 'e') e.e = +v;
+    e.err = '';
+    draw(`[data-f="${f}"]`);
+  });
+  document.addEventListener('submit', ev => {
+    ev.preventDefault();
+    keep();
+    const e = S.ed;
+    e.title = e.title.trim();
+    e.err = !e.title ? 'Judul wajib diisi' : !e.all && e.e <= e.s ? 'Jam selesai harus setelah jam mulai' : '';
+    if (e.err) { draw(e.title ? '[data-f="e"]' : '#f-title'); return; }
+    const old = events.find(x => x.id === e.id);
+    const saved = { id: e.id || 'e' + seq++, title: e.title, from: e.date, days: 1, s: e.all ? null : e.s, e: e.all ? null : e.e, color: old ? old.color : e.all ? C.sage : C.acc, local: e.local, note: e.note, remind: e.remind };
+    events = old ? events.map(x => x.id === e.id ? saved : x) : [...events, saved];
+    S.sel = e.date;
+    close(`"${e.title}" tersimpan ${e.local ? 'di PC ini' : 'di Google'}.`);
+  });
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && S.ed) close(); });
+  new ResizeObserver(fitDesk).observe($('#desk'));
+  draw();
+})();
+</script>
+</body>
+</html>

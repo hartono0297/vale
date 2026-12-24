@@ -150,6 +150,10 @@ keys! {
     RemindersUnreadable => "reminders.json tidak terbaca", "Can't read reminders.json";
     RemindersUnreadableBody => "Disimpan sebagai reminders.json.bak saat menyimpan berikutnya",
         "Will be saved as reminders.json.bak on the next save";
+    LocalEventsSaveFailed => "Gagal simpan acara di PC", "Couldn't save the events on this PC";
+    LocalEventsUnreadable => "calendar-local.json tidak terbaca", "Can't read calendar-local.json";
+    LocalEventsUnreadableBody => "Disimpan sebagai calendar-local.json.bak saat menyimpan berikutnya",
+        "Will be saved as calendar-local.json.bak on the next save";
     ConfigInvalid => "config.json tidak valid", "config.json is invalid";
     ConfigNotCopied => "Tidak bisa disalin — cek lagi isinya",
         "Couldn't copy it — check its contents";
@@ -184,10 +188,11 @@ keys! {
     SaveFailed => "Gagal simpan", "Couldn't save";
     ReasonNotConfigured => "Google belum diatur", "Google isn't set up";
     ReasonNeedsLogin => "hubungkan Google dulu", "connect Google first";
-    ReasonReconnect => "hubungkan ulang Google", "reconnect Google";
+    ReasonReconnect => "masuk Google lagi", "reconnect Google";
     ReasonScopes => "izin Google belum lengkap", "Google permissions incomplete";
     ReasonOffline => "tidak ada koneksi", "no connection";
     ReasonSyncStopped => "sinkron kalender berhenti", "calendar sync stopped";
+    ReasonDisk => "cek disk", "check the disk";
     OauthConnected => "Berhasil terhubung. Kembali ke island ya.",
         "Connected. You can go back to the island.";
     OauthCancelled => "Login dibatalkan — tekan Masuk dengan Google di island untuk mencoba lagi.",
@@ -209,7 +214,7 @@ keys! {
     BackToTop => "Kembali ke atas", "Back to top";
     AddEvent => "Tambah acara", "Add event";
     ConnectGoogle => "Hubungkan Google", "Connect Google";
-    ReconnectGoogle => "Hubungkan ulang Google", "Reconnect Google";
+    ReconnectGoogle => "Masuk Google lagi", "Reconnect Google";
     AllDay => "Seharian", "All day";
 
     // Pomodoro page and compact view.
@@ -426,6 +431,16 @@ keys! {
     TypeTime => "Ketik jam", "Type a time";
     AllDayToggle => "Sepanjang hari", "All day";
     SavedOnThisComputer => "Disimpan di komputer ini", "Saved on this computer";
+    // The event editor: where a new event is saved, and when it reminds.
+    PlaceThisPc => "PC ini", "This PC";
+    PlaceGoogle => "Google", "Google";
+    RemindNone => "Tidak", "None";
+    RemindAtStart => "Saat mulai", "At start";
+    RemindMin10 => "10 mnt", "10 min";
+    RemindMin30 => "30 mnt", "30 min";
+    RemindHour1 => "1 jam", "1 hour";
+    RemindMorning => "Hari itu 08.00", "That day 08:00";
+    RemindEveningBefore => "Sehari sebelumnya 20.00", "Day before 20:00";
     // The reminder's time list, beside 08:00, 12:00, 17:00 and 20:00.
     PeriodMorning => "pagi", "morning";
     PeriodNoon => "siang", "noon";
@@ -1684,7 +1699,7 @@ keys! {
     TipPcAudioUnmute => "Nyalakan suara PC", "Unmute PC audio";
     TipSettings => "Pengaturan", "Settings";
     TipSettingsAbout => "Buka jendela Pengaturan Vale.", "Opens Vale's Settings.";
-    TipPageCalendar => "Acara Google Calendar per hari, minggu, atau bulan.", "Your Google Calendar by day, week or month.";
+    TipPageCalendar => "Acara per hari, minggu, atau bulan, dari PC ini dan Google Calendar.", "Your events by day, week or month, from this PC and Google Calendar.";
     TipPagePomodoro => "Timer fokus dan istirahat.", "Focus and break timer.";
     TipPageRecord => "Rekam audio atau layar; rekaman terakhir dan transkripnya.", "Record audio or the screen; recent recordings and their transcripts.";
     TipPageReminders => "Pengingat dengan jam.", "Reminders with a time.";
@@ -3448,6 +3463,11 @@ pub fn save_failed_because(lang: Lang, reason: &str) -> String {
     format!("{}: {reason}", text(lang, Key::SaveFailed))
 }
 
+/// "Mulai {when}": the body of a PC event's reminder.
+pub fn event_starts(lang: Lang, when: &str) -> String {
+    format!("{} {when}", pick(lang, "Mulai", "Starts"))
+}
+
 /// "Google menolak ({message})".
 pub fn google_refused(lang: Lang, message: &str) -> String {
     format!("{} ({message})", text(lang, Key::GoogleRefused))
@@ -4977,6 +4997,7 @@ mod tests {
                 clip_text_meta(lang, crate::clipboard::ClipKind::Link, 42),
                 clip_preview_size(1280, 720),
                 save_failed_because(lang, text(lang, Key::ReasonOffline)),
+                event_starts(lang, "15.00"),
                 google_refused(lang, "403"),
                 unreadable_reply(lang, 200),
                 not_valid_json(lang, path, "EOF"),
@@ -5646,6 +5667,13 @@ mod tests {
         assert_eq!(text(Lang::Id, Key::AddEvent), "Tambah acara");
         assert_eq!(text(Lang::En, Key::AddEvent), "Add event");
         assert_eq!(text(Lang::En, Key::ReconnectGoogle), "Reconnect Google");
+    }
+
+    #[test]
+    fn local_event_texts() {
+        assert_eq!(event_starts(Lang::Id, "15.00"), "Mulai 15.00");
+        assert_eq!(event_starts(Lang::En, "15:00"), "Starts 15:00");
+        assert_eq!(text(Lang::Id, Key::ReconnectGoogle), "Masuk Google lagi");
     }
 
     #[test]

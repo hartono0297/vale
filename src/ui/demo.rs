@@ -350,7 +350,7 @@ use super::play::trigger::Story;
 use super::robot::{Expr, EyesPose, GRID, Motion, PAW_LIFT, Pose};
 use super::shelf_motion::{SHELF_ENTER_MS, SHELF_MOVE_MS, SHELF_STAGGER_MS, ShelfMotion};
 use super::window::IslandWindow;
-use crate::calendar::{CalEvent, CalStatus, CalendarSnapshot, EventTime};
+use crate::calendar::{CalEvent, CalStatus, CalendarSnapshot, EventTime, LOCAL_CALENDAR};
 use crate::clean::{self, AdminOutcome, CatSize, CleanCat, CleanMode, CleanReport, ScanResult};
 use crate::cli::{self, Output, Shell};
 use crate::cli_folders::{FolderList, ListKind};
@@ -3506,10 +3506,13 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 View0::Panel(page) => page,
                 _ => Page::Calendar,
             };
-            let snapshot = CalendarSnapshot {
+            let mut snapshot = CalendarSnapshot {
                 status: scene.status,
                 ..calendar.clone()
             };
+            if scene.status == CalStatus::NeedsLogin {
+                snapshot.events.retain(CalEvent::is_local);
+            }
             let cli = demo_cli(scene.cli, now);
             let notes: &[Note] = match scene.notes {
                 30 => &notes30,
@@ -5403,7 +5406,8 @@ fn local(d: NaiveDate, h: u32, m: u32) -> EventTime {
 /// design), a coffee at 07.00 and a render from 22.00 past midnight: they
 /// never fit one window, so the day view always has a second page ("+N
 /// lagi", then "Kembali ke atas"). The rest of the week has an event most
-/// days, one of them with a very long title.
+/// days, one of them with a very long title. Two are kept on this PC: the
+/// only ones left in a scene without a login.
 fn demo_calendar(today: NaiveDate, p: &Palette) -> CalendarSnapshot {
     let day = |n: i64| {
         if n >= 0 {
@@ -5421,6 +5425,10 @@ fn demo_calendar(today: NaiveDate, p: &Palette) -> CalendarSnapshot {
         description: String::new(),
         color,
         editable: true,
+    };
+    let pc = |id: &str, title: &str, start, end| CalEvent {
+        calendar_id: LOCAL_CALENDAR.into(),
+        ..ev(id, title, start, end, None)
     };
     // Keeps the review on today and the meeting before midnight.
     let h = Local::now().hour().clamp(3, 20);
@@ -5515,6 +5523,18 @@ fn demo_calendar(today: NaiveDate, p: &Palette) -> CalendarSnapshot {
             local(day(-12), 14, 0),
             local(day(-12), 15, 0),
             None,
+        ),
+        pc(
+            "servis",
+            "Servis motor",
+            local(today, 16, 0),
+            local(today, 17, 0),
+        ),
+        pc(
+            "arisan",
+            "Arisan keluarga",
+            EventTime::AllDay(day(3)),
+            EventTime::AllDay(day(4)),
         ),
     ];
     CalendarSnapshot {

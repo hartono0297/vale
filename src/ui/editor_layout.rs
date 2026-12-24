@@ -8,6 +8,7 @@ use chrono::{Days, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Week
 
 use super::geometry::Rect;
 use super::icons::Icon;
+use crate::calendar::Remind;
 use crate::reminders::Repeat;
 
 /// Window width of every editor.
@@ -39,8 +40,9 @@ pub const ROW_ICON: f32 = 17.0;
 const FIELD_X: f32 = PAD_X + ICON_COL + 8.0;
 const TOGGLE_W: f32 = 32.0;
 const TOGGLE_H: f32 = 18.0;
-/// The reminder's repeat track (`.seg`): 28 high, segments 22 high inside
-/// its 1 px border and 2 px padding, each its text plus 11 a side.
+/// The segment tracks (`.seg`: the reminder's repeat, the event's place): 28
+/// high, segments 22 high inside their 1 px border and 2 px padding, each its
+/// text plus 11 a side.
 const SEG_H: f32 = 28.0;
 const SEG_PAD: f32 = 3.0;
 const SEG_TEXT_PAD: f32 = 11.0;
@@ -55,7 +57,7 @@ const PILL_PAD: f32 = 22.0;
 const CLOCK_GAP: f32 = 6.0;
 /// The gap between a row icon and its chip.
 const ICON_GAP: f32 = 8.0;
-/// The reminder's Hapus (`.btn.dng`): 4 px before the text, 14 after.
+/// A reminder's or PC event's Hapus (`.btn.dng`): 4 px before the text, 14 after.
 pub const DANGER_PAD: (f32, f32) = (4.0, 14.0);
 /// Chip padding (11 each side) plus its 1 px border.
 const CHIP_PAD: f32 = 12.0;
@@ -160,6 +162,13 @@ impl QuickTime {
     }
 }
 
+/// Where a new event is saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Pc,
+    Google,
+}
+
 /// The week Monday first, as the day chips show it.
 pub const WEEK: [Weekday; 7] = [
     Weekday::Mon,
@@ -189,6 +198,10 @@ pub enum Item {
     Repeat(Repeat),
     /// A weekly reminder's day chip.
     Day(Weekday),
+    /// A PC event's reminder pill.
+    Remind(Remind),
+    /// A new event's "PC ini" or "Google" segment.
+    Place(Place),
     /// Event notes or the note's text (an EDIT).
     Notes,
     Delete,
@@ -295,6 +308,10 @@ pub struct Labels<'a> {
     pub repeat: [&'a str; 3],
     /// The reminder's quick-time pills, in `QuickTime::ALL` order.
     pub quick: [&'a str; 4],
+    /// A PC event's reminder pills, in `Remind::choices` order. Empty: no row.
+    pub remind: &'a [&'a str],
+    /// The place segments, PC then Google. `None`: no row.
+    pub places: Option<[&'a str; 2]>,
     pub delete: &'a str,
     pub cancel: &'a str,
     pub save: &'a str,
@@ -311,7 +328,7 @@ pub struct Spec<'a> {
     /// The one-line error under the time row (event), or in the summary's
     /// place (reminder).
     pub error: bool,
-    /// Hapus on the left of the footer (editing a note or reminder).
+    /// Hapus on the left of the footer (editing a note, a reminder or a PC event).
     pub delete: bool,
     /// Reminder only: it repeats weekly, so its day chips show.
     pub weekly: bool,
@@ -339,13 +356,15 @@ pub struct Layout {
     pub arrow: Option<Rect>,
     pub duration: Option<Rect>,
     pub repeat_track: Option<Rect>,
+    /// The track around the place segments.
+    pub place_track: Option<Rect>,
     /// The reminder's one-line summary under the repeat row (absent while
     /// the error shows in its place).
     pub summary: Option<Rect>,
     pub error: Option<Rect>,
     /// The hairline over the footer.
     pub footer_rule: Rect,
-    /// The sage dot before "Google Calendar".
+    /// The sage dot before where the event is saved.
     pub dot: Option<Rect>,
     /// Footer text: the account, or the saving status.
     pub status: Rect,
@@ -390,6 +409,45 @@ impl Layout {
 fn chip_w(text_w: f32, chevron: bool) -> f32 {
     let extra = if chevron { CHEVRON_GAP + CHEVRON } else { 0.0 };
     2.0 * CHIP_PAD + text_w + extra
+}
+
+/// Adds a row of pills at the field, wrapping onto another row if need be;
+/// returns the bottom of the last one.
+fn pill_row<'a>(
+    l: &mut Layout,
+    mut y: f32,
+    pills: impl Iterator<Item = (Item, &'a str)>,
+    measure: &dyn Fn(&str, Text) -> f32,
+) -> f32 {
+    let mut x = FIELD_X;
+    for (item, text) in pills {
+        let pw = measure(text, Text::Mini).ceil() + PILL_PAD;
+        if x > FIELD_X && x + pw > WIDTH - PAD_X {
+            x = FIELD_X;
+            y += PILL_H + PILL_GAP;
+        }
+        l.items.push((item, rect(x, y, pw, PILL_H)));
+        x += pw + PILL_GAP;
+    }
+    y + PILL_H
+}
+
+/// Adds a row of segments at the field, each as wide as its text; returns
+/// the track around them.
+fn segment_row<const N: usize>(
+    l: &mut Layout,
+    y: f32,
+    segments: [(Item, &str); N],
+    measure: &dyn Fn(&str, Text) -> f32,
+) -> Rect {
+    let mut x = FIELD_X + SEG_PAD;
+    for (item, text) in segments {
+        let sw = measure(text, Text::Small).ceil() + 2.0 * SEG_TEXT_PAD;
+        l.items
+            .push((item, rect(x, y + SEG_PAD, sw, SEG_H - 2.0 * SEG_PAD)));
+        x += sw;
+    }
+    rect(FIELD_X, y, x + SEG_PAD - FIELD_X, SEG_H)
 }
 
 /// Lays out `spec`; `measure` gives a label's one-line width in a style.
@@ -484,6 +542,28 @@ pub fn layout(spec: &Spec, measure: &dyn Fn(&str, Text) -> f32) -> Layout {
                 y += GAP;
             }
 
+            // Where a new event is saved. Above the reminder, which comes and
+            // goes with it, so nothing moves under the pointer.
+            if let Some([pc, google]) = labels.places {
+                l.icons
+                    .push((Icon::Download, rect(PAD_X, y, ICON_COL, SEG_H)));
+                let segments = [
+                    (Item::Place(Place::Pc), pc),
+                    (Item::Place(Place::Google), google),
+                ];
+                l.place_track = Some(segment_row(&mut l, y, segments, measure));
+                y += SEG_H + GAP;
+            }
+
+            // A PC event's reminder.
+            if !labels.remind.is_empty() {
+                l.icons
+                    .push((Icon::Bell, rect(PAD_X, y, ICON_COL, PILL_H)));
+                let choices = Remind::choices(spec.all_day).iter();
+                let pills = choices.map(|r| Item::Remind(*r));
+                y = pill_row(&mut l, y, pills.zip(labels.remind.iter().copied()), measure) + GAP;
+            }
+
             // Notes.
             l.icons
                 .push((Icon::Note, rect(PAD_X, y + 9.0, ICON_COL, ROW_ICON)));
@@ -507,36 +587,20 @@ pub fn layout(spec: &Spec, measure: &dyn Fn(&str, Text) -> f32) -> Layout {
             l.items.push((Item::TimeChip, rect(tx, y, tw, ROW_H)));
             y += ROW_H + GAP;
 
-            // The quick-time pills, wrapping onto another row if need be.
-            let mut x = FIELD_X;
-            for (q, text) in QuickTime::ALL.into_iter().zip(labels.quick) {
-                let pw = measure(text, Text::Mini).ceil() + PILL_PAD;
-                if x > FIELD_X && x + pw > right {
-                    x = FIELD_X;
-                    y += PILL_H + PILL_GAP;
-                }
-                l.items.push((Item::Quick(q), rect(x, y, pw, PILL_H)));
-                x += pw + PILL_GAP;
-            }
-            y += PILL_H + GAP;
+            // The quick-time pills.
+            let quick = QuickTime::ALL.map(Item::Quick).into_iter();
+            y = pill_row(&mut l, y, quick.zip(labels.quick), measure) + GAP;
 
             // The repeat segments.
             l.icons
                 .push((Icon::Repeat, rect(PAD_X, y, ICON_COL, SEG_H)));
-            let widths = labels
-                .repeat
-                .map(|s| measure(s, Text::Small).ceil() + 2.0 * SEG_TEXT_PAD);
-            let track_w = widths.iter().sum::<f32>() + 2.0 * SEG_PAD;
-            l.repeat_track = Some(rect(FIELD_X, y, track_w, SEG_H));
-            let mut x = FIELD_X + SEG_PAD;
-            for (r, sw) in [Repeat::Once, Repeat::Daily, Repeat::Weekly]
-                .into_iter()
-                .zip(widths)
-            {
-                let seg = rect(x, y + SEG_PAD, sw, SEG_H - 2.0 * SEG_PAD);
-                l.items.push((Item::Repeat(r), seg));
-                x += sw;
-            }
+            let [once, daily, weekly] = labels.repeat;
+            let segments = [
+                (Item::Repeat(Repeat::Once), once),
+                (Item::Repeat(Repeat::Daily), daily),
+                (Item::Repeat(Repeat::Weekly), weekly),
+            ];
+            l.repeat_track = Some(segment_row(&mut l, y, segments, measure));
             y += SEG_H + GAP;
 
             // A weekly one's days, Monday first.
@@ -584,11 +648,11 @@ pub fn layout(spec: &Spec, measure: &dyn Fn(&str, Text) -> f32) -> Layout {
         }
     }
     let mut status_x = PAD_X;
-    if spec.delete && spec.form != Form::Event {
-        let dw = if spec.form == Form::Reminder {
-            measure(labels.delete, Text::Button).ceil() + DANGER_PAD.0 + DANGER_PAD.1
-        } else {
+    if spec.delete {
+        let dw = if spec.form == Form::Note {
             button(labels.delete, Text::Button)
+        } else {
+            measure(labels.delete, Text::Button).ceil() + DANGER_PAD.0 + DANGER_PAD.1
         };
         l.items
             .insert(first_button, (Item::Delete, rect(PAD_X, by, dw, BUTTON_H)));
@@ -596,8 +660,8 @@ pub fn layout(spec: &Spec, measure: &dyn Fn(&str, Text) -> f32) -> Layout {
     }
     l.items[first_button..].sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
     if spec.form == Form::Event {
-        l.dot = Some(rect(PAD_X, by + (BUTTON_H - 8.0) / 2.0, 8.0, 8.0));
-        status_x = PAD_X + 14.0;
+        l.dot = Some(rect(status_x, by + (BUTTON_H - 8.0) / 2.0, 8.0, 8.0));
+        status_x += 14.0;
     }
     l.status = rect(
         status_x,
@@ -637,6 +701,8 @@ mod tests {
             all_day: "Seharian",
             repeat: ["Sekali", "Harian", "Mingguan"],
             quick: ["30 mnt lagi", "1 jam lagi", "Nanti malam", "Besok pagi"],
+            remind: &[],
+            places: None,
             delete: "Hapus",
             cancel: "Batal",
             save: "Simpan",
@@ -649,7 +715,7 @@ mod tests {
             read_only: false,
             all_day: false,
             error: false,
-            delete: true,
+            delete: form != Form::Event,
             weekly: false,
             labels: labels(),
         }
@@ -685,6 +751,7 @@ mod tests {
             ("arrow", l.arrow),
             ("duration", l.duration),
             ("track", l.repeat_track),
+            ("place", l.place_track),
             ("summary", l.summary),
             ("error", l.error),
             ("footer", Some(l.footer_rule)),
@@ -1008,6 +1075,120 @@ mod tests {
                     .all(|(i, _)| !matches!(i, Item::Quick(_) | Item::Day(_)))
             );
         }
+    }
+
+    const REMIND: [&str; 5] = ["Tidak", "Saat mulai", "10 mnt", "30 mnt", "1 jam"];
+    const REMIND_DAY: [&str; 3] = ["Tidak", "Hari itu 08.00", "Sehari sebelumnya 20.00"];
+
+    /// The Tab stops between `after` and the notes.
+    fn stops_before_notes(l: &Layout, after: Item) -> Vec<Item> {
+        let order = l.focus_order();
+        let from = order.iter().position(|i| *i == after).expect("start") + 1;
+        let to = order.iter().position(|i| *i == Item::Notes).expect("notes");
+        order[from..to].to_vec()
+    }
+
+    #[test]
+    fn a_pc_event_has_a_reminder_row_and_delete() {
+        let pc = Spec {
+            delete: true,
+            labels: Labels {
+                remind: &REMIND,
+                ..labels()
+            },
+            ..spec(Form::Event)
+        };
+        for (m, what) in [
+            (&estimate as &dyn Fn(&str, Text) -> f32, "wrapped"),
+            (&narrow, "one line"),
+        ] {
+            let l = layout(&pc, m);
+            check(&l, what);
+            let want: Vec<Item> = Remind::choices(false)
+                .iter()
+                .map(|r| Item::Remind(*r))
+                .collect();
+            assert_eq!(stops_before_notes(&l, Item::EndChip), want, "{what}");
+            let (end, notes) = (l.item(Item::EndChip).unwrap(), l.notes_box.unwrap());
+            let pills: Vec<Rect> = want.iter().map(|i| l.item(*i).unwrap()).collect();
+            for p in &pills {
+                assert_eq!(p.h, PILL_H);
+                assert!(p.y >= end.bottom() + GAP && p.bottom() + GAP <= notes.y);
+                assert!(p.x >= FIELD_X && p.right() <= WIDTH - PAD_X);
+            }
+            let bell = l.icons.iter().find(|(i, _)| *i == Icon::Bell).unwrap().1;
+            assert_eq!((bell.x, bell.y, bell.h), (PAD_X, pills[0].y, PILL_H));
+            // Hapus as on a reminder, then the dot, then the status.
+            let delete = l.item(Item::Delete).unwrap();
+            let reminder = layout(&spec(Form::Reminder), m);
+            assert_eq!(delete.x, PAD_X);
+            assert_eq!(delete.w, reminder.item(Item::Delete).unwrap().w);
+            let dot = l.dot.unwrap();
+            assert!(dot.x >= delete.right() && l.status.x >= dot.right());
+            assert!(l.status.right() <= l.item(Item::Cancel).unwrap().x);
+        }
+        let day = Spec {
+            all_day: true,
+            labels: Labels {
+                remind: &REMIND_DAY,
+                ..labels()
+            },
+            ..pc
+        };
+        let l = layout(&day, &estimate);
+        check(&l, "all day");
+        let want: Vec<Item> = Remind::choices(true)
+            .iter()
+            .map(|r| Item::Remind(*r))
+            .collect();
+        assert_eq!(stops_before_notes(&l, Item::AllDay), want);
+    }
+
+    #[test]
+    fn a_new_event_can_choose_its_place() {
+        let choose = Spec {
+            labels: Labels {
+                remind: &REMIND,
+                places: Some(["PC ini", "Google"]),
+                ..labels()
+            },
+            ..spec(Form::Event)
+        };
+        let l = layout(&choose, &narrow);
+        check(&l, "place");
+        let places = [Item::Place(Place::Pc), Item::Place(Place::Google)];
+        let mut want = places.to_vec();
+        want.extend(Remind::choices(false).iter().map(|r| Item::Remind(*r)));
+        assert_eq!(stops_before_notes(&l, Item::EndChip), want);
+        let track = l.place_track.unwrap();
+        for item in places {
+            let seg = l.item(item).unwrap();
+            assert!(seg.x >= track.x && seg.right() <= track.right());
+            assert!(seg.y >= track.y && seg.bottom() <= track.bottom());
+        }
+        assert_eq!(track.y, l.item(Item::EndChip).unwrap().bottom() + GAP);
+        let first = l.item(Item::Remind(Remind::None)).unwrap();
+        assert_eq!(first.y, track.bottom() + GAP);
+        let icon = l.icons.iter().find(|(i, _)| *i == Icon::Download).unwrap().1;
+        assert_eq!((icon.x, icon.y, icon.h), (PAD_X, track.y, SEG_H));
+        // On Google: no reminder, so one row less.
+        let google = layout(
+            &Spec {
+                labels: Labels {
+                    remind: &[],
+                    ..choose.labels
+                },
+                ..choose
+            },
+            &narrow,
+        );
+        check(&google, "google");
+        assert_eq!(l.size.1 - google.size.1, PILL_H + GAP);
+        assert!(google.icons.iter().all(|(i, _)| *i != Icon::Bell));
+        // No choice: no segments.
+        let plain = layout(&spec(Form::Event), &narrow);
+        assert!(plain.place_track.is_none());
+        assert!(places.iter().all(|i| plain.item(*i).is_none()));
     }
 
     fn at(y: i32, m: u32, d: u32, h: u32, min: u32, s: u32) -> NaiveDateTime {
