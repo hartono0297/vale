@@ -65,7 +65,7 @@ pub struct CalendarLayout {
     pub now_y: Option<f32>,
     /// "+ Tambah acara".
     pub add: Rect,
-    /// "Hubungkan Google" / "Hubungkan ulang Google".
+    /// The link beside "+ Tambah acara": "Hubungkan Google" / "Masuk Google lagi".
     pub connect: Option<Rect>,
     /// The "Offline" tag after the arrows, while the calendar is offline; the
     /// title is cut shorter so it always fits.
@@ -1197,12 +1197,12 @@ const CAPTION_GAP: f32 = 6.0;
 const ROW_H: f32 = 38.0;
 const MORE_H: f32 = 20.0;
 const MORE_W: f32 = 90.0;
-const ADD_W: f32 = 130.0;
+pub(super) const ADD_W: f32 = 100.0;
 const ADD_H: f32 = 22.0;
 const ADD_GAP: f32 = 4.0;
-const CONNECT_W: f32 = 180.0;
-const CONNECT_H: f32 = 26.0;
-const CONNECT_GAP: f32 = 6.0;
+/// The Google link; with the add label it just fills the month's list.
+pub(super) const LINK_W: f32 = 128.0;
+const LINK_GAP: f32 = 8.0;
 
 const WEEK_GAP: f32 = 6.0;
 /// Height of the clickable day name and number at the top of a week column.
@@ -1612,10 +1612,9 @@ fn chunk(n: usize, k: usize, page: usize) -> (usize, usize) {
     }
 }
 
-/// Event rows stacked from `y` down to `bottom`: optional connect button,
-/// rows, "+N lagi" if they do not all fit, then "+ Tambah acara".
+/// Event rows stacked from `y` down to `bottom`: rows, "+N lagi" if they
+/// do not all fit, then "+ Tambah acara".
 struct Stack {
-    connect: Option<Rect>,
     rows: Vec<(String, Rect)>,
     more: Option<(usize, Rect)>,
     add: Rect,
@@ -1629,15 +1628,7 @@ fn stack(
     bottom: f32,
     ids: Vec<String>,
     page: usize,
-    connect: bool,
 ) -> Stack {
-    let connect = if connect {
-        let r = rect(x, y, w.min(CONNECT_W), CONNECT_H);
-        y = r.bottom() + CONNECT_GAP;
-        Some(r)
-    } else {
-        None
-    };
     let avail = bottom - y - ADD_GAP - ADD_H;
     let total = ids.len();
     let k = rows_that_fit(total, avail, ROW_H, 0.0, MORE_H);
@@ -1658,11 +1649,16 @@ fn stack(
         None
     };
     Stack {
-        connect,
         rows,
         more,
         add: rect(x, y + ADD_GAP, w.min(ADD_W), ADD_H),
     }
+}
+
+/// The Google link's place right of `add`, ending by `right` at the latest.
+fn link_beside(add: Rect, right: f32) -> Rect {
+    let x = add.right() + LINK_GAP;
+    rect(x, add.y, LINK_W.min(right - x), ADD_H)
 }
 
 /// An event's minutes on `day`, start and end clipped to the day; one with
@@ -1748,7 +1744,7 @@ pub fn calendar_layout(
             .map(|e| e.id.clone())
             .collect()
     };
-    // Not configured also offers the button: clicking it tells the owner to
+    // Not configured also offers the link: clicking it tells the owner to
     // fill in the client ID, instead of an empty calendar saying nothing.
     let wants_connect = matches!(
         status,
@@ -1798,14 +1794,13 @@ pub fn calendar_layout(
                 bottom,
                 ids_on(selected),
                 0,
-                wants_connect,
             );
             layout.list = list;
             layout.caption = Some(caption);
             layout.rows = st.rows;
             layout.more = st.more;
             layout.add = st.add;
-            layout.connect = st.connect;
+            layout.connect = wants_connect.then(|| link_beside(st.add, list.right()));
         }
         CalView::Day => day_timeline(
             &mut layout,
@@ -1858,18 +1853,15 @@ pub fn calendar_layout(
             }
             layout.list = rect(l, body, r - l, col_h);
             layout.add = rect(l, layout.list.bottom() + WEEK_ADD_GAP, ADD_W, ADD_H);
-            // As tall as in the other views, centered on the "+ Tambah acara" row.
-            let y = layout.add.y + (ADD_H - CONNECT_H) / 2.0;
-            layout.connect =
-                wants_connect.then(|| rect(layout.add.right() + 12.0, y, CONNECT_W, CONNECT_H));
+            layout.connect = wants_connect.then(|| link_beside(layout.add, r));
         }
     }
     layout
 }
 
-/// The day view: an optional connect button, the all-day bands, then an
-/// hour timeline with the timed events as blocks (side by side where they
-/// overlap), and "+ Tambah acara" with "+N lagi" at the foot.
+/// The day view: the all-day bands, then an hour timeline with the timed
+/// events as blocks (side by side where they overlap), and "+ Tambah acara"
+/// with the Google link and "+N lagi" at the foot.
 ///
 /// Pages: the first shows the hours from just before the first event (or
 /// around `now` on today); each further one the hours of the earliest event
@@ -1887,11 +1879,6 @@ fn day_timeline(
 ) {
     let day = layout.selected;
     let mut y = body;
-    if wants_connect {
-        let c = rect(l, y, (r - l).min(CONNECT_W), CONNECT_H);
-        y = c.bottom() + CONNECT_GAP;
-        layout.connect = Some(c);
-    }
     let on = events_on(events, day);
     let (all_day, timed): (Vec<&CalEvent>, Vec<&CalEvent>) =
         on.into_iter().partition(|e| e.all_day());
@@ -1901,6 +1888,7 @@ fn day_timeline(
     }
     let foot = bottom - ADD_H;
     layout.add = rect(l, foot, ADD_W, ADD_H);
+    layout.connect = wants_connect.then(|| link_beside(layout.add, r));
     let tl_top = y + HOUR_LABEL_HALF;
     let tl_bottom = foot - ADD_GAP - HOUR_LABEL_HALF;
     let span = (((tl_bottom - tl_top) / HOUR_H).floor().max(0.0) as u32).clamp(MIN_HOURS, 24);
@@ -2061,7 +2049,8 @@ fn day_timeline(
         let shown_timed = shown.iter().filter(|s| **s).count();
         let later = all_day.len() + timed.len() - shown_bands - shown_timed;
         let count = if page + 1 == pages { 0 } else { later };
-        let more = rect(layout.add.right() + 12.0, foot, MORE_W, ADD_H);
+        let left_of_more = layout.connect.unwrap_or(layout.add).right();
+        let more = rect(left_of_more + 12.0, foot, MORE_W, ADD_H);
         layout.more = Some((count, more));
     }
 }
@@ -7020,20 +7009,37 @@ mod tests {
     }
 
     #[test]
-    fn connect_button_26_high_in_every_view() {
-        let s = shape_for(Style::Pill, ShapeKind::Panel);
-        for view in [CalView::Day, CalView::Week, CalView::Month] {
-            let l = calendar_layout(
-                s,
-                view,
-                oct25(),
-                oct25(),
-                &[],
-                &CalStatus::NeedsLogin,
-                0,
-                false,
-            );
-            assert_eq!(l.connect.expect("connect").h, 26.0, "{view:?}");
+    fn the_google_link_shares_the_add_row() {
+        let d = oct25();
+        for style in [Style::Notch, Style::Pill] {
+            let s = shape_for(style, ShapeKind::Panel);
+            for n in [0, 1, 100] {
+                let events = many_events(n, d);
+                for view in [CalView::Day, CalView::Week, CalView::Month] {
+                    let lay = |status| calendar_layout(s, view, d, d, &events, &status, 0, false);
+                    let out = lay(CalStatus::NeedsLogin);
+                    let c = out.connect.expect("link");
+                    assert_eq!((c.y, c.h), (out.add.y, out.add.h), "{view:?} {n}");
+                    assert!(c.x >= out.add.right() + 8.0 && c.right() <= right(s), "{view:?} {n}");
+                    assert!(c.w >= 120.0, "room for the label, {view:?}");
+                    if let Some((_, more)) = out.more
+                        && view == CalView::Day
+                    {
+                        assert!(more.x >= c.right() + 8.0 && more.right() <= right(s), "{n}");
+                    }
+                    // The events get the room the big button took.
+                    assert_eq!(out.rows, lay(CalStatus::Ok).rows, "{view:?} {n}");
+                }
+            }
+            let crowd: Vec<CalEvent> = (0..100)
+                .map(|i| timed(&format!("t{i}"), at(d, 10, 0), at(d, 11, 0)))
+                .collect();
+            let out =
+                calendar_layout(s, CalView::Day, d, d, &crowd, &CalStatus::NeedsLogin, 0, false);
+            let (c, (_, more)) = (out.connect.expect("link"), out.more.expect("paged"));
+            assert_eq!((c.y, c.h), (out.add.y, out.add.h));
+            assert!(c.x >= out.add.right() + 8.0);
+            assert!(more.x >= c.right() + 8.0 && more.right() <= right(s));
         }
     }
 
