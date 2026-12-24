@@ -542,16 +542,8 @@ pub fn layout(spec: &Spec, measure: &dyn Fn(&str, Text) -> f32) -> Layout {
                 y += GAP;
             }
 
-            // A PC event's reminder.
-            if !labels.remind.is_empty() {
-                l.icons
-                    .push((Icon::Bell, rect(PAD_X, y, ICON_COL, PILL_H)));
-                let choices = Remind::choices(spec.all_day).iter();
-                let pills = choices.map(|r| Item::Remind(*r));
-                y = pill_row(&mut l, y, pills.zip(labels.remind.iter().copied()), measure) + GAP;
-            }
-
-            // Where a new event is saved.
+            // Where a new event is saved. Above the reminder, which comes and
+            // goes with it, so nothing moves under the pointer.
             if let Some([pc, google]) = labels.places {
                 l.icons
                     .push((Icon::Download, rect(PAD_X, y, ICON_COL, SEG_H)));
@@ -561,6 +553,15 @@ pub fn layout(spec: &Spec, measure: &dyn Fn(&str, Text) -> f32) -> Layout {
                 ];
                 l.place_track = Some(segment_row(&mut l, y, segments, measure));
                 y += SEG_H + GAP;
+            }
+
+            // A PC event's reminder.
+            if !labels.remind.is_empty() {
+                l.icons
+                    .push((Icon::Bell, rect(PAD_X, y, ICON_COL, PILL_H)));
+                let choices = Remind::choices(spec.all_day).iter();
+                let pills = choices.map(|r| Item::Remind(*r));
+                y = pill_row(&mut l, y, pills.zip(labels.remind.iter().copied()), measure) + GAP;
             }
 
             // Notes.
@@ -1156,18 +1157,18 @@ mod tests {
         let l = layout(&choose, &narrow);
         check(&l, "place");
         let places = [Item::Place(Place::Pc), Item::Place(Place::Google)];
-        assert_eq!(
-            stops_before_notes(&l, Item::Remind(Remind::Hour1)),
-            places,
-            "after the reminder, before the notes"
-        );
+        let mut want = places.to_vec();
+        want.extend(Remind::choices(false).iter().map(|r| Item::Remind(*r)));
+        assert_eq!(stops_before_notes(&l, Item::EndChip), want);
         let track = l.place_track.unwrap();
         for item in places {
             let seg = l.item(item).unwrap();
             assert!(seg.x >= track.x && seg.right() <= track.right());
             assert!(seg.y >= track.y && seg.bottom() <= track.bottom());
         }
-        assert!(track.y >= l.item(Item::Remind(Remind::Hour1)).unwrap().bottom() + GAP);
+        assert_eq!(track.y, l.item(Item::EndChip).unwrap().bottom() + GAP);
+        let first = l.item(Item::Remind(Remind::None)).unwrap();
+        assert_eq!(first.y, track.bottom() + GAP);
         let icon = l.icons.iter().find(|(i, _)| *i == Icon::Download).unwrap().1;
         assert_eq!((icon.x, icon.y, icon.h), (PAD_X, track.y, SEG_H));
         // On Google: no reminder, so one row less.
