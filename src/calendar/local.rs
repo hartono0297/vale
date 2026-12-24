@@ -518,6 +518,15 @@ mod tests {
         let (mut s, path) = store();
         let draft = timed("Servis", 23, (16, 0), (17, 0), Remind::Min10);
         let id = s.save_event(None, draft.clone(), at(23, 8, 0)).unwrap();
+        let retitled = EventDraft {
+            title: "Servis mobil".into(),
+            ..draft.clone()
+        };
+        // After the pill's moment: a ring worked out again would be 16:00.
+        s.save_event(Some(&id), retitled, at(23, 15, 52)).unwrap();
+        assert_eq!(s.get(&id).unwrap().draft.title, "Servis mobil");
+        assert_eq!(s.get(&id).unwrap().ring, Some(at(23, 15, 50)), "pending");
+
         s.dismiss(&id).unwrap();
         let renamed = EventDraft {
             title: "Servis motor".into(),
@@ -531,8 +540,18 @@ mod tests {
         assert_eq!(s.get(&id).unwrap().ring, None);
 
         let moved = timed("Servis motor", 23, (18, 0), (19, 0), Remind::Min10);
-        s.save_event(Some(&id), moved, at(23, 15, 52)).unwrap();
-        assert_eq!(s.get(&id).unwrap().ring, Some(at(23, 17, 50)));
+        let mut ring = |draft: &EventDraft| {
+            s.save_event(Some(&id), draft.clone(), at(23, 15, 52)).unwrap();
+            s.get(&id).unwrap().ring
+        };
+        assert_eq!(ring(&moved), Some(at(23, 17, 50)), "start");
+        let mut changed = moved;
+        changed.remind = Remind::Min30;
+        assert_eq!(ring(&changed), Some(at(23, 17, 30)), "remind");
+        changed.date = date(24);
+        assert_eq!(ring(&changed), Some(at(24, 17, 30)), "date");
+        changed.all_day = true;
+        assert_eq!(ring(&changed), None, "all day");
         assert_eq!(merged(&s).len(), 1);
         clean(&path);
     }
