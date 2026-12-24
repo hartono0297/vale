@@ -3377,8 +3377,16 @@ impl App {
             .filter(|r| !self.reminder_fired.contains(&r.id))
             .cloned()
             .collect();
-        let now_ms = Local::now().timestamp_millis();
-        let ring = ring_or_retry(self.local_events.next_ring(&self.reminder_fired), now_ms);
+        let clock = Local::now();
+        let now_ms = clock.timestamp_millis();
+        // Cannot spin: `fire_reminders` marks every due event fired or dismisses it.
+        let due = self
+            .local_events
+            .due(clock.naive_local())
+            .iter()
+            .any(|id| !self.reminder_fired.contains(id));
+        let next = self.local_events.next_ring(&self.reminder_fired);
+        let ring = ring_or_retry(next, due, now_ms);
         let wait = reminder_wait_ms(earliest(next_due(&pending), ring), now_ms);
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_REMINDER);
@@ -11670,10 +11678,14 @@ fn earliest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     a.into_iter().chain(b).min()
 }
 
-/// When to look at a PC event's `ring` (Unix seconds). In the second pass of an
-/// hour the clocks repeat, `ring` is the first pass's instant: past, while the
-/// wall clock says it is not due yet. Waiting 1 ms for it would spin.
-fn ring_or_retry(ring: Option<i64>, now_ms: i64) -> Option<i64> {
+/// When to look at a PC event's `ring` (Unix seconds); `due`: one is waiting to
+/// ring now. In the second pass of an hour the clocks repeat, `ring` is the
+/// first pass's instant: past, while the wall clock says it is not due yet.
+/// Waiting 1 ms for it would spin.
+fn ring_or_retry(ring: Option<i64>, due: bool, now_ms: i64) -> Option<i64> {
+    if due {
+        return ring;
+    }
     let now = now_ms.div_euclid(1000);
     // One more second, since `now` is rounded down.
     ring.map(|r| if r <= now { now + 1 + RING_RETRY_SECS } else { r })
@@ -15964,7 +15976,7 @@ mod tests {
 
     #[test]
     fn a_past_event_reminder_waits_instead_of_spinning() {
-        let wait = |ring, now_ms| reminder_wait_ms(ring_or_retry(ring, now_ms), now_ms);
+        let wait = |ring, now_ms| reminder_wait_ms(ring_or_retry(ring, false, now_ms), now_ms);
         assert_eq!(wait(None, 100_500), None);
         // Still ahead: exactly its time.
         assert_eq!(wait(Some(100), 99_400), Some(601));
@@ -15972,6 +15984,14 @@ mod tests {
         for now_ms in [100_000, 100_500, 100_999, 3_000_000] {
             let ms = wait(Some(100), now_ms).unwrap();
             assert!((30_000..=31_001).contains(&ms), "{now_ms}: {ms}");
+        }
+    }
+
+    #[test]
+    fn a_due_event_reminder_never_waits_the_retry() {
+        let wait = |now_ms| reminder_wait_ms(ring_or_retry(Some(100), true, now_ms), now_ms);
+        for now_ms in [100_000, 100_500, 3_000_000] {
+            assert_eq!(wait(now_ms), Some(1), "{now_ms}");
         }
     }
 
