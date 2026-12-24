@@ -3842,8 +3842,13 @@ mod tests {
         let owner = owner_window();
         let editor = open_event(owner, POINT { x: 400, y: 300 }, None, None, true);
         let place = || with_editor(editor, |ed| saves_to(&ed.mode)).expect("editor state");
-        activate(editor, Item::Place(Place::Pc), false);
+        let pc = Item::Place(Place::Pc);
+        let seg = with_editor(editor, |ed| ed.layout.item(pc).expect("segment")).unwrap();
+        activate(editor, pc, false);
         assert_eq!(place().as_deref(), Some(LOCAL_CALENDAR));
+        // The reminder row came in below: the pointer is still on "PC ini".
+        let (x, y) = (seg.x + seg.w / 2.0, seg.y + seg.h / 2.0);
+        assert_eq!(with_editor(editor, |ed| ed.layout.hit(x, y)), Some(Some(pc)));
         activate(editor, Item::Place(Place::Google), false);
         assert_eq!(place(), None);
         assert_eq!(close_open_editor(), Some(EditorResult::Closed));
