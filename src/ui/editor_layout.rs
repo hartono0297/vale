@@ -40,8 +40,9 @@ pub const ROW_ICON: f32 = 17.0;
 const FIELD_X: f32 = PAD_X + ICON_COL + 8.0;
 const TOGGLE_W: f32 = 32.0;
 const TOGGLE_H: f32 = 18.0;
-/// The segment tracks (`.seg`: the reminder's repeat, the event's place): 28 high, segments 22 high inside
-/// its 1 px border and 2 px padding, each its text plus 11 a side.
+/// The segment tracks (`.seg`: the reminder's repeat, the event's place): 28
+/// high, segments 22 high inside their 1 px border and 2 px padding, each its
+/// text plus 11 a side.
 const SEG_H: f32 = 28.0;
 const SEG_PAD: f32 = 3.0;
 const SEG_TEXT_PAD: f32 = 11.0;

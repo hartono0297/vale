@@ -56,9 +56,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, EC_LEFTMARGIN, EC_RIGHTMARGIN,
     EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
     ES_READONLY, ES_WANTRETURN, GW_OWNER, GetClientRect, GetForegroundWindow, GetParent, GetWindow,
-    GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, HideCaret, IDC_ARROW,
-    IsChild, IsWindow, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, HideCaret,
+    IDC_ARROW, IsChild, IsWindow, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SW_SHOW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos,
     SetWindowTextW, ShowCaret, ShowWindow, SwitchToThisWindow, WA_INACTIVE, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETFONT, WM_KEYDOWN,
@@ -1502,7 +1502,8 @@ impl Editor {
     fn save_event(&mut self) {
         let notes = self.notes_text();
         match self.mode.event_save(&self.title, &notes) {
-            None => {}
+            // The time row says this one in full already.
+            None | Some(Err(Key::EndBeforeStart)) => {}
             Some(Err(message)) => self.status = Some((tr(message).into(), true)),
             Some(Ok(result)) => {
                 if !post_result(self.owner, result) {
@@ -2027,7 +2028,14 @@ fn focus_ring(pt: &Painter, r: Rect, radius: f32) {
     pt.stroke(outset(r, 2.5), radius + 2.5, 1.5, pt.p.accent, 1.0);
 }
 
-/// Lays the editor out again and moves the window size and EDITs to match.
+/// The top of a window `height` px tall that was at `top`: moved up when its
+/// bottom would leave `work`, but not above `work`'s top.
+fn kept_top(top: i32, height: i32, work: RECT) -> i32 {
+    top.min((work.bottom - height).max(work.top))
+}
+
+/// Lays the editor out again and moves the window size and EDITs to match,
+/// keeping the footer's buttons on screen.
 /// Call with no editor borrow held: resizing sends `WM_SIZE`.
 fn refresh(hwnd: HWND) {
     let Some(plan) = with_editor(hwnd, |ed| {
@@ -2040,14 +2048,21 @@ fn refresh(hwnd: HWND) {
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
         if (rc.right - rc.left, rc.bottom - rc.top) != plan.size {
+            let mut frame = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut frame);
+            let (_, work) = monitor_at(POINT {
+                x: (frame.left + frame.right) / 2,
+                y: (frame.top + frame.bottom) / 2,
+            });
+            let top = kept_top(frame.top, plan.size.1, work);
             let _ = SetWindowPos(
                 hwnd,
                 None,
-                0,
-                0,
+                frame.left,
+                top,
                 plan.size.0,
                 plan.size.1,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
         for (edit, rc) in plan.edits {
@@ -3717,13 +3732,10 @@ mod tests {
         assert!(EditorResult::EventDeleted { id: "e".into() }.closes_editor());
     }
 
-    /// A PC event through the real (never shown) window: its reminder comes
-    /// in with the draft, a pill changes it, and Hapus posts the last result.
-    #[test]
-    fn a_pc_event_is_edited_and_deleted_through_its_rows() {
-        use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW};
+    /// A hidden window to own an editor.
+    fn owner_window() -> HWND {
         unsafe {
-            let owner = CreateWindowExW(
+            CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 w!("STATIC"),
                 w!(""),
@@ -3737,28 +3749,74 @@ mod tests {
                 None,
                 None,
             )
-            .expect("owner window");
-            let kind = EditorKind::Event {
-                event_id: Some("event-1-0".into()),
-                calendar_id: Some(LOCAL_CALENDAR.into()),
-                draft: EventDraft {
-                    remind: Remind::Min30,
-                    ..draft("Servis motor", false, (10, 0), (11, 0))
-                },
-                read_only: false,
-                choose_place: false,
-            };
-            let editor = open_editor(owner, POINT { x: 400, y: 300 }, kind).expect("editor");
-            let remind = || {
-                with_editor(editor, |ed| match &ed.mode {
-                    Mode::Event { ev, .. } => ev.remind,
-                    _ => panic!("not an event"),
-                })
-            };
-            assert_eq!(remind(), Some(Remind::Min30));
-            activate(editor, Item::Remind(Remind::Hour1), false);
-            assert_eq!(remind(), Some(Remind::Hour1));
-            activate(editor, Item::Delete, false);
+        }
+        .expect("owner window")
+    }
+
+    /// Opens a timed event in the real window, never shown under test.
+    fn open_event(
+        owner: HWND,
+        anchor: POINT,
+        event_id: Option<&str>,
+        calendar_id: Option<&str>,
+        choose_place: bool,
+    ) -> HWND {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let kind = EditorKind::Event {
+            event_id: event_id.map(Into::into),
+            calendar_id: calendar_id.map(Into::into),
+            draft: EventDraft {
+                remind: Remind::Min30,
+                ..draft("Servis motor", false, (10, 0), (11, 0))
+            },
+            read_only: false,
+            choose_place,
+        };
+        let editor = open_editor(owner, anchor, kind).expect("editor");
+        let visible = unsafe { IsWindowVisible(editor) }.as_bool();
+        assert!(!visible, "never on screen in tests");
+        editor
+    }
+
+    /// A PC event through the real window: its reminder comes in with the
+    /// draft, a pill changes it, all day swaps the pills, and Hapus posts the
+    /// last result.
+    #[test]
+    fn a_pc_event_is_edited_and_deleted_through_its_rows() {
+        use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW};
+        let owner = owner_window();
+        let editor = open_event(
+            owner,
+            POINT { x: 400, y: 300 },
+            Some("event-1-0"),
+            Some(LOCAL_CALENDAR),
+            false,
+        );
+        // The reminder that is on, and the pills shown.
+        let reminder = || {
+            with_editor(editor, |ed| {
+                let Mode::Event { ev, .. } = &ed.mode else {
+                    panic!("not an event");
+                };
+                let items = ed.layout.items.iter();
+                let pills: Vec<Remind> = items
+                    .filter_map(|(i, _)| match i {
+                        Item::Remind(r) => Some(*r),
+                        _ => None,
+                    })
+                    .collect();
+                (ev.remind, pills)
+            })
+            .expect("editor state")
+        };
+        let (timed, day) = (Remind::choices(false), Remind::choices(true));
+        assert_eq!(reminder(), (Remind::Min30, timed.to_vec()));
+        activate(editor, Item::Remind(Remind::Hour1), false);
+        assert_eq!(reminder(), (Remind::Hour1, timed.to_vec()));
+        activate(editor, Item::AllDay, false);
+        assert_eq!(reminder(), (Remind::None, day.to_vec()));
+        activate(editor, Item::Delete, false);
+        unsafe {
             assert!(!IsWindow(Some(editor)).as_bool(), "gone");
             let mut msg = MSG::default();
             let posted = PeekMessageW(
@@ -3775,6 +3833,77 @@ mod tests {
                     id: "event-1-0".into()
                 })
             );
+            let _ = DestroyWindow(owner);
+        }
+    }
+
+    #[test]
+    fn the_place_segments_switch_where_the_editor_saves() {
+        let owner = owner_window();
+        let editor = open_event(owner, POINT { x: 400, y: 300 }, None, None, true);
+        let place = || with_editor(editor, |ed| saves_to(&ed.mode)).expect("editor state");
+        activate(editor, Item::Place(Place::Pc), false);
+        assert_eq!(place().as_deref(), Some(LOCAL_CALENDAR));
+        activate(editor, Item::Place(Place::Google), false);
+        assert_eq!(place(), None);
+        assert_eq!(close_open_editor(), Some(EditorResult::Closed));
+        unsafe {
+            let _ = DestroyWindow(owner);
+        }
+    }
+
+    #[test]
+    fn a_window_moves_up_only_as_far_as_it_must() {
+        let work = rect(0, 0, 1366, 728);
+        assert_eq!(kept_top(100, 400, work), 100, "it fits: not moved");
+        assert_eq!(kept_top(350, 400, work), 328, "up to the bottom edge");
+        assert_eq!(kept_top(350, 900, work), 0, "taller than the work area");
+        assert_eq!(kept_top(-20, 400, work), -20, "never moved down");
+    }
+
+    #[test]
+    fn a_growing_window_stays_above_the_taskbar() {
+        let owner = owner_window();
+        let (_, work) = monitor_at(POINT { x: 400, y: 300 });
+        let anchor = POINT {
+            x: 400,
+            y: work.bottom - 1,
+        };
+        let editor = open_event(owner, anchor, None, None, true);
+        let bounds = || {
+            let mut rc = RECT::default();
+            unsafe { GetWindowRect(editor, &mut rc) }.expect("window rect");
+            rc
+        };
+        let before = bounds();
+        assert_eq!(before.bottom, work.bottom);
+        activate(editor, Item::Place(Place::Pc), false);
+        let after = bounds();
+        assert!(after.bottom - after.top > before.bottom - before.top, "grew");
+        assert_eq!((after.left, after.bottom), (before.left, work.bottom));
+        assert_eq!(close_open_editor(), Some(EditorResult::Closed));
+        unsafe {
+            let _ = DestroyWindow(owner);
+        }
+    }
+
+    /// The time row already says it in full; the footer has no room for it.
+    #[test]
+    fn an_end_before_the_start_is_not_repeated_in_the_footer() {
+        let owner = owner_window();
+        let editor = open_event(
+            owner,
+            POINT { x: 400, y: 300 },
+            Some("event-1-0"),
+            Some(LOCAL_CALENDAR),
+            false,
+        );
+        with_editor(editor, |ed| ed.apply_pick(Item::EndChip, Pick::Time(t(9, 0))));
+        activate(editor, Item::Save, false);
+        let shown = with_editor(editor, |ed| (ed.error, ed.status.clone()));
+        assert_eq!(shown, Some((Some(Key::EndBeforeStart), None)));
+        assert_eq!(close_open_editor(), Some(EditorResult::Closed));
+        unsafe {
             let _ = DestroyWindow(owner);
         }
     }
