@@ -419,12 +419,12 @@
 <section id="google-calendar" class="gcal" data-notch="idle" aria-labelledby="h-gcal">
   <div class="wrap narrow">
     <h2 id="h-gcal">Google Calendar</h2>
-    <p class="lead">Connecting Google Calendar is optional. You sign in on Google's own page, and your data goes only between your PC and Google. Vale never deletes events.</p>
+    <p class="lead">Connecting Google Calendar is optional. You sign in on Google's own page, and your data goes only between your PC and Google. Vale never deletes your Google events.</p>
     <details class="more">
       <summary>How Vale uses Google Calendar</summary>
       <div class="more-body">
         <p>You sign in in your browser, on Google's own page, using OAuth with PKCE. While you sign in, Vale listens on 127.0.0.1 on your PC for Google's reply, and only during the login. Release builds use Vale's own OAuth client. If you enter your own Client ID in Settings &gt; Integrations, yours is used instead.</p>
-        <p>Vale lists your calendars and events, creates new events in your primary calendar, and edits existing ones. It never deletes events. Read-only, recurring and multi-day events cannot be edited. While connected, it fetches your events again every 10 minutes.</p>
+        <p>Vale lists your calendars and events, creates new events in your primary calendar, and edits existing ones. It never deletes your Google events. Read-only, recurring and multi-day events cannot be edited. While connected, it fetches your events again every 10 minutes.</p>
         <p>Data goes only between your PC and Google. Vale has no server in between.</p>
         <h3>The two scopes</h3>
         <dl class="scopes">

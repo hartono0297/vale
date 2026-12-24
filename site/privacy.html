@@ -55,7 +55,7 @@
 <li><code>https://www.googleapis.com/auth/calendar.calendarlist.readonly</code>: Vale reads the list of your calendars and their colours, so events can be shown per calendar.</li>
 <li><code>https://www.googleapis.com/auth/calendar.events</code>: Vale reads your events to show them, creates new events in your primary calendar, and edits an existing event when you change it in Vale.</li>
 </ul>
-<p>Vale never deletes events. Read-only events, recurring events and multi-day events cannot be edited in Vale. While you are connected, Vale asks Google for your calendars and events again every 10 minutes.</p>
+<p>Vale never deletes your Google Calendar events. Read-only events, recurring events and multi-day events cannot be edited in Vale. While you are connected, Vale asks Google for your calendars and events again every 10 minutes.</p>
 
 <h3>Where it is stored</h3>
 <ul>
@@ -106,6 +106,7 @@
 <tr><th scope="row"><code>clipboard-images\</code></th><td>The full-size originals of the images in the clipboard history, one file each, at most 20 MB together (since Vale 5.9.1; earlier versions keep them in memory only). A file is deleted with its card.</td><td>Yes, Windows DPAPI</td><td>On and saved by default, with the clipboard history. Turning saving off deletes the folder.</td></tr>
 <tr><th scope="row"><code>notification-history.bin</code></th><td>For each Windows notification Vale saw: app name, time, title, body (up to 1024 characters) and the app logo. 50 entries by default, 10 to 200 in Settings.</td><td>Yes, Windows DPAPI</td><td>On and saved by default. Turning saving off deletes the file.</td></tr>
 <tr><th scope="row"><code>notes.json</code>, <code>reminders.json</code></th><td>Your notes and reminders. If Vale cannot read one of them, it keeps the damaged copy as <code>notes.json.bak</code> or <code>reminders.json.bak</code> (or <code>.bak2</code>, <code>.bak3</code> and so on, so no earlier copy is overwritten).</td><td>No, plain text</td><td>When you use Notes or Reminders</td></tr>
+<tr><th scope="row"><code>calendar-local.json</code></th><td>Calendar events you keep on this PC: title, date, times, notes and reminder. They are never sent to Google. If Vale cannot read the file, it keeps the damaged copy as <code>calendar-local.json.bak</code> (or <code>.bak2</code> and so on).</td><td>No, plain text</td><td>When you save an event on this PC</td></tr>
 <tr><th scope="row"><code>countdowns.json</code></th><td>Your countdown cards: each one's title, date, optional time, paper, whether it is pinned, its place on the screen and whether its notice was shown (since Vale 5.10.0). If Vale cannot read it, it keeps the damaged copy as <code>countdowns.json.bak</code>.</td><td>No, plain text</td><td>When you use the Countdown widget</td></tr>
 <tr><th scope="row"><code>cli-history.txt</code></th><td>The last 100 commands you typed in Vale's CLI.</td><td>No, plain text</td><td>When you use the CLI</td></tr>
 <tr><th scope="row"><code>cli-cwd.txt</code></th><td>The CLI's working folder.</td><td>No, plain text</td><td>When you use the CLI</td></tr>
