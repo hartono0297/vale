@@ -4535,6 +4535,7 @@ impl App {
                     self.settle_reminders(now);
                 }
             }
+            EditorResult::EventDeleted { .. } => {}
             EditorResult::Closed => {}
         }
         if closes {
@@ -11360,6 +11361,7 @@ fn event_editor_kind(
             calendar_id: None,
             draft: new_draft(date),
             read_only: false,
+            choose_place: false,
         });
     };
     let ev = events.iter().find(|e| e.id == id)?;
@@ -11368,6 +11370,7 @@ fn event_editor_kind(
         calendar_id: Some(ev.calendar_id.clone()),
         draft: draft_from(ev),
         read_only: !ev.editable,
+        choose_place: false,
     })
 }
 
@@ -15648,6 +15651,7 @@ mod tests {
                 calendar_id,
                 draft,
                 read_only,
+                ..
             }) => (event_id, calendar_id, draft.date, read_only),
             other => panic!("unexpected {other:?}"),
         };
