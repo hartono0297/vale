@@ -620,3 +620,16 @@ may be the PDB path:
 | 2034f03 (music-art branch) | 6,819,840 (+3,584, +3.5 KiB, +0.05 %) |
 
 No new crate or `windows` feature.
+
+## Calendar events on this PC (2026-12-25)
+
+`cargo build --release --locked` by the final reviewer on the cal-local branch
+at 66b10bb (before its last text fix), [[local-calendar-events]]; same folder
+name length as music-art; the delta also holds the 5.11.1 What's new entry:
+
+| Build | Bytes |
+|---|---|
+| 2034f03 (music-art branch) | 6,819,840 |
+| 66b10bb (cal-local branch) | 6,853,632 (+33,792, +33.0 KiB, +0.50 %) |
+
+No new crate or `windows` feature.

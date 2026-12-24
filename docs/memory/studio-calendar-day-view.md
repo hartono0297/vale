@@ -17,5 +17,7 @@ date: 2026-10-27
   done: see [[studio-media-progress-timer]].
 - The month grid is shared with the editors' date picker, see
   [[studio-editor-frame]].
+- Events can also live on this PC with no Google login, merged into the same
+  views: see [[local-calendar-events]].
 
 Part of [[v3-studio-overview]]. Listed in [[index]].

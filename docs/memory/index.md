@@ -54,6 +54,7 @@ One note per decision, gotcha or convention. Link each new note here.
 - [[panel-pages]]
 - [[notes-view]]: the Notes page scrolls and comes as Kartu, Daftar or Ringkas (2026-12-17): why it paged before, the wheel rule, the remembered view, when the list goes back to the top, `sync_notes` before the draw, icon and Mono gotchas
 - [[music-cover-whole]]: a wide music cover (Chrome's 150 x 84 YouTube frame) shows whole over a blurred copy on the Music page instead of being cropped and stretched (2026-12-18): the 1.3 rule, cubic enlarging capped at 1024 px, the lyrics card crop, snap only the letterboxed side; with [[media-session-priority]], [[lyrics-card]], [[d2d-bitmaps-vs-pixels]]
+- [[local-calendar-events]]: calendar events can live on this PC with no Google login (2026-12-25): `calendar-local.json` merged into every snapshot as `vale-local`, never sent to Google, place segments above the reminder pills, reminders on the existing one-shot timer, the clocks-back 30 s retry, the editor kept on screen
 - [[vale-rename]]: the Vale rename, what keeps the old name, and the 2026-11-01 repo rename to hartono0297/vale
 - [[google-built-in-client]]
 - [[github-pages]]: site/ goes to GitHub Pages through the Actions source (Pages cannot serve site/ directly), upload and deploy in two jobs since 2026-11-21 (deploy-pages#451); Geist woff2 fonts, one preload; site/img holds only logo.svg
