@@ -761,7 +761,7 @@ mod tests {
         );
         assert_eq!(
             save_error_message(Lang::Id, &AuthError::Reconnect),
-            "Gagal simpan: hubungkan ulang Google"
+            "Gagal simpan: masuk Google lagi"
         );
         assert_eq!(
             save_error_message(Lang::Id, &AuthError::Google("Not Found".into())),

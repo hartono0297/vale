@@ -188,7 +188,7 @@ keys! {
     SaveFailed => "Gagal simpan", "Couldn't save";
     ReasonNotConfigured => "Google belum diatur", "Google isn't set up";
     ReasonNeedsLogin => "hubungkan Google dulu", "connect Google first";
-    ReasonReconnect => "hubungkan ulang Google", "reconnect Google";
+    ReasonReconnect => "masuk Google lagi", "reconnect Google";
     ReasonScopes => "izin Google belum lengkap", "Google permissions incomplete";
     ReasonOffline => "tidak ada koneksi", "no connection";
     ReasonSyncStopped => "sinkron kalender berhenti", "calendar sync stopped";
