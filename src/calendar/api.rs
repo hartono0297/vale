@@ -497,6 +497,7 @@ mod tests {
             start: hm(9, 0),
             end: hm(10, 30),
             description: "catatan".into(),
+            remind: crate::calendar::Remind::None,
         }
     }
 

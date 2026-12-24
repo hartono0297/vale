@@ -80,7 +80,7 @@ use super::editor_popover::{
 use super::geometry::Rect;
 use super::icons::Icon;
 use super::tooltip::{self, KeyHint, Tip};
-use crate::calendar::EventDraft;
+use crate::calendar::{EventDraft, Remind};
 use crate::i18n::{self, Key, Lang, text, tr};
 use crate::reminders::{Repeat, local_unix};
 use crate::theme::{self, Accent, WindowPalette, radius};
@@ -291,6 +291,7 @@ impl EventState {
             start: self.start,
             end: self.end,
             description: from_edit_text(notes),
+            remind: Remind::None,
         }
     }
 
@@ -2919,6 +2920,7 @@ pub fn run_demo(which: Option<&str>) {
         start,
         end,
         description: "Bawa maket skala 1:100".into(),
+        remind: Remind::None,
     };
     let event =
         |event_id: Option<&str>, calendar: &str, draft: EventDraft, read_only| EditorKind::Event {
@@ -3158,6 +3160,7 @@ mod tests {
             start: t(start.0, start.1),
             end: t(end.0, end.1),
             description: String::new(),
+            remind: Remind::None,
         }
     }
 
@@ -3384,6 +3387,7 @@ mod tests {
                     start: t(10, 0),
                     end: t(11, 30),
                     description: "Bawa maket\nskala 1:100".into(),
+                    remind: Remind::None,
                 },
             }))
         );

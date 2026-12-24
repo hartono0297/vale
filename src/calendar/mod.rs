@@ -2,12 +2,16 @@
 //! events in local time, the snapshot the sync thread sends, and date ranges.
 
 pub mod api;
+pub mod local;
 pub mod sync;
 
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 
 use crate::model::CalView;
+
+/// The calendar id of the events kept on this PC (`local`).
+pub const LOCAL_CALENDAR: &str = "vale-local";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum EventTime {
@@ -53,6 +57,11 @@ impl CalEvent {
         matches!(self.start, EventTime::AllDay(_))
     }
 
+    /// Kept on this PC, not in Google.
+    pub fn is_local(&self) -> bool {
+        self.calendar_id == LOCAL_CALENDAR
+    }
+
     /// The title as drawn: "(Tanpa judul)" in the current language when the
     /// event has none, as Google's own UI does. Decided at draw time, so a
     /// language switch relabels cached events too.
@@ -65,9 +74,56 @@ impl CalEvent {
     }
 }
 
+/// Google is in play, so PC events carry their icon. Google events in the data
+/// count too: cached ones stay after a logout.
+pub fn marks_local(status: CalStatus, events: &[CalEvent]) -> bool {
+    matches!(
+        status,
+        CalStatus::Ok | CalStatus::Offline | CalStatus::Reconnect
+    ) || events.iter().any(|ev| !ev.is_local())
+}
+
+/// When a PC event reminds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Remind {
+    #[default]
+    None,
+    AtStart,
+    Min10,
+    Min30,
+    Hour1,
+    /// All day: 08:00 on the day.
+    Morning,
+    /// All day: 20:00 the day before.
+    EveningBefore,
+}
+
+impl Remind {
+    /// The editor's pills, in order.
+    pub fn choices(all_day: bool) -> &'static [Remind] {
+        if all_day {
+            &[Remind::None, Remind::Morning, Remind::EveningBefore]
+        } else {
+            &[
+                Remind::None,
+                Remind::AtStart,
+                Remind::Min10,
+                Remind::Min30,
+                Remind::Hour1,
+            ]
+        }
+    }
+
+    /// The pill a new event starts on.
+    pub fn first_pick(all_day: bool) -> Remind {
+        if all_day { Remind::None } else { Remind::Min10 }
+    }
+}
+
 /// What the event editor edits: one title, one date, and either all-day or a
 /// start/end time on that date.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventDraft {
     pub title: String,
     pub date: NaiveDate,
@@ -75,6 +131,9 @@ pub struct EventDraft {
     pub start: NaiveTime,
     pub end: NaiveTime,
     pub description: String,
+    /// PC events only; Google never gets it.
+    #[serde(default)]
+    pub remind: Remind,
 }
 
 /// Times shown for an all-day event if the user unticks "Seharian".
@@ -93,6 +152,7 @@ pub fn draft_from(ev: &CalEvent) -> EventDraft {
         start,
         end,
         description: ev.description.clone(),
+        remind: Remind::None,
     }
 }
 
@@ -105,6 +165,7 @@ pub fn new_draft(date: NaiveDate) -> EventDraft {
         start: DEFAULT_START,
         end: DEFAULT_END,
         description: String::new(),
+        remind: Remind::first_pick(false),
     }
 }
 
@@ -124,7 +185,7 @@ pub enum CalStatus {
     NotConfigured,
     /// Never connected (or the consent screen was cancelled): "Hubungkan Google".
     NeedsLogin,
-    /// The refresh token was revoked or expired: "Hubungkan ulang Google".
+    /// The refresh token was revoked or expired: "Masuk Google lagi".
     Reconnect,
     Ok,
     /// The last fetch failed; `events` are from the cache or an earlier fetch.
@@ -381,5 +442,38 @@ mod tests {
         assert!(!fits_draft(&s, &e));
         let e = EventTime::At(local(2026, 10, 25, 23, 30));
         assert!(fits_draft(&s, &e));
+    }
+
+    #[test]
+    fn the_pc_icon_shows_only_when_google_is_in_play() {
+        let mut pc = event(
+            "a",
+            EventTime::AllDay(date(2026, 12, 23)),
+            EventTime::AllDay(date(2026, 12, 24)),
+        );
+        pc.calendar_id = LOCAL_CALENDAR.into();
+        let google = event("b", pc.start.clone(), pc.end.clone());
+        assert!(pc.is_local() && !google.is_local());
+        for s in [CalStatus::Ok, CalStatus::Offline, CalStatus::Reconnect] {
+            assert!(marks_local(s, &[pc.clone()]), "{s:?}");
+        }
+        for s in [CalStatus::NotConfigured, CalStatus::NeedsLogin] {
+            assert!(!marks_local(s, &[pc.clone()]), "{s:?}");
+            assert!(
+                marks_local(s, &[pc.clone(), google.clone()]),
+                "cached Google events, {s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_event_starts_on_the_ten_minute_reminder() {
+        assert_eq!(new_draft(date(2026, 12, 23)).remind, Remind::Min10);
+        assert_eq!(Remind::first_pick(true), Remind::None);
+        assert_eq!(Remind::choices(false).len(), 5);
+        assert_eq!(
+            Remind::choices(true),
+            [Remind::None, Remind::Morning, Remind::EveningBefore]
+        );
     }
 }
