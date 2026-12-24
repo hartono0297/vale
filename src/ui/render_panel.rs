@@ -190,6 +190,8 @@ const BLOCK_TINT: f32 = 0.2;
 const CHIP_TINT: f32 = 0.14;
 /// How far block text moves from the event colour towards the text colour.
 const BLOCK_TEXT_MIX: f32 = 0.55;
+/// A narrower day block has no PC icon: it would leave the title a letter or two.
+const BLOCK_MARK_MIN_W: f32 = 70.0;
 /// The "Terlewat" tag's fill under its ochre text.
 const TAG_TINT: f32 = 0.16;
 /// The round playhead on the Music page's progress bar.
@@ -5084,7 +5086,7 @@ impl Renderer {
                 continue;
             }
             self.fill_wash(base, BLOCK_TINT, *r, radius::BLOCK);
-            let inner = self.mark_at_end(inset(*r, 9.0, 0.0), marked);
+            let inner = self.mark_at_end(inset(*r, 9.0, 0.0), marked && r.w >= BLOCK_MARK_MIN_W);
             let time = event_time_label(lang, ev);
             if r.h >= 30.0 {
                 let title = Rect {
