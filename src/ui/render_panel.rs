@@ -32,7 +32,7 @@ use super::{
     ShelfPreviewView, SystemView, ToastBadgeView, color, d2d_rect, mix,
 };
 use crate::audio::{self, MixerRow, Target};
-use crate::calendar::{CalEvent, CalStatus, EventTime, events_on, range_for};
+use crate::calendar::{CalEvent, CalStatus, EventTime, events_on, marks_local, range_for};
 use crate::clean::{CleanCat, CleanMode};
 use crate::cli_folders::{MenuItem, RowNote, Section};
 use crate::cli_panel::{LineKind, RunState, echo_command, line_kind, visible_range};
@@ -4829,15 +4829,34 @@ impl Renderer {
             self.text_colored(label, &self.fonts.small_center, r, ink, 1.0);
         }
 
+        let mark = marks_local(snap.status, events);
         match l.view {
-            CalView::Month => self.paint_month(l, frame, lang),
-            CalView::Week => self.paint_week(l, frame, lang),
-            CalView::Day => self.paint_day(l, events, lang),
+            CalView::Month => self.paint_month(l, frame, mark, lang),
+            CalView::Week => self.paint_week(l, frame, mark, lang),
+            CalView::Day => self.paint_day(l, events, mark, lang),
         }
         self.paint_add(l, snap.status, lang);
     }
 
-    fn paint_month(&self, l: &CalendarLayout, frame: &Frame, lang: Lang) {
+    /// The monitor icon of an event kept on this PC, in `mark_rect`'s place.
+    fn paint_mark(&self, at: Rect, size: f32) {
+        self.icon_colored(Icon::Monitor, at, size, self.palette.secondary, 1.0, None);
+    }
+
+    /// `area` for an event's text; with `marked` the icon is drawn at its
+    /// right end and the text stops before it.
+    fn mark_at_end(&self, area: Rect, marked: bool) -> Rect {
+        if !marked {
+            return area;
+        }
+        let at = mark_rect(area.right(), area);
+        self.paint_mark(at, at.w);
+        Rect { w: (at.x - 4.0 - area.x).max(0.0), ..area }
+    }
+
+    /// `mark`: PC events carry their icon (`marks_local`), here and in the
+    /// other views.
+    fn paint_month(&self, l: &CalendarLayout, frame: &Frame, mark: bool, lang: Lang) {
         let p = self.palette;
         let events = &frame.calendar.events;
         // The grid starts on a Monday: the first row names the weekdays.
@@ -4894,7 +4913,12 @@ impl Renderer {
                 h: 14.0,
             };
             self.text(ev.shown_title(), &self.fonts.body_medium, title, 1.0);
-            self.text2(&event_time_label(lang, ev), &self.fonts.small, time);
+            let label = event_time_label(lang, ev);
+            self.text2(&label, &self.fonts.small, time);
+            if mark && ev.is_local() {
+                let end = time.x + self.text_width(&label, &self.fonts.small);
+                self.paint_mark(mark_rect(end, time), 11.0);
+            }
         }
         if let Some((n, r)) = l.more {
             self.text2(&more_label(lang, n), &self.fonts.small, r);
@@ -4936,7 +4960,7 @@ impl Renderer {
 
     /// Seven columns: the day's name and number (today in the accent), then
     /// its events as chips with a coloured edge; all-day ones as tinted bands.
-    fn paint_week(&self, l: &CalendarLayout, frame: &Frame, lang: Lang) {
+    fn paint_week(&self, l: &CalendarLayout, frame: &Frame, mark: bool, lang: Lang) {
         let p = self.palette;
         let events = &frame.calendar.events;
         for (d, col) in &l.week_columns {
@@ -4990,8 +5014,10 @@ impl Renderer {
                 w: r.w - 9.0,
                 ..*r
             };
+            let marked = mark && ev.is_local();
             if ev.all_day() {
-                self.text(ev.shown_title(), &self.fonts.chip_title, inner, 1.0);
+                let area = self.mark_at_end(inner, marked);
+                self.text(ev.shown_title(), &self.fonts.chip_title, area, 1.0);
             } else {
                 let title = Rect {
                     y: r.y + 3.0,
@@ -5007,6 +5033,10 @@ impl Renderer {
                 if let EventTime::At(start) = &ev.start {
                     let at = i18n::time_hm(lang, start.naive_local());
                     self.text2(&at, &self.fonts.chip_time, time);
+                    if marked {
+                        let end = time.x + self.text_width(&at, &self.fonts.chip_time);
+                        self.paint_mark(mark_rect(end, time), 9.0);
+                    }
                 }
             }
         }
@@ -5017,7 +5047,7 @@ impl Renderer {
 
     /// All-day bands, then the hour lines with their labels, the events as
     /// tinted blocks, and the "now" line with its dot.
-    fn paint_day(&self, l: &CalendarLayout, events: &[CalEvent], lang: Lang) {
+    fn paint_day(&self, l: &CalendarLayout, events: &[CalEvent], mark: bool, lang: Lang) {
         let p = self.palette;
         for (hour, y) in &l.hours {
             let label = Rect {
@@ -5044,17 +5074,17 @@ impl Renderer {
             };
             let base = event_color(ev, &p);
             let ink = mix(base, p.text, BLOCK_TEXT_MIX);
+            let marked = mark && ev.is_local();
             if ev.all_day() {
                 self.set_color(base, BAND_TINT);
                 self.fill_round(*r, radius::SEGMENT);
                 let label = format!("{} · {}", text(lang, Key::AllDay), ev.shown_title());
-                let area = inset(*r, 9.0, 0.0);
+                let area = self.mark_at_end(inset(*r, 9.0, 0.0), marked);
                 self.text_colored(&label, &self.fonts.small, area, ink, 1.0);
                 continue;
             }
-            self.set_color(base, BLOCK_TINT);
-            self.fill_round(*r, radius::BLOCK);
-            let inner = inset(*r, 9.0, 0.0);
+            self.fill_wash(base, BLOCK_TINT, *r, radius::BLOCK);
+            let inner = self.mark_at_end(inset(*r, 9.0, 0.0), marked);
             let time = event_time_label(lang, ev);
             if r.h >= 30.0 {
                 let title = Rect {
@@ -5110,7 +5140,7 @@ impl Renderer {
         }
     }
 
-    /// "+ Tambah acara" in the accent, and the Google button.
+    /// "+ Tambah acara" in the accent, and the Google link, underlined.
     fn paint_add(&self, l: &CalendarLayout, status: CalStatus, lang: Lang) {
         let p = self.palette;
         let plus = Rect { w: 16.0, ..l.add };
@@ -5123,8 +5153,6 @@ impl Renderer {
         let add = text(lang, Key::AddEvent);
         self.text_colored(add, &self.fonts.eleven, label, p.accent, 1.0);
         if let Some(r) = l.connect {
-            self.set_color(p.accent, 1.0);
-            self.fill_round(r, radius::CONTROL);
             let label = text(
                 lang,
                 if status == CalStatus::Reconnect {
@@ -5133,7 +5161,15 @@ impl Renderer {
                     Key::ConnectGoogle
                 },
             );
-            self.text_colored(label, &self.fonts.body_center, r, p.on_accent, 1.0);
+            self.text2(label, &self.fonts.eleven, r);
+            let line = Rect {
+                x: r.x,
+                y: r.y + 18.0,
+                w: self.text_width(label, &self.fonts.eleven).min(r.w),
+                h: 1.0,
+            };
+            self.set_color(p.dot_off, 1.0);
+            self.fill_round(line, 0.0);
         }
     }
 
@@ -6307,6 +6343,18 @@ fn more_label(lang: Lang, n: usize) -> String {
     }
 }
 
+/// Where a PC event's icon goes: 5 right of the time text, never past the
+/// right edge of `row`, the text's line.
+pub(super) fn mark_rect(text_right: f32, row: Rect) -> Rect {
+    const SIZE: f32 = 11.0;
+    Rect {
+        x: (text_right + 5.0).min(row.right() - SIZE),
+        y: row.y + (row.h - SIZE) / 2.0,
+        w: SIZE,
+        h: SIZE,
+    }
+}
+
 /// "09.00" (Indonesian) or "09:00": an hour line's label; 24 for the end of
 /// the day.
 fn hour_label(lang: Lang, hour: u32) -> String {
@@ -6616,6 +6664,26 @@ mod tests {
         assert_eq!(phone_hint_key(true, false), Key::PhoneTailscaleHint);
         assert_eq!(phone_hint_key(false, true), Key::PhonePublicHint);
         assert_eq!(phone_hint_key(false, false), Key::PhoneFirewall);
+    }
+
+    #[test]
+    fn the_add_row_labels_fit() {
+        use crate::ui::panel_layout::{ADD_W, LINK_W};
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut r = Renderer::new().expect("renderer");
+        for ui in [UiFont::Sans, UiFont::Mono] {
+            r.set_ui_font(ui).expect("font");
+            for lang in [Lang::Id, Lang::En] {
+                let w = |key| r.text_width(text(lang, key), &r.fonts.eleven);
+                let add = w(Key::AddEvent) + 20.0;
+                assert!(add <= ADD_W, "{ui:?} {lang:?}: add {add}");
+                for key in [Key::ConnectGoogle, Key::ReconnectGoogle] {
+                    assert!(w(key) <= LINK_W, "{ui:?} {lang:?}: link {}", w(key));
+                }
+            }
+        }
     }
 
     fn design_scan() -> ScanResult {
