@@ -62,8 +62,11 @@ use crate::arrange_overlay;
 use crate::arrange_win;
 use crate::audio;
 use crate::behind;
+use crate::calendar::local::{LocalEvent, LocalEvents};
 use crate::calendar::sync::{SyncHandle, SyncRequest, post_status, save_failed_notice, spawn_sync};
-use crate::calendar::{CalEvent, CalStatus, CalendarSnapshot, draft_from, new_draft};
+use crate::calendar::{
+    CalEvent, CalStatus, CalendarSnapshot, LOCAL_CALENDAR, draft_from, new_draft,
+};
 use crate::claude::pipe_server::{PipeServer, spawn_pipe_server};
 use crate::clean::{self, CleanCat, CleanEvent, Cleaner, ScanResult};
 use crate::cli::{self, Builtin, CliEvent, History, HistoryCursor, RunHandle, Session};
@@ -490,6 +493,8 @@ const DAY_MS: u32 = 60_000;
 const REMINDER_MAX_MS: i64 = 3_600_000;
 /// A reminder fired this much after its time (sleep, clock change) says "Terlewat".
 const REMINDER_LATE_SECS: i64 = 60;
+/// How soon a PC event's reminder that is past but not due is looked at again.
+const RING_RETRY_SECS: i64 = 30;
 /// Values table: page slide duration (ease-out).
 const SLIDE_MS: f32 = 220.0;
 /// Values table: the open calendar re-asks for its range once data is this old.
@@ -631,6 +636,9 @@ pub fn run(media_log_flag: bool, start: Start) {
     let today = Local::now().date_naive();
     let notes = NotesStore::open(NotesStore::default_path());
     let reminders = RemindersStore::open(RemindersStore::default_path());
+    let local_events = LocalEvents::open(LocalEvents::default_path());
+    let mut calendar = CalendarSnapshot::empty(CalStatus::NotConfigured, today);
+    local_events.merge_into(&mut calendar.events);
     // Sends the cached calendar at once; the first range is asked for below.
     let sync = spawn_sync(tx.clone(), poster(hwnd, WM_APP_EVENT), config.clone());
     // Files dropped on the island go to the shelf.
@@ -663,7 +671,8 @@ pub fn run(media_log_flag: bool, start: Start) {
             renderer,
             config,
             state: IslandState::new(today, pomodoro),
-            calendar: CalendarSnapshot::empty(CalStatus::NotConfigured, today),
+            calendar,
+            local_events,
             notes,
             reminders,
             reminder_fired: Vec::new(),
@@ -902,6 +911,9 @@ pub fn run(media_log_flag: bool, start: Start) {
             app.apply_now(Event::Notice(notice));
         }
         if let Some(notice) = reminders_unreadable_notice(&app.reminders) {
+            app.apply_now(Event::Notice(notice));
+        }
+        if let Some(notice) = local_events_unreadable_notice(&app.local_events) {
             app.apply_now(Event::Notice(notice));
         }
         // Reminders that came due while the island was off ring now.
@@ -1181,12 +1193,13 @@ struct App {
     renderer: Renderer,
     config: Config,
     state: IslandState,
-    /// The latest calendar data from the sync thread.
+    /// The latest calendar data from the sync thread, with the PC events in it.
     calendar: CalendarSnapshot,
+    local_events: LocalEvents,
     notes: NotesStore,
     reminders: RemindersStore,
-    /// Due reminders whose notice was raised and not yet dismissed; the timer
-    /// skips them.
+    /// Due reminders, PC events' included, whose notice was raised and not yet
+    /// dismissed; the timer skips them.
     reminder_fired: Vec<String>,
     /// `None` once shut down.
     sync: Option<SyncHandle>,
@@ -1869,7 +1882,8 @@ impl App {
                 // A session without metadata yet has nothing to show.
                 Event::Media(Some(m)) if m.title.is_empty() => Event::Media(None),
                 // Only `App` keeps the calendar; the reducer has no use for it.
-                Event::Calendar(snapshot) => {
+                Event::Calendar(mut snapshot) => {
+                    self.local_events.merge_into(&mut snapshot.events);
                     self.calendar = snapshot;
                     if std::mem::take(&mut self.greet_pending) {
                         self.greet_ready = true;
@@ -3164,7 +3178,13 @@ impl App {
             }
             Effect::ToggleNoteSticky(id) => self.sticky_toggle(&id),
             Effect::OpenEventEditor { event_id, date } => {
-                let kind = event_editor_kind(&self.calendar.events, event_id.as_deref(), date)?;
+                let kind = event_editor_kind(
+                    &self.calendar.events,
+                    &self.local_events,
+                    self.calendar.status,
+                    event_id.as_deref(),
+                    date,
+                )?;
                 return self.open_editor(kind);
             }
             Effect::OpenReminderEditor(id) => {
@@ -3275,7 +3295,11 @@ impl App {
             Effect::ReminderDone(id) => {
                 // The reducer already took its notice down.
                 self.reminder_fired.retain(|f| *f != id);
-                if self
+                if self.local_events.get(&id).is_some() {
+                    if let Err(error) = self.local_events.dismiss(&id) {
+                        self.local_events_failed(&error, now);
+                    }
+                } else if self
                     .reminders
                     .mark_done_or_advance(&id, Local::now().timestamp())
                 {
@@ -3292,12 +3316,14 @@ impl App {
         None
     }
 
-    /// Raises a notice (and one sound) for every reminder whose time has come
-    /// and that is not showing yet, then re-arms the timer. At startup they all
-    /// say "Terlewat"; later only those fired well after their time (sleep).
+    /// Raises a notice (and one sound) for every reminder, a PC event's too,
+    /// whose time has come and that is not showing yet, then re-arms the timer.
+    /// At startup they all say "Terlewat"; later only those fired well after
+    /// their time (sleep). An event that is already over is dropped in silence.
     fn fire_reminders(&mut self, startup: bool) {
         let now = Instant::now();
-        let unix = Local::now().timestamp();
+        let clock = Local::now();
+        let (unix, wall) = (clock.timestamp(), clock.naive_local());
         let mut rang = false;
         for id in due_now(self.reminders.list(), unix) {
             if self.reminder_fired.contains(&id) {
@@ -3314,6 +3340,26 @@ impl App {
             self.apply(Event::Notice(notice), now);
             rang = true;
         }
+        for id in self.local_events.due(wall) {
+            if self.reminder_fired.contains(&id) {
+                continue;
+            }
+            if self.local_events.is_over(&id, wall) {
+                // If the write fails, the next start drops it again.
+                let _ = self.local_events.dismiss(&id);
+                continue;
+            }
+            let Some(notice) = self
+                .local_events
+                .get(&id)
+                .map(|ev| event_notice(ev, wall, startup))
+            else {
+                continue;
+            };
+            self.reminder_fired.push(id);
+            self.apply(Event::Notice(notice), now);
+            rang = true;
+        }
         if rang {
             play_phase_sound();
             self.refresh(now);
@@ -3321,7 +3367,7 @@ impl App {
         self.arm_reminders();
     }
 
-    /// One-shot to the earliest reminder not showing yet, capped at
+    /// One-shot to the earliest reminder or PC event not showing yet, capped at
     /// `REMINDER_MAX_MS` so a clock change or sleep is caught within the hour.
     fn arm_reminders(&self) {
         let pending: Vec<Reminder> = self
@@ -3331,7 +3377,9 @@ impl App {
             .filter(|r| !self.reminder_fired.contains(&r.id))
             .cloned()
             .collect();
-        let wait = reminder_wait_ms(next_due(&pending), Local::now().timestamp_millis());
+        let now_ms = Local::now().timestamp_millis();
+        let ring = ring_or_retry(self.local_events.next_ring(&self.reminder_fired), now_ms);
+        let wait = reminder_wait_ms(earliest(next_due(&pending), ring), now_ms);
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_REMINDER);
             if let Some(ms) = wait {
@@ -3343,7 +3391,9 @@ impl App {
     /// After an edit or delete: notices of reminders that are no longer due
     /// come down, and the timer follows the new times.
     fn settle_reminders(&mut self, now: Instant) {
-        let due = due_now(self.reminders.list(), Local::now().timestamp());
+        let clock = Local::now();
+        let mut due = due_now(self.reminders.list(), clock.timestamp());
+        due.extend(self.local_events.due(clock.naive_local()));
         let (keep, gone): (Vec<String>, Vec<String>) = std::mem::take(&mut self.reminder_fired)
             .into_iter()
             .partition(|id| due.contains(id));
@@ -3363,6 +3413,21 @@ impl App {
             );
             self.apply(Event::Notice(notice), now);
         }
+    }
+
+    /// The PC events changed: the views and the reminders follow.
+    fn local_events_changed(&mut self, now: Instant) {
+        self.local_events.merge_into(&mut self.calendar.events);
+        self.settle_reminders(now);
+    }
+
+    fn local_events_failed(&mut self, error: &std::io::Error, now: Instant) {
+        let notice = island_notice(
+            "calendar-local",
+            tr(Key::LocalEventsSaveFailed),
+            &error.to_string(),
+        );
+        self.apply(Event::Notice(notice), now);
     }
 
     /// What the panel shows, for `follow_transition`.
@@ -4491,6 +4556,30 @@ impl App {
                 event_id,
                 calendar_id,
                 draft,
+            } if calendar_id.as_deref() == Some(LOCAL_CALENDAR) => {
+                let reply = self.editor.map_or(0, |hwnd| hwnd.0 as isize);
+                let wall = Local::now().naive_local();
+                let saved = match self
+                    .local_events
+                    .save_event(event_id.as_deref(), draft, wall)
+                {
+                    Ok(_) => {
+                        self.local_events_changed(now);
+                        Ok(())
+                    }
+                    Err(_) => Err(i18n::save_failed_because(
+                        i18n::lang(),
+                        tr(Key::ReasonDisk),
+                    )),
+                };
+                if let Some(message) = post_status(reply, saved) {
+                    self.apply(Event::Notice(save_failed_notice(message)), now);
+                }
+            }
+            EditorResult::EventSave {
+                event_id,
+                calendar_id,
+                draft,
             } => {
                 let reply = self.editor.map_or(0, |hwnd| hwnd.0 as isize);
                 let request = SyncRequest::Save {
@@ -4535,7 +4624,10 @@ impl App {
                     self.settle_reminders(now);
                 }
             }
-            EditorResult::EventDeleted { .. } => {}
+            EditorResult::EventDeleted { id } => match self.local_events.delete(&id) {
+                Ok(_) => self.local_events_changed(now),
+                Err(error) => self.local_events_failed(&error, now),
+            },
             EditorResult::Closed => {}
         }
         if closes {
@@ -11350,20 +11442,34 @@ fn note_editor_kind(notes: &NotesStore, id: Option<&str>) -> EditorKind {
 
 /// The event editor for `event_id` (read-only unless the event is editable),
 /// or a new event on `date`. `None` when the event is no longer in the data.
+/// Without a usable Google login a new event can only go to this PC.
 fn event_editor_kind(
     events: &[CalEvent],
+    local: &LocalEvents,
+    status: CalStatus,
     event_id: Option<&str>,
     date: NaiveDate,
 ) -> Option<EditorKind> {
     let Some(id) = event_id else {
+        let google = matches!(status, CalStatus::Ok | CalStatus::Offline);
         return Some(EditorKind::Event {
             event_id: None,
-            calendar_id: None,
+            calendar_id: (!google).then(|| LOCAL_CALENDAR.into()),
             draft: new_draft(date),
+            read_only: false,
+            choose_place: google,
+        });
+    };
+    // The stored draft, not the shown event: only it knows the reminder.
+    if let Some(ev) = local.get(id) {
+        return Some(EditorKind::Event {
+            event_id: Some(ev.id.clone()),
+            calendar_id: Some(LOCAL_CALENDAR.into()),
+            draft: ev.draft.clone(),
             read_only: false,
             choose_place: false,
         });
-    };
+    }
     let ev = events.iter().find(|e| e.id == id)?;
     Some(EditorKind::Event {
         event_id: Some(ev.id.clone()),
@@ -11485,6 +11591,17 @@ fn reminders_unreadable_notice(reminders: &RemindersStore) -> Option<Notice> {
     })
 }
 
+/// At startup: calendar-local.json exists but could not be read or parsed.
+fn local_events_unreadable_notice(local: &LocalEvents) -> Option<Notice> {
+    local.load_failed().then(|| {
+        island_notice(
+            "calendar-local-unreadable",
+            tr(Key::LocalEventsUnreadable),
+            tr(Key::LocalEventsUnreadableBody),
+        )
+    })
+}
+
 /// The sticky notice for a reminder whose time came: its text over the time
 /// ("09.30", or "26 Okt 09.30" on another day), marked "Terlewat · " when it
 /// is announced late: at startup, or over a minute after its time.
@@ -11515,6 +11632,51 @@ fn reminder_notice(r: &Reminder, now: i64, startup: bool) -> Notice {
         body,
         kind: NoticeKind::Reminder { id: r.id.clone() },
     }
+}
+
+/// The same sticky notice for a PC event: its title over when it is ("Mulai
+/// 15.00", "Seharian", with the date when that is not today), marked
+/// "Terlewat · " as a reminder's is.
+fn event_notice(ev: &LocalEvent, now: NaiveDateTime, startup: bool) -> Notice {
+    let lang = i18n::lang();
+    let d = &ev.draft;
+    let day = (d.date != now.date()).then(|| i18n::short_date(lang, d.date));
+    let when = if d.all_day {
+        let all_day = i18n::text(lang, Key::AllDay);
+        day.map_or(all_day.into(), |day| format!("{all_day} · {day}"))
+    } else {
+        let time = i18n::time_hm(lang, d.date.and_time(d.start));
+        i18n::event_starts(lang, &day.map_or(time.clone(), |day| format!("{day} {time}")))
+    };
+    let late = startup
+        || ev
+            .ring
+            .is_some_and(|ring| (now - ring).num_seconds() > REMINDER_LATE_SECS);
+    let body = if late {
+        format!("{} · {when}", i18n::text(lang, Key::Missed))
+    } else {
+        when
+    };
+    Notice {
+        key: format!("event-remind-{}", ev.id),
+        source: tr(Key::SourceCalendar).into(),
+        title: ev.draft.title.clone(),
+        body,
+        kind: NoticeKind::Reminder { id: ev.id.clone() },
+    }
+}
+
+fn earliest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    a.into_iter().chain(b).min()
+}
+
+/// When to look at a PC event's `ring` (Unix seconds). In the second pass of an
+/// hour the clocks repeat, `ring` is the first pass's instant: past, while the
+/// wall clock says it is not due yet. Waiting 1 ms for it would spin.
+fn ring_or_retry(ring: Option<i64>, now_ms: i64) -> Option<i64> {
+    let now = now_ms.div_euclid(1000);
+    // One more second, since `now` is rounded down.
+    ring.map(|r| if r <= now { now + 1 + RING_RETRY_SECS } else { r })
 }
 
 /// Milliseconds until the reminder due at `next` (Unix seconds), plus 1 ms
@@ -13124,6 +13286,7 @@ unsafe extern "system" fn wnd_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::calendar::{EventDraft, Remind};
     use crate::ui::geometry::{LYRIC_RESIZE_MS, lyric_shape, lyric_width};
 
     #[test]
@@ -15645,7 +15808,9 @@ mod tests {
             editable,
         };
         let events = [event("rw", true), event("ro", false)];
-        let open = |id| match event_editor_kind(&events, id, date(27)) {
+        let (local, _) = local_events("read-only");
+        let kind = |id| event_editor_kind(&events, &local, CalStatus::Ok, id, date(27));
+        let open = |id| match kind(id) {
             Some(EditorKind::Event {
                 event_id,
                 calendar_id,
@@ -15665,7 +15830,149 @@ mod tests {
         );
         // New: on the selected date, writable, into the primary calendar.
         assert_eq!(open(None), (None, None, date(27), false));
-        assert_eq!(event_editor_kind(&events, Some("gone"), date(27)), None);
+        assert_eq!(kind(Some("gone")), None);
+    }
+
+    /// An empty store of PC events, and the folder it would write in.
+    fn local_events(tag: &str) -> (LocalEvents, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("vale-app-events-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (LocalEvents::open(dir.join("calendar-local.json")), dir)
+    }
+
+    /// "Servis motor" on the 27th, 15:00 to 16:00.
+    fn service_draft(remind: Remind) -> EventDraft {
+        EventDraft {
+            title: "Servis motor".into(),
+            start: NaiveTime::from_hms_opt(15, 0, 0).unwrap(),
+            end: NaiveTime::from_hms_opt(16, 0, 0).unwrap(),
+            remind,
+            ..new_draft(date(27))
+        }
+    }
+
+    #[test]
+    fn a_new_event_goes_where_the_login_allows() {
+        let (local, _) = local_events("new");
+        for (status, calendar, choice) in [
+            (CalStatus::Ok, None, true),
+            (CalStatus::Offline, None, true),
+            (CalStatus::NotConfigured, Some("vale-local"), false),
+            (CalStatus::NeedsLogin, Some("vale-local"), false),
+            (CalStatus::Reconnect, Some("vale-local"), false),
+        ] {
+            match event_editor_kind(&[], &local, status, None, date(27)) {
+                Some(EditorKind::Event {
+                    event_id: None,
+                    calendar_id,
+                    draft,
+                    read_only: false,
+                    choose_place,
+                }) => {
+                    assert_eq!(calendar_id.as_deref(), calendar, "{status:?}");
+                    assert_eq!(choose_place, choice, "{status:?}");
+                    assert_eq!(draft.remind, Remind::Min10, "{status:?}");
+                }
+                other => panic!("{status:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_pc_event_opens_with_its_stored_reminder() {
+        let (mut local, dir) = local_events("open");
+        let draft = service_draft(Remind::Min30);
+        let now = date(26).and_hms_opt(8, 0, 0).unwrap();
+        let id = local.save_event(None, draft.clone(), now).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut events = Vec::new();
+        local.merge_into(&mut events);
+        assert_eq!(
+            event_editor_kind(&events, &local, CalStatus::NeedsLogin, Some(&id), date(26)),
+            Some(EditorKind::Event {
+                event_id: Some(id),
+                calendar_id: Some("vale-local".into()),
+                draft,
+                read_only: false,
+                choose_place: false,
+            })
+        );
+    }
+
+    #[test]
+    fn event_notice_on_time_late_and_on_another_day() {
+        let at = |d, h, m| date(d).and_hms_opt(h, m, 0).unwrap();
+        let ev = |draft, ring| LocalEvent {
+            id: "event-1-0".into(),
+            draft,
+            ring: Some(ring),
+        };
+        let timed = ev(service_draft(Remind::Min10), at(27, 14, 50));
+        let on_time = event_notice(&timed, at(27, 14, 50), false);
+        assert_eq!(on_time.title, "Servis motor");
+        assert_eq!(on_time.body, "Mulai 15.00");
+        assert_eq!(on_time.source, "Kalender");
+        assert_eq!(on_time.key, "event-remind-event-1-0");
+        assert_eq!(
+            on_time.kind,
+            NoticeKind::Reminder {
+                id: "event-1-0".into()
+            }
+        );
+        // Woken from sleep five minutes late; at startup it was missed while off.
+        let late = event_notice(&timed, at(27, 14, 55), false);
+        assert_eq!(late.body, "Terlewat · Mulai 15.00");
+        let missed = event_notice(&timed, at(27, 14, 50), true);
+        assert_eq!(missed.body, "Terlewat · Mulai 15.00");
+        // The day before: with the event's date.
+        let eve = ev(service_draft(Remind::Min10), at(26, 20, 0));
+        let body = |ev: &LocalEvent, now| event_notice(ev, now, false).body;
+        assert_eq!(body(&eve, at(26, 20, 0)), "Mulai 27 Okt 15.00");
+        let all_day = |remind| EventDraft {
+            all_day: true,
+            ..service_draft(remind)
+        };
+        let morning = ev(all_day(Remind::Morning), at(27, 8, 0));
+        assert_eq!(body(&morning, at(27, 8, 0)), "Seharian");
+        let evening = ev(all_day(Remind::EveningBefore), at(26, 20, 0));
+        assert_eq!(body(&evening, at(26, 20, 0)), "Seharian · 27 Okt");
+        i18n::set_lang(i18n::Lang::En);
+        assert_eq!(body(&timed, at(27, 14, 50)), "Starts 15:00");
+        assert_eq!(body(&timed, at(27, 14, 55)), "Missed · Starts 15:00");
+    }
+
+    #[test]
+    fn unreadable_pc_events_are_announced() {
+        let (none, dir) = local_events("bad");
+        assert_eq!(local_events_unreadable_notice(&none), None);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("calendar-local.json"), "[{").unwrap();
+        let bad = LocalEvents::open(dir.join("calendar-local.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let notice = local_events_unreadable_notice(&bad).expect("a notice");
+        assert_eq!(notice.title, "calendar-local.json tidak terbaca");
+    }
+
+    #[test]
+    fn the_timer_takes_the_earlier_of_both() {
+        assert_eq!(earliest(None, None), None);
+        assert_eq!(earliest(Some(5), None), Some(5));
+        assert_eq!(earliest(None, Some(7)), Some(7));
+        assert_eq!(earliest(Some(9), Some(7)), Some(7));
+    }
+
+    #[test]
+    fn a_past_event_reminder_waits_instead_of_spinning() {
+        let wait = |ring, now_ms| reminder_wait_ms(ring_or_retry(ring, now_ms), now_ms);
+        assert_eq!(wait(None, 100_500), None);
+        // Still ahead: exactly its time.
+        assert_eq!(wait(Some(100), 99_400), Some(601));
+        // Past by the clock's first pass through a repeated hour.
+        for now_ms in [100_000, 100_500, 100_999, 3_000_000] {
+            let ms = wait(Some(100), now_ms).unwrap();
+            assert!((30_000..=31_001).contains(&ms), "{now_ms}: {ms}");
+        }
     }
 
     fn local_unix(d: NaiveDate, h: u32, m: u32) -> i64 {
