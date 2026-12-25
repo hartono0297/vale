@@ -29,6 +29,24 @@ pub struct Entry {
 /// Newest first. Add the entry for a version before bumping it.
 pub static ENTRIES: &[Entry] = &[
     Entry {
+        version: "5.12.0",
+        id: &[
+            "Tambah acara di Kalender tanpa login Google. Acaranya disimpan di PC ini.",
+            "Acara di PC ini bisa kamu ubah, hapus, dan beri pengingat.",
+            "Kalau Google tersambung, acara PC tampil di samping acara Google dengan ikon monitor.",
+            "Saat menambah acara, pilih mau simpan di PC ini atau di Google.",
+            "Acara di PC ini tidak pernah dikirim ke Google, dan tetap ada walau Google diputuskan.",
+        ],
+        en: &[
+            "Add events to the Calendar without a Google login. They are saved on this PC.",
+            "You can edit and delete events on this PC, and set a reminder for each.",
+            "With Google connected, PC events show beside Google events with a monitor icon.",
+            "When you add an event, choose whether to save it on this PC or in Google.",
+            "Events on this PC are never sent to Google and stay when you disconnect Google.",
+        ],
+        go: &[],
+    },
+    Entry {
         version: "5.11.1",
         id: &[
             "Gambar video dari browser, seperti YouTube, kini tampil utuh di halaman Musik.",

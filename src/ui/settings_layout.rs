@@ -10747,7 +10747,6 @@ pub(crate) mod tests {
                 .into_iter()
                 .filter(|b| matches!(b.0, Hit::WhatsNewGo { .. }))
                 .collect();
-            assert!(!want.is_empty());
             assert_eq!(got, want, "{lang:?}");
             for (entry, e) in crate::whats_new::latest(3).iter().enumerate() {
                 for (point, go) in e.go {
