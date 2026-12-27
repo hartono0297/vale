@@ -64,7 +64,8 @@ pub struct FaceTint {
 }
 
 /// The mini face's colours, `None` for the flat look. Each is the average of
-/// that part of the rendered head, away from its patches and shadows.
+/// that part of the rendered head, away from its patches, shadows and
+/// highlights.
 pub fn face_tint(look: CatLook) -> Option<FaceTint> {
     let fur = match look.style {
         MascotLook::Datar => return None,
@@ -99,17 +100,17 @@ pub fn face_tint(look: CatLook) -> Option<FaceTint> {
             FaceTint { cheek, beak, ..plain(fill) }
         }
         Mascot::Octopus => match look.octopus {
-            OctopusColor::Coral => plain(pick(0xF77385, 0xF9BEB7)),
-            OctopusColor::Red => plain(pick(0xF54751, 0xF8B7A8)),
-            OctopusColor::Purple => plain(pick(0xD491E1, 0xE3C6EE)),
-            OctopusColor::Blue => plain(pick(0x5ABDD3, 0xBED8E7)),
+            OctopusColor::Coral => plain(pick(0xFF8B9F, 0xFC7587)),
+            OctopusColor::Red => plain(pick(0xFE5E6A, 0xF65D61)),
+            OctopusColor::Purple => plain(pick(0xE6A9F3, 0xC08CED)),
+            OctopusColor::Blue => plain(pick(0x6ED2EA, 0x65B5DB)),
         },
         Mascot::Corgi => {
             let (fill, cheek, white) = match look.corgi {
-                CorgiColor::Jeruk => (pick(0xFEA417, 0xFFB476), pick(0xF77C30, 0xFF8854), pick(0xFFF3E1, 0xFFF6E9)),
-                CorgiColor::Karamel => (pick(0xFCB43B, 0xFDBE7B), pick(0xF0883E, 0xFC925B), pick(0xFFF2DF, 0xFFF6E6)),
-                CorgiColor::Merle => (pick(0xC4C5D0, 0xCFCDD4), pick(0xDAA6AF, 0xE4ADBB), pick(0xFEF3E3, 0xFFF6EA)),
-                CorgiColor::Krem => (pick(0xFED886, 0xFFDB98), pick(0xF6B16F, 0xFEB77A), pick(0xFEF3E2, 0xFFF7E9)),
+                CorgiColor::Jeruk => (pick(0xFD930B, 0xFFA567), pick(0xF77C30, 0xFF8854), pick(0xFFF3E1, 0xFFF6E9)),
+                CorgiColor::Karamel => (pick(0xF8A42F, 0xFCB26F), pick(0xF0883E, 0xFC925B), pick(0xFFF2DF, 0xFFF6E6)),
+                CorgiColor::Merle => (pick(0xC2C2CA, 0xC2C1CE), pick(0xDAA6AF, 0xE4ADBB), pick(0xFEF3E3, 0xFFF6EA)),
+                CorgiColor::Krem => (pick(0xFBCB81, 0xFED28C), pick(0xF6B16F, 0xFEB77A), pick(0xFEF3E2, 0xFFF7E9)),
             };
             FaceTint { cheek, white, nose: pick(0x4D3F3D, 0x5A4F4C), ..plain(fill) }
         }

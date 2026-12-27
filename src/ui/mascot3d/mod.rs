@@ -1046,6 +1046,17 @@ mod tests {
         assert!(ENGINE.with_borrow(|e| e.gpu.is_none() && e.building.is_none()));
     }
 
+    /// Settings' tile: drawn larger and averaged, with the floor's mirror
+    /// found by the pixels it is drawn in.
+    #[test]
+    fn a_small_stage_is_smoothed_and_keeps_its_mirror_in_place() {
+        for (side, ss) in [(96, 3), (192, 2), (240, 1)] {
+            let shot = scene::single(&Request { stage: Some(Stage { w: side, h: side, bg: 0 }), ..notch() });
+            assert_eq!(shot.ss, ss, "{side}");
+            assert_eq!(shot.stage.unwrap().res, [(side * ss) as f32; 2], "{side}");
+        }
+    }
+
     #[test]
     fn release_closes_the_engine() {
         if !hardware() {
