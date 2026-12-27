@@ -2895,6 +2895,7 @@ fn demo_look(get: impl Fn(&str) -> String) -> CatLook {
         octopus: OctopusColor::from_name(&get("DI_OCTOPUS_COLOR")).unwrap_or_default(),
         corgi: CorgiColor::from_name(&get("DI_CORGI_COLOR")).unwrap_or_default(),
         accessory: CatAccessory::from_name(&get("DI_CAT_ACCESSORY")).unwrap_or_default(),
+        style: Default::default(),
     }
 }
 

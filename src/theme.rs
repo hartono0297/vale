@@ -120,6 +120,18 @@ named_enum! {
 }
 
 named_enum! {
+    /// How the mascot is drawn: flat, or one of the two 3D looks
+    /// (`ui::mascot3d`), real fur and a soft glowing body.
+    MascotLook { Datar, BuluAsli, LampuTidur }
+}
+
+impl MascotLook {
+    pub fn is_3d(self) -> bool {
+        self != MascotLook::Datar
+    }
+}
+
+named_enum! {
     /// Which mascot lives in the notch.
     Mascot { Cat, Falk, Octopus, Corgi }
 }

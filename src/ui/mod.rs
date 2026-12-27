@@ -28,6 +28,9 @@ pub mod icons;
 pub mod live;
 pub mod live_mask;
 pub mod mascot;
+// The setting that turns it on is not there yet.
+#[allow(dead_code)]
+pub mod mascot3d;
 pub mod menu_pop;
 pub mod month_grid;
 pub mod motion;
