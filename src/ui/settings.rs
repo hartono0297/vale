@@ -2566,6 +2566,7 @@ impl Settings {
             octopus: self.model.octopus_color,
             corgi: self.model.corgi_color,
             accessory: self.model.cat_accessory,
+            style: Default::default(),
         };
         let island = theme::island(
             self.model.accent,

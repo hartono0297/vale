@@ -83,6 +83,8 @@ features = [
     # Screen recording (src/screenrec): capture, compositor, encoder.
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
+    # Only the tests call the shader compiler (src/ui/mascot3d/gpu.rs).
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_System_Performance",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",

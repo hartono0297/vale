@@ -37,7 +37,7 @@ use super::geometry::{Rect, ShapeKind};
 use super::mascot;
 use super::robot::{CREAM, EAR_STROKE, Ears, Ink, RobotPainter, Seg, Shape, Side, path};
 use crate::config::Config;
-use crate::theme::{CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, OctopusColor};
+use crate::theme::{CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, MascotLook, OctopusColor};
 
 /// The cat's colour and accessory, as the config holds them. Every caller of
 /// `RobotPainter::paint` passes the config's values.
@@ -49,6 +49,8 @@ pub struct CatLook {
     pub octopus: OctopusColor,
     pub corgi: CorgiColor,
     pub accessory: CatAccessory,
+    /// Flat unless a 3D look is chosen.
+    pub style: MascotLook,
 }
 
 /// The espresso of the eyes on the light coats.
@@ -87,6 +89,7 @@ impl CatLook {
             octopus: cfg.octopus_color,
             corgi: cfg.corgi_color,
             accessory: cfg.cat_accessory,
+            style: MascotLook::Datar,
         }
     }
 

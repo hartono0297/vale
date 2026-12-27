@@ -13079,4 +13079,105 @@ mod tests {
         let left = rgb_at(&px, 1.0, art.x + 4.0, art.y + art.h / 2.0);
         assert!(near_rgb(left, 0x00FF00, 24), "{left:06X}");
     }
+
+    /// The flat mascots as they were before the 3D looks, kept as raw pixels
+    /// in `target/mascot-baseline`: every coat, face and blink, every
+    /// accessory and every story, byte for byte. `VALE_BASELINE=write` writes
+    /// them, else they are read and compared.
+    #[test]
+    #[ignore = "needs target/mascot-baseline, written on this PC"]
+    fn datar_is_unchanged() {
+        use crate::theme::{CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, OctopusColor};
+        use crate::ui::play::state::Play;
+        use crate::ui::play::stories;
+        use crate::ui::play::trigger::Story;
+
+        let write = std::env::var("VALE_BASELINE").is_ok_and(|v| v == "write");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot-baseline");
+        if write {
+            std::fs::create_dir_all(&dir).unwrap();
+        } else {
+            assert!(dir.is_dir(), "no baseline: run with VALE_BASELINE=write on the commit before the change");
+        }
+        let check = |case: String, px: &Px| {
+            let file = dir.join(format!("{case}.bgra"));
+            if write {
+                std::fs::write(&file, &px.bgra).unwrap();
+            } else {
+                let was = std::fs::read(&file).unwrap_or_else(|e| panic!("{case}: {e}"));
+                assert!(was == px.bgra, "{case} differs from the baseline");
+            }
+        };
+
+        let cat = CatLook::default();
+        let mut coats = Vec::new();
+        coats.extend(CatColor::ALL.iter().map(|&c| (c.name(), CatLook { color: c, ..cat })));
+        coats.extend(FalkColor::ALL.iter().map(|&c| (c.name(), CatLook { mascot: Mascot::Falk, falk: c, ..cat })));
+        coats.extend(OctopusColor::ALL.iter().map(|&c| (c.name(), CatLook { mascot: Mascot::Octopus, octopus: c, ..cat })));
+        coats.extend(CorgiColor::ALL.iter().map(|&c| (c.name(), CatLook { mascot: Mascot::Corgi, corgi: c, ..cat })));
+
+        let mut r = renderer();
+        r.scale = 1.0;
+        for size in [26.0f32, 96.0] {
+            // Room for the extras beside the head.
+            let pad = (size * 0.3).ceil();
+            let area = Rect { x: pad, y: pad, w: size, h: size };
+            let mut head = |look: CatLook, expr: Expr, blink: bool| {
+                painted(&mut r, (size + 2.0 * pad, size + 2.0 * pad), |r| {
+                    let rt: ID2D1RenderTarget = r.target.as_ref().unwrap().rt.cast().unwrap();
+                    let brush = unsafe { rt.CreateSolidColorBrush(&color(0, 1.0), None) }.unwrap();
+                    r.robot.paint(&rt, &brush, area, expr, Pose { blink, ..Pose::default() }, 1.0, look);
+                })
+            };
+            for &(coat, look) in &coats {
+                let mascot = look.mascot.name();
+                for expr in Expr::ALL {
+                    for blink in [false, true] {
+                        check(format!("{mascot}-{coat}-{expr:?}-{blink}-{size}"), &head(look, expr, blink));
+                    }
+                }
+            }
+            for &mascot in Mascot::ALL {
+                for &accessory in CatAccessory::ALL {
+                    let look = CatLook { mascot, accessory, ..cat };
+                    let case = format!("{}-wears-{}-{size}", mascot.name(), accessory.name());
+                    check(case, &head(look, Expr::Idle, false));
+                }
+            }
+        }
+
+        const STORIES: [Story; 13] = [
+            Story::PetakUmpet,
+            Story::BantalAngka,
+            Story::PianoEkor,
+            Story::SyalEkor,
+            Story::PenasaranJam,
+            Story::PelukPulau,
+            Story::Bungee,
+            Story::Kelelawar,
+            Story::MalingAngka,
+            Story::TerbangKeliling,
+            Story::Zoomies,
+            Story::AmbilAngka,
+            Story::PantatLubang,
+        ];
+        let s = shape(Style::Notch, 190.0, 34.0);
+        let dip = (crate::ui::geometry::WINDOW_W, s.y + s.h + 120.0);
+        let robot = Some(RobotFrame { expr: Expr::Idle, pose: Pose::default() });
+        let start = Instant::now();
+        for story in STORIES {
+            let look = CatLook { mascot: story.mascot(), ..cat };
+            r.cat.set(look);
+            for i in 0..20 {
+                let t = story.secs() * i as f32 / 19.0;
+                let beat = Play::start(story, start).beat(start + std::time::Duration::from_secs_f32(t));
+                let stage = stories::Stage::idle(Style::Notch, s, beat, look, true);
+                let play = PlayFrame::of(stories::shot(story, &stage), beat);
+                let px = with_frame_all(Some(play), Some("14:01".into()), robot, 1.0, |frame| {
+                    painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+                });
+                check(format!("{story:?}-{i:02}"), &px);
+            }
+        }
+    }
 }
