@@ -528,7 +528,12 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
         }
     }
     if s.mouth > 0.0 {
-        let y = if corgi { -0.36 } else { -0.30 } + sy;
+        let y = match m {
+            Mascot::Corgi => -0.36,
+            // Up with its eyes, behind what it wears round its neck.
+            Mascot::Octopus => -0.15,
+            _ => -0.30,
+        } + sy;
         let z = shape::front_z(m, f64::from(sx), f64::from(y)) as f32;
         let place = m4::mul(&m4::t(sx, y, z), &m4::s(0.075, 0.075 * s.mouth, 0.05));
         put(one(MeshId::Ball, mat::HARD, DARK, [0.25, 0.9, 0.0, 0.0], place));

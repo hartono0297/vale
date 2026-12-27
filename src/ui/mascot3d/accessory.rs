@@ -70,6 +70,10 @@ pub enum Worn {
     /// The headphone's band.
     Band(Mascot),
     Scarf(Mascot),
+    /// The scarf's knot, a wrapped ball of radius 1.
+    Knot,
+    /// The scarf's end: hangs from the origin, 1 long and 1 half wide.
+    Tail,
     Bandana(Mascot),
 }
 
@@ -181,17 +185,14 @@ pub fn parts(mascot: Mascot, accessory: CatAccessory, pose: &Pose3) -> Vec<Solid
             let (band, tail) = if mascot == Mascot::Falk { (NAVY, NAVY_DARK) } else { (MUSTARD, MUSTARD_DARK) };
             put(MeshId::Worn(Worn::Scarf(mascot)), band, Cloth, &[m4::ID]);
             let s = scarf(mascot);
-            // The tail hangs from the band, left of the middle.
-            let [x, y, z] = s.at(s.tail).map(|v| v as f32);
-            let (w, h) = if mascot == Mascot::Cat { (0.125, 0.120) } else { (0.075, 0.095) };
-            put(Cube, tail, Cloth, &[
-                m4::t(x, y, z),
-                m4::ry(s.tail as f32 * 0.8),
-                m4::rz(-0.06),
-                m4::t(0.0, -h * 0.9, s.thick as f32 * 0.8),
-                m4::rx(-0.12),
-                m4::s(w, h, 0.032),
-            ]);
+            // The knot sits on the band, left of the middle, and the tail
+            // comes out from under it.
+            let [x, y, z] = s.at(s.knot).map(|v| v as f32);
+            let (half, thick) = (s.half as f32, s.thick as f32);
+            let on = m4::mul(&m4::t(x, y, z), &m4::ry(s.knot as f32 * 0.8));
+            put(MeshId::Worn(Worn::Knot), band, Cloth, &[on, m4::t(0.0, 0.0, thick * 0.9), m4::rz(0.25), m4::s(half * 1.10, half * 1.18, thick * 1.2)]);
+            let (w, h) = s.end;
+            put(MeshId::Worn(Worn::Tail), tail, Cloth, &[on, m4::t(0.0, 0.0, thick * 1.1), m4::rz(-0.16), m4::s(w, h, 0.035)]);
         }
         CatAccessory::Bandana => {
             put(MeshId::Worn(Worn::Bandana(mascot)), RASPBERRY, Cloth, &[m4::ID]);
@@ -223,8 +224,9 @@ pub fn stage_fit(m: Mascot, accessory: CatAccessory) -> M4 {
         (Mascot::Cat, CatAccessory::Bandana) => (-0.20, 0.05, 0.68),
         (Mascot::Falk, CatAccessory::Bandana) => (-0.25, 0.0, 0.76),
         (Mascot::Corgi, CatAccessory::Bandana) => (-0.36, 0.0, 0.80),
-        (Mascot::Cat, CatAccessory::Scarf) => (-0.21, 0.02, 0.70),
-        (Mascot::Corgi, CatAccessory::Scarf) => (-0.38, 0.0, 0.68),
+        (Mascot::Cat, CatAccessory::Scarf) => (-0.21, 0.03, 0.66),
+        (Mascot::Falk, CatAccessory::Scarf) => (-0.27, 0.0, 0.82),
+        (Mascot::Corgi, CatAccessory::Scarf) => (-0.38, 0.005, 0.66),
         _ => return m4::ID,
     };
     m4::all(&[m4::t(0.0, top + up, 0.0), m4::s(1.0, tall, 1.0), m4::t(0.0, -top, 0.0)])
@@ -243,7 +245,7 @@ pub fn crest_back(m: Mascot, accessory: CatAccessory) -> f32 {
 pub fn paw_room(accessory: CatAccessory) -> (f32, f32) {
     match accessory {
         CatAccessory::Bandana => (0.17, 0.10),
-        CatAccessory::Scarf => (0.06, 0.24),
+        CatAccessory::Scarf => (0.27, 0.14),
         _ => (0.0, 0.0),
     }
 }
@@ -331,26 +333,29 @@ impl Cap {
     }
 }
 
-/// The scarf's ring: height, half height, thickness, the most it is wide, and
-/// the angle its tail hangs at.
+/// The scarf's ring: its height in front, how far its sides ride up, half
+/// height, thickness, the most it is wide, the angle its knot sits at, and
+/// its tail's half width and length.
 struct Scarf {
     m: Mascot,
     y: f64,
+    rise: f64,
     half: f64,
     thick: f64,
     wide: f64,
-    tail: f64,
+    knot: f64,
+    end: (f32, f32),
 }
 
 fn scarf(m: Mascot) -> Scarf {
     // Below the nose and the mouth.
-    let (y, half, wide, tail) = match m {
-        Mascot::Cat => (-0.32, 0.110, 0.80, -0.55),
-        Mascot::Falk => (-0.345, 0.085, 0.70, -0.70),
-        Mascot::Octopus => (-0.175, 0.075, 0.56, -0.70),
-        Mascot::Corgi => (-0.475, 0.090, 0.61, -0.60),
+    let (y, rise, half, wide, knot, end) = match m {
+        Mascot::Cat => (-0.345, 0.085, 0.106, 0.80, -0.30, (0.110, 0.225)),
+        Mascot::Falk => (-0.37, 0.085, 0.086, 0.70, -0.48, (0.090, 0.192)),
+        Mascot::Octopus => (-0.185, 0.075, 0.078, 0.56, -0.64, (0.082, 0.225)),
+        Mascot::Corgi => (-0.482, 0.075, 0.085, 0.60, -0.36, (0.090, 0.168)),
     };
-    Scarf { m, y, half, thick: 0.065, wide, tail }
+    Scarf { m, y, rise, half, thick: 0.08, wide, knot, end }
 }
 
 impl Scarf {
@@ -366,8 +371,17 @@ impl Scarf {
             })
             .fold(0.0, f64::max);
         let r = (r + self.thick * 0.5 + fluff(self.m) * 0.7).min((self.wide - self.thick) / dx.abs().max(1e-3));
-        // Its sides ride up.
-        [dx * r, self.y + 0.045 * (1.0 - dz.max(0.0)), dz * r]
+        [dx * r, self.y + self.rise * (1.0 - dz.max(0.0)), dz * r]
+    }
+
+    /// An angle from the knot, half a turn at most.
+    fn off(&self, a: f64) -> f64 {
+        (a - self.knot + PI).rem_euclid(TAU) - PI
+    }
+
+    /// How full the cloth is at an angle: gathered at the knot, uneven on.
+    fn full(&self, a: f64) -> f64 {
+        0.90 + 0.34 * (-(self.off(a) / 0.42).powi(2)).exp() + 0.06 * (a * 3.0 + 0.6).sin()
     }
 }
 
@@ -505,13 +519,75 @@ fn scarf_ring(m: Mascot) -> Mesh {
     let raw: Vec<V3> = (0..72).map(|i| ring.at(f64::from(i) / 72.0 * TAU)).collect();
     // Cloth bridges the dents between cheek and chin.
     let middle: Vec<V3> = (0..72).map(|i| mul((0..11).fold([0.0; 3], |sum, j| add(sum, raw[(i + j + 67) % 72])), 1.0 / 11.0)).collect();
-    skin(72, 14, true, |t, a| {
+    // Folds fan out from the knot and fade as they go. More points in front.
+    let section = |a: f64| squared(a - 0.55 * a.sin(), 2.4);
+    let shut = |t: f64, a: f64| {
+        let (c, s) = section(a);
+        let off = ring.off(t * TAU);
+        let from = |start: f64, end: f64| sstep(start, start + 0.4, off) * (1.0 - sstep(end - 0.7, end, off));
+        let folds = [
+            (0.40 - 0.50 * off, from(-0.3, 1.8)),
+            (-0.42 - 0.10 * off, from(-0.3, 0.9) * 0.7),
+            (1.00 - 0.50 * off, from(0.8, 2.6)),
+            (0.10 + 0.35 * off, from(-1.9, 0.3)),
+        ];
+        folds.iter().map(|(at, deep)| crease(s - at, 0.62) * deep).fold(0.0, f64::max) * sstep(0.0, 0.5, c)
+    };
+    creased(72, 28, true, shut, |t, a| {
         let [x, y, z] = middle[(t * 72.0).round() as usize % 72];
-        let (c, s) = squared(a, 2.8);
-        // Two soft folds run round it.
-        let fold = 1.0 - 0.16 * (s * 3.6 + (t * TAU).sin() * 0.9).sin().powi(2) * c.max(0.0);
-        let k = 1.0 + ring.thick * c * fold / x.hypot(z);
-        [x * k, y + s * ring.half + 0.012 * (t * TAU * 2.0).sin(), z * k]
+        let (c, s) = section(a);
+        let full = ring.full(t * TAU);
+        let k = 1.0 + ring.thick * full * c * (1.0 - 0.60 * shut(t, a)) / x.hypot(z);
+        [x * k, y + s * ring.half * full, z * k]
+    })
+}
+
+/// How deep in a crease `wide` to each side a point `off` its line is: 1 at
+/// the bottom, with round shoulders.
+fn crease(off: f64, wide: f64) -> f64 {
+    (1.0 - off.abs() / wide).max(0.0).powi(2)
+}
+
+/// `skin`, darker where `shut` says the cloth is folded shut.
+fn creased(along: u32, round: u32, wrap: bool, shut: impl Fn(f64, f64) -> f64, f: impl Fn(f64, f64) -> V3) -> Mesh {
+    let mut mesh = skin(along, round, wrap, f);
+    let cols = round as usize + 1;
+    for (j, v) in mesh.verts.iter_mut().enumerate() {
+        let (t, a) = ((j / cols) as f64 / f64::from(along), (j % cols) as f64 / f64::from(round) * TAU);
+        v.ao = (1.0 - 0.65 * shut(t, a)) as f32;
+    }
+    mesh
+}
+
+fn knot() -> Mesh {
+    let at = |t: f64, a: f64| {
+        let (y, r) = squared(t * PI, 2.5);
+        (y, r, a.sin() * r)
+    };
+    // The cloth wraps over it from the upper left to the lower right.
+    let shut = |t: f64, a: f64| {
+        let (y, _, x) = at(t, a);
+        crease(y + 0.45 * x - 0.32, 0.48).max(crease(y + 0.60 * x + 0.42, 0.48)) * sstep(-0.1, 0.4, a.cos())
+    };
+    creased(20, 28, false, shut, |t, a| {
+        let (y, r, x) = at(t, a);
+        let k = 1.0 - 0.28 * shut(t, a);
+        [x * k, y * (1.0 - 0.10 * shut(t, a)), a.cos() * r * k]
+    })
+}
+
+fn tail() -> Mesh {
+    let shut = |t: f64, a: f64| {
+        let x = squared(a, 3.0).1;
+        crease(x - 0.34 - 0.08 * t, 0.42).max(crease(x + 0.30 + 0.12 * t, 0.42)) * (1.0 - 0.55 * t) * sstep(0.0, 0.4, a.cos())
+    };
+    creased(18, 32, false, shut, |t, a| {
+        // Gathered under the knot, wide at the hem.
+        let end = (1.0 - ((t - 0.90).max(0.0) / 0.10).powi(3)).max(0.0).sqrt() * sstep(-0.1, 0.05, t);
+        let (c, s) = squared(a, 3.0);
+        let x = s * (0.55 + 0.45 * sstep(0.0, 0.8, t));
+        let z = (c * (1.0 - 0.6 * shut(t, a)) + 0.35 * (x * 5.0 + 0.5).sin() * t) * end;
+        [x * (0.3 + 0.7 * end), -t * (1.0 + 0.10 * x), z]
     })
 }
 
@@ -545,6 +621,8 @@ pub fn meshes() -> Vec<(MeshId, Mesh)> {
         (Worn::Ring, tube(circle, 0.15, 0.0, 40, 10)),
         (Worn::Disc, disc()),
         (Worn::Wing, wing()),
+        (Worn::Knot, knot()),
+        (Worn::Tail, tail()),
         (Worn::Crown, crown()),
     ];
     for &m in Mascot::ALL {
@@ -727,6 +805,72 @@ mod tests {
                 assert_eq!(moved(*m, a, sad), *m == Mascot::Cat, "{m:?} {a:?}");
             }
         }
+    }
+
+    /// The lowest and highest point of the scarf's band at `x` in front.
+    fn band_at(m: Mascot, x: f32) -> (f32, f32) {
+        let near = mesh(MeshId::Worn(Worn::Scarf(m))).verts.iter().map(|v| v.pos).filter(|p| p[2] > 0.0 && (p[0] - x).abs() < 0.05);
+        near.fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])))
+    }
+
+    #[test]
+    fn the_scarf_sags_in_front_and_is_fullest_at_its_knot() {
+        for m in Mascot::ALL {
+            let mid = |x| (band_at(*m, x).0 + band_at(*m, x).1) / 2.0;
+            let tall = |x| band_at(*m, x).1 - band_at(*m, x).0;
+            let side = scarf(*m).wide as f32 * 0.8;
+            for x in [-side, side] {
+                assert!(mid(x) > mid(0.0) + 0.03, "{m:?}: {:.3} at {x:.2}, {:.3} in the middle", mid(x), mid(0.0));
+            }
+            let knot = scarf(*m).at(scarf(*m).knot)[0] as f32;
+            assert!(tall(knot) > 1.2 * tall(-knot), "{m:?}: {:.3} at the knot, {:.3} across", tall(knot), tall(-knot));
+        }
+    }
+
+    #[test]
+    fn the_scarf_has_folds() {
+        for m in Mascot::ALL {
+            let verts = &mesh(MeshId::Worn(Worn::Scarf(*m))).verts;
+            let deep = verts.iter().filter(|v| v.ao < 0.6).count();
+            assert!(deep * 20 > verts.len(), "{m:?}: {deep} of {} points lie in a fold", verts.len());
+        }
+    }
+
+    /// Left and right of each draw `keep` picks, on the stage, in units.
+    fn stage_span(m: Mascot, keep: impl Fn(&scene::Draw) -> bool) -> Vec<(f32, f32)> {
+        let stage = Some(crate::ui::mascot3d::Stage { w: 240, h: 240, bg: 0 });
+        let fig = scene::single(&Request { stage, unit_px: 168.0, ..request(m, CatAccessory::Scarf) }).figures.remove(0);
+        let span = |d: &scene::Draw, id: MeshId| {
+            let at = m4::all(&[fig.cb.vp, d.part.head, d.part.local]);
+            mesh(id).verts.iter().map(|v| m4::point(&at, v.pos)).fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+                let x = p[0] / p[3] * 1.43;
+                (lo.min(x), hi.max(x))
+            })
+        };
+        fig.draws.iter().filter(|d| keep(d)).filter_map(|d| if let Geo::Mesh(id) = d.geo { Some(span(d, id)) } else { None }).collect()
+    }
+
+    #[test]
+    fn the_paws_leave_the_scarf_and_its_tail_free_on_the_stage() {
+        for m in [Mascot::Cat, Mascot::Corgi] {
+            let paws = stage_span(m, |d| d.geo == Geo::Mesh(MeshId::Paw));
+            let tail = stage_span(m, |d| d.geo == Geo::Mesh(MeshId::Worn(Worn::Tail)));
+            let (left, right) = (paws[0].1, paws[1].0);
+            assert!(right - left > 0.6, "{m:?}: {left:.2} to {right:.2} is free");
+            assert!(tail[0].0 > left - 0.02 && tail[0].1 < right, "{m:?}: tail {:.2?}, free {left:.2} to {right:.2}", tail[0]);
+        }
+    }
+
+    /// The flat one's mouth rises with its eyes, behind a scarf or a tie.
+    #[test]
+    fn the_octopus_yawns_behind_what_is_round_its_neck() {
+        let bare = Request { expr: Expr::Yawn, ..request(Mascot::Octopus, CatAccessory::None) };
+        let shot = scene::single(&bare);
+        let fig = &shot.figures[0];
+        let mouth = fig.draws.iter().find(|d| d.geo == Geo::Mesh(MeshId::Ball)).expect("a mouth");
+        let y = mouth.part.local[13];
+        let (y0, y1) = cat_style::anchors(Mascot::Octopus).band;
+        assert!(f64::from(y) < neck_y(y0) && f64::from(y) > neck_y(y1), "{y:.3}, the band is {:.3} to {:.3}", neck_y(y0), neck_y(y1));
     }
 
     #[test]
