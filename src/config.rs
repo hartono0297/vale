@@ -11,7 +11,7 @@ use crate::i18n::Lang;
 use crate::pages::{PageEntry, PanelPages};
 use crate::pomodoro::PomoSettings;
 use crate::theme::{
-    Accent, CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, MascotPlay, OctopusColor,
+    Accent, CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, MascotLook, MascotPlay, OctopusColor,
     Surface, WindowTheme,
 };
 use crate::tiles::{ShortcutTiles, TileEntry};
@@ -259,6 +259,10 @@ pub struct Config {
     /// The corgi's coat. A bad value reads as Jeruk.
     #[serde(default, deserialize_with = "corgi_color")]
     pub corgi_color: CorgiColor,
+    /// "Gaya" (Settings -> Maskot): how every mascot is drawn, flat or in one
+    /// of the 3D looks. A bad value reads as Datar.
+    #[serde(default, deserialize_with = "mascot_look")]
+    pub mascot_look: MascotLook,
     /// How often the mascot plays on its own. A bad value reads as Sesekali.
     #[serde(default, deserialize_with = "mascot_play")]
     pub mascot_play: MascotPlay,
@@ -588,6 +592,12 @@ fn octopus_color<'de, D: Deserializer<'de>>(d: D) -> Result<OctopusColor, D::Err
 fn corgi_color<'de, D: Deserializer<'de>>(d: D) -> Result<CorgiColor, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(v.as_str().and_then(CorgiColor::from_name).unwrap_or_default())
+}
+
+/// A mascot look name; anything else is Datar.
+fn mascot_look<'de, D: Deserializer<'de>>(d: D) -> Result<MascotLook, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_str().and_then(MascotLook::from_name).unwrap_or_default())
 }
 
 /// An accessory name; anything else is None.
@@ -926,6 +936,7 @@ impl Default for Config {
             falk_color: FalkColor::Lutino,
             octopus_color: OctopusColor::Coral,
             corgi_color: CorgiColor::Jeruk,
+            mascot_look: MascotLook::Datar,
             mascot_play: MascotPlay::Sesekali,
             mascot_hours: 1,
             cat_accessory: CatAccessory::None,
@@ -1118,6 +1129,7 @@ pub fn merge_owned(disk: Config, mem: &Config) -> Config {
         falk_color: mem.falk_color,
         octopus_color: mem.octopus_color,
         corgi_color: mem.corgi_color,
+        mascot_look: mem.mascot_look,
         mascot_play: mem.mascot_play,
         mascot_hours: mem.mascot_hours,
         cat_accessory: mem.cat_accessory,
@@ -1571,6 +1583,7 @@ mod tests {
             falk_color: FalkColor::Grey,
             octopus_color: OctopusColor::Blue,
             corgi_color: CorgiColor::Merle,
+            mascot_look: MascotLook::LampuTidur,
             mascot_play: MascotPlay::Sapaan,
             mascot_hours: 4,
             cat_accessory: CatAccessory::Bow,
@@ -3546,6 +3559,40 @@ mod tests {
         assert_eq!(merge_owned(Config::default(), &mem).corgi_color, CorgiColor::Karamel);
         let json = serde_json::to_string(&mem).unwrap();
         assert!(json.contains(r#""corgi_color":"Karamel""#), "{json}");
+    }
+
+    #[test]
+    fn the_mascot_look_is_lenient_and_belongs_to_the_island() {
+        use crate::theme::MascotLook;
+        assert_eq!(Config::default().mascot_look, MascotLook::Datar);
+        for (json, want) in [
+            (r#"{"mascot_look":"BuluAsli"}"#, MascotLook::BuluAsli),
+            (r#"{"mascot_look":"lamputidur"}"#, MascotLook::LampuTidur),
+            (r#"{"mascot_look":"Vinil"}"#, MascotLook::Datar),
+            (r#"{"mascot_look":3}"#, MascotLook::Datar),
+            (r#"{"mascot_look":null}"#, MascotLook::Datar),
+            (r#"{}"#, MascotLook::Datar),
+        ] {
+            assert_eq!(parse(json).mascot_look, want, "{json}");
+        }
+        let mem = Config { mascot_look: MascotLook::BuluAsli, ..Config::default() };
+        assert_eq!(merge_owned(Config::default(), &mem).mascot_look, MascotLook::BuluAsli);
+        let json = serde_json::to_string(&mem).unwrap();
+        assert!(json.contains(r#""mascot_look":"BuluAsli""#), "{json}");
+    }
+
+    /// A look this version does not know, or a damaged value, costs only
+    /// itself: every other choice in the file stays.
+    #[test]
+    fn a_bad_mascot_look_loses_nothing_else() {
+        use crate::theme::MascotLook;
+        for bad in [r#""Vinil""#, "3", "null", "[]", "{}", "true"] {
+            let c = parse(&format!(
+                r#"{{"mascot":"Corgi","mascot_look":{bad},"corgi_color":"Krem","notch_width":250,"accent":"Plum"}}"#
+            ));
+            assert_eq!((c.mascot_look, c.mascot), (MascotLook::Datar, Mascot::Corgi), "{bad}");
+            assert_eq!((c.corgi_color, c.notch_width, c.accent), (CorgiColor::Krem, 250, Accent::Plum), "{bad}");
+        }
     }
 
     /// Review focus (downgrade): a config this version writes with the corgi,
