@@ -8843,6 +8843,7 @@ impl App {
                 // A checked file, a result or a refusal does not outlive the
                 // window; the cancel path also drops the file.
                 self.config_import_cancel();
+                tidy_mascots();
             }
         }
         self.sync_settings();
@@ -8935,6 +8936,7 @@ impl App {
         if !ends {
             return false;
         }
+        tidy_mascots();
         // A first run ends: onboarding is done, the hint follows the access
         // prompt.
         let first_run = self.setup_run.take().is_some_and(|run| run.first_run);
@@ -11957,6 +11959,14 @@ fn open_setup(hwnd: HWND, first_run: bool) {
         if run.is_some_and(|run| run.first_run) {
             request_access_then_onboard(hwnd);
         }
+    }
+}
+
+/// Settings or the setup window closed: the 3D mascots only they showed go,
+/// once neither is open.
+fn tidy_mascots() {
+    if !settings::is_open() && !setup::is_open() {
+        mascot3d::tidy();
     }
 }
 

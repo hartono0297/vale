@@ -2903,24 +2903,34 @@ fn notes_place(face: &Face, pose: &Pose, k: f32, shape: Matrix3x2, place: Matrix
 /// `picture`'s silhouette `reach` pixels wider all round, in one colour, and
 /// how many pixels it is padded by on each side.
 fn edge_pixels(picture: &mascot3d::Picture, rgb: u32, reach: f32) -> (Vec<u8>, u32) {
-    let pad = reach.ceil() as i32;
-    let near: Vec<(i32, i32, f32)> = (-pad..=pad)
-        .flat_map(|y| (-pad..=pad).map(move |x| (x, y)))
-        .map(|(x, y)| (x, y, (reach + 0.5 - (x as f32).hypot(y as f32)).clamp(0.0, 1.0)))
-        .filter(|n| n.2 > 0.0)
-        .collect();
-    let (w, h) = (picture.w as i32, picture.h as i32);
-    let mut out = Vec::with_capacity(((w + 2 * pad) * (h + 2 * pad) * 4) as usize);
-    for y in -pad..h + pad {
-        for x in -pad..w + pad {
-            let a = near
-                .iter()
-                .filter(|(dx, dy, _)| (0..w).contains(&(x + dx)) && (0..h).contains(&(y + dy)))
-                .map(|(dx, dy, k)| f32::from(picture.bgra[(((y + dy) * w + x + dx) * 4 + 3) as usize]) * k)
-                .fold(0.0, f32::max);
-            out.extend([0, 8, 16].map(|s| (((rgb >> s) & 0xFF) as f32 * a / 255.0).round() as u8));
-            out.push(a.round() as u8);
+    let pad = reach.ceil() as usize;
+    let (w, wide) = (picture.w as usize, picture.w as usize + 2 * pad);
+    let own: Vec<f32> = picture.bgra.chunks_exact(4).map(|px| f32::from(px[3])).collect();
+    // The silhouette laid over itself at every step within reach.
+    let mut most = vec![0.0f32; wide * (picture.h as usize + 2 * pad)];
+    for (dx, dy) in (0..=2 * pad).flat_map(|y| (0..=2 * pad).map(move |x| (x, y))) {
+        let off = |d: usize| d as f32 - pad as f32;
+        let k = (reach + 0.5 - off(dx).hypot(off(dy))).clamp(0.0, 1.0);
+        if k == 0.0 {
+            continue;
         }
+        for (row, into) in own.chunks_exact(w).zip(most[dy * wide..].chunks_mut(wide)) {
+            for (a, m) in row.iter().zip(&mut into[dx..]) {
+                if a * k > *m {
+                    *m = a * k;
+                }
+            }
+        }
+    }
+    // Next to all are 0 or 255, in runs.
+    let (mut last, mut px) = (0.0, [0; 4]);
+    let mut out = Vec::with_capacity(most.len() * 4);
+    for a in most {
+        if a != last {
+            let [b, g, r] = [0, 8, 16].map(|s| (((rgb >> s) & 0xFF) as f32 * a / 255.0).round() as u8);
+            (last, px) = (a, [b, g, r, a.round() as u8]);
+        }
+        out.extend(px);
     }
     (out, pad as u32)
 }
@@ -3731,6 +3741,35 @@ mod tests {
             }
             assert!(start.elapsed() < Duration::from_secs(60), "the 3D mascot never came");
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The strongest alpha within reach, pixel by pixel.
+    #[test]
+    fn the_edge_is_the_picture_grown_by_its_reach() {
+        let (w, h) = (23i32, 17i32);
+        // A soft blob and stray pixels up to every border.
+        let alpha = |x: i32, y: i32| match (x * 7 + y * 13) % 11 {
+            0 => 255,
+            1 => (x * 31 + y * 57) % 256,
+            _ => (300 - 9 * ((x - 11).pow(2) + (y - 8).pow(2))).clamp(0, 255),
+        };
+        let bgra = (0..w * h).flat_map(|i| [9, 9, 9, alpha(i % w, i / w) as u8]).collect();
+        let picture = mascot3d::Picture { w: w as u32, h: h as u32, origin: (0, 0), bgra };
+        for reach in [0.5f32, 1.0, 1.25, 2.0, 3.0] {
+            let (px, pad) = edge_pixels(&picture, 0xF2_E6_C0, reach);
+            let p = pad as i32;
+            assert_eq!((p, px.len() as i32), (reach.ceil() as i32, (w + 2 * p) * (h + 2 * p) * 4));
+            for (i, px) in px.chunks(4).enumerate() {
+                let (x, y) = (i as i32 % (w + 2 * p) - p, i as i32 / (w + 2 * p) - p);
+                let mut a = 0.0f32;
+                for (u, v) in (0..h).flat_map(|v| (0..w).map(move |u| (u, v))) {
+                    let k = (reach + 0.5 - ((u - x) as f32).hypot((v - y) as f32)).clamp(0.0, 1.0);
+                    a = a.max(alpha(u, v) as f32 * k);
+                }
+                let part = |c: f32| (c * a / 255.0).round() as u8;
+                assert_eq!(px, [part(192.0), part(230.0), part(242.0), a.round() as u8], "{x}, {y} at {reach}");
+            }
         }
     }
 

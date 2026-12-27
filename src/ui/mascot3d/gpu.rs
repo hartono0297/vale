@@ -4,6 +4,7 @@
 //! bloom, colours.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::*;
@@ -28,6 +29,9 @@ pub const KEPT_BYTES: usize = 16 << 20;
 /// Draws from dropping targets to `Trim`. The driver keeps their memory until
 /// then, and a trim within the first three draws frees nothing.
 pub const TRIM_AFTER: u32 = 5;
+/// The driver lets go of what was dropped a while after it was told to, and
+/// gives that back in the next `Trim`.
+const LET_GO: Duration = Duration::from_millis(100);
 
 /// `Post` in `post.hlsl`.
 #[repr(C)]
@@ -136,6 +140,11 @@ pub struct Gpu {
     pub lost: bool,
 }
 
+// SAFETY: Direct3D 11 objects may be used from any thread, except the context,
+// which only one may use at a time. A `Gpu` is moved between threads, never
+// shared.
+unsafe impl Send for Gpu {}
+
 macro_rules! blob {
     ($name:literal) => {
         include_bytes!(concat!("shaders/", $name, ".dxbc")).as_slice()
@@ -167,7 +176,7 @@ impl Gpu {
                 &adapter()?,
                 D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_SINGLETHREADED,
+                D3D11_CREATE_DEVICE_FLAG(0),
                 Some(&[D3D_FEATURE_LEVEL_11_0]),
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -353,6 +362,33 @@ impl Gpu {
         self.targets.iter().map(|t| target_bytes(t.key)).sum()
     }
 
+    pub fn has(&self, m: Mascot) -> bool {
+        self.meshes.contains_key(&MeshId::Head(m))
+    }
+
+    /// Lets go of every other mascot, of the targets and of the memory the
+    /// driver keeps for them. Takes a moment: for a worker.
+    pub fn keep_only(&mut self, m: Option<Mascot>) -> Result<()> {
+        self.targets.clear();
+        self.meshes.retain(|id, _| !matches!(id, MeshId::Head(other) if Some(*other) != m));
+        self.fur.retain(|other, _| Some(*other) == m);
+        self.extra.retain(|other, _| Some(*other) == m);
+        self.trim()?;
+        std::thread::sleep(LET_GO);
+        self.trim()
+    }
+
+    /// Has the driver give back what is no longer used. `begin` sets the
+    /// state again.
+    fn trim(&self) -> Result<()> {
+        unsafe {
+            self.ctx.ClearState();
+            self.ctx.Flush();
+            self.device.cast::<IDXGIDevice3>()?.Trim();
+        }
+        Ok(())
+    }
+
     pub fn load_shared(&mut self, parts: &[(MeshId, Mesh)], tiles: &[Vec<Vec<u8>>; 3]) -> Result<()> {
         for (id, mesh) in parts {
             let buf = self.mesh(mesh)?;
@@ -434,11 +470,7 @@ impl Gpu {
         if self.trim_in > 0 {
             self.trim_in -= 1;
             if self.trim_in == 0 {
-                // `begin` sets the state again.
-                unsafe {
-                    self.ctx.ClearState();
-                    self.device.cast::<IDXGIDevice3>()?.Trim();
-                }
+                self.trim()?;
             }
         }
         pictures
@@ -683,7 +715,7 @@ impl Gpu {
 
 /// About what the targets of a size take: colour and depth at four samples,
 /// the picture they become, its bloom.
-fn target_bytes((w, h, ss, staged): (u32, u32, u32, bool)) -> usize {
+pub fn target_bytes((w, h, ss, staged): (u32, u32, u32, bool)) -> usize {
     let color = if staged { 4 } else { 8 };
     (w * ss * h * ss) as usize * ((color + 4) * 4 + color + 2)
 }
