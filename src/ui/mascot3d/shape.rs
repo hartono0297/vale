@@ -6,6 +6,7 @@
 //! One unit is 32 grid units of the flat mascot (its 64 grid); x is right, y
 //! up, z toward the viewer. The origin is grid (32, 40).
 
+use super::accessory::{self, Worn};
 use crate::theme::Mascot;
 
 pub type V3 = [f64; 3];
@@ -300,6 +301,8 @@ pub enum MeshId {
     /// A finer one for a story's long arm or tail.
     Limb,
     Sucker,
+    /// What only an accessory uses.
+    Worn(Worn),
 }
 
 /// Suckers on the stage's eight arms: eleven pairs each.
@@ -440,7 +443,7 @@ fn finish(sh: &Sculpt, p: V3) -> Vertex {
 }
 
 /// The index list of a `rows` x `cols` grid of quads, its points row by row.
-fn grid_idx(rows: u32, cols: u32, quad: impl Fn(u32, u32) -> [u32; 6]) -> Vec<u32> {
+pub fn grid_idx(rows: u32, cols: u32, quad: impl Fn(u32, u32) -> [u32; 6]) -> Vec<u32> {
     let mut idx = Vec::with_capacity((rows * cols * 6) as usize);
     for i in 0..rows {
         for k in 0..cols {
@@ -517,7 +520,7 @@ pub fn small_parts() -> Vec<(MeshId, Mesh)> {
     };
     let round = |t: f64| [(t * 6.2832).cos() * 0.36, (t * 6.2832).sin() * 0.36, 0.0];
     const FINE: f64 = 0.014;
-    vec![
+    let mut all = vec![
         (MeshId::Beak, polygonize(&BEAK, FINE)),
         (MeshId::Nose, polygonize(&NOSE, FINE)),
         (MeshId::Paw, polygonize(&PAW, FINE)),
@@ -530,7 +533,9 @@ pub fn small_parts() -> Vec<(MeshId, Mesh)> {
         (MeshId::Arm, strip(44, 14)),
         (MeshId::Limb, strip(110, 12)),
         (MeshId::Sucker, tube(round, 0.17, 0.0, 18, 8)),
-    ]
+    ];
+    all.extend(accessory::meshes());
+    all
 }
 
 /// A flat grid of (along 0 to 1, round 0 to a turn) the shader bends into an

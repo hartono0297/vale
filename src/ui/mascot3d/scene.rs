@@ -4,15 +4,16 @@
 //!
 //! Matrices are 16 numbers column by column, applied to a column vector.
 
+use super::accessory;
 use super::coat::{coat, linear};
 use super::pose::{Eye, Pose3, pose3};
 use super::shape::{self, MeshId, V3, cross, dot, norm, sstep, sub};
 use super::{Request, Stage};
-use crate::theme::{Mascot, MascotLook};
-use crate::ui::cat_style::CatLook;
+use crate::theme::{CatAccessory, Mascot, MascotLook};
+use crate::ui::cat_style::{CatLook, EYES_DARK};
 use crate::ui::geometry::Rect;
 use crate::ui::play::stories::MascotShot;
-use crate::ui::robot::Pose;
+use crate::ui::robot::{CREAM, Pose};
 
 pub type M4 = [f32; 16];
 
@@ -438,6 +439,7 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
         pad: [0.0; 3],
         suck: [0.0; 4],
     };
+    fig.cb.ear[3] -= accessory::crest_back(m, look.accessory);
     let arms = (m == Mascot::Octopus && !s.bare).then(|| {
         fig.paths.push(sitting_arms(s, small));
         fig.paths.len() - 1
@@ -475,6 +477,19 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
     } else {
         mix3(c[0], c[1], 0.85)
     };
+    // The body lights what lies on it.
+    let lamp = look.style == MascotLook::LampuTidur;
+    let near = if lamp { scaled(c[0], 0.6 * s.glow) } else { [0.0; 3] };
+    let fit = if small { m4::ID } else { accessory::stage_fit(m, look.accessory) };
+    for w in accessory::parts(m, look.accessory, s) {
+        // Espresso frames would vanish on the black cat.
+        let rgb = if black && w.rgb == EYES_DARK { CREAM } else { w.rgb };
+        let rgb = linear(rgb);
+        let tint = std::array::from_fn(|i| rgb[i] * (1.0 + near[i]));
+        let (geo, part, n, path, _) = one(w.mesh, mat::HARD, tint, w.material.mp(), m4::mul(&fit, &w.local));
+        // A frame's thin shadow breaks into specks on fur.
+        put((geo, part, n, path, look.accessory != CatAccessory::Glasses));
+    }
     if corgi || m == Mascot::Cat {
         let (at, size, rgb) = if corgi {
             ([0.0, -0.165, 0.775], [0.92, 0.88, 0.95], 0x2A1B15)
@@ -496,6 +511,7 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
                 put(one(MeshId::Ball, mat::HARD, linear(0xF07A8C), [0.35, 0.7, 0.8, 0.0], place));
             }
         }
+        let (aside, forward) = if small { (0.0, 0.0) } else { accessory::paw_room(look.accessory) };
         for side in [-1.0, 1.0] {
             let up = if side > 0.0 { s.wave } else { 0.0 };
             if small && up <= 0.05 {
@@ -504,9 +520,9 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
             let tap = if s.dance > 0.0 { (s.t * 5.2 + side * 1.57).sin().max(0.0) * 0.06 } else { 0.0 };
             let place = m4::all(&[
                 m4::t(
-                    side * (0.30 + up * 0.42),
+                    side * (0.30 + aside + up * 0.42),
                     floor + 0.105 + up * 0.30 + tap,
-                    0.47 + up * if small { 0.30 } else { 0.05 },
+                    0.47 + forward + up * if small { 0.30 } else { 0.05 },
                 ),
                 m4::rz(-up * 0.35 * side + up * s.swing * 0.25),
                 m4::rx(-up * 0.95),
@@ -515,7 +531,12 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
         }
     }
     if s.mouth > 0.0 {
-        let y = if corgi { -0.36 } else { -0.30 } + sy;
+        let y = match m {
+            Mascot::Corgi => -0.36,
+            // Up with its eyes, behind what it wears round its neck.
+            Mascot::Octopus => -0.15,
+            _ => -0.30,
+        } + sy;
         let z = shape::front_z(m, f64::from(sx), f64::from(y)) as f32;
         let place = m4::mul(&m4::t(sx, y, z), &m4::s(0.075, 0.075 * s.mouth, 0.05));
         put(one(MeshId::Ball, mat::HARD, DARK, [0.25, 0.9, 0.0, 0.0], place));

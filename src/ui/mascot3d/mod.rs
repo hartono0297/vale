@@ -5,6 +5,7 @@
 //! for in a 3D look, never before: with the flat look there is no device, no
 //! shape and no thread.
 
+mod accessory;
 pub mod coat;
 mod gpu;
 pub mod pose;
