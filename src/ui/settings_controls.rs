@@ -412,6 +412,49 @@ impl Gfx {
     }
 }
 
+#[cfg(test)]
+impl Gfx {
+    /// `scene` off screen, as BGRA pixels.
+    pub fn picture(&self, (w, h): (u32, u32), dpi: f32, scene: &Scene) -> Vec<u8> {
+        use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED;
+        use windows::Win32::Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+            WICBitmapCacheOnLoad,
+        };
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        };
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).expect("wic");
+            let bitmap = wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).expect("bitmap");
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: dpi,
+                dpiY: dpi,
+                ..Default::default()
+            };
+            let rt = self.d2d.CreateWicBitmapRenderTarget(&bitmap, &props).expect("target");
+            let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None).expect("brush");
+            let layer = rt.CreateLayer(None).expect("layer");
+            rt.BeginDraw();
+            rt.Clear(Some(&color(scene.p.bg, 1.0)));
+            let painter = Painter { rt: &rt, brush: &brush, layer: &layer, gfx: self, p: scene.p, alpha: 1.0 };
+            painter.sidebar(scene);
+            painter.content(scene);
+            rt.EndDraw(None, None).expect("end draw");
+            let mut out = vec![0u8; (w * h * 4) as usize];
+            bitmap.CopyPixels(std::ptr::null(), w * 4, &mut out).expect("pixels");
+            out
+        }
+    }
+}
+
 impl Measure for Gfx {
     fn width(&self, s: &str, font: Font) -> f32 {
         let key = (s.to_owned(), font);

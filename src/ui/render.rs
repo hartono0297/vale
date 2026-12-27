@@ -13088,6 +13088,86 @@ mod tests {
         assert!(near_rgb(left, 0x00FF00, 24), "{left:06X}");
     }
 
+    /// Every mascot in both 3D looks on the closed island, a row each: Solid,
+    /// Tembus over a light wallpaper, frost and smoke glass, Jadi muka and the
+    /// shrunk pill, as `target/mascot3d/island-<percent>.png`.
+    #[test]
+    #[ignore = "writes picture sheets to target/mascot3d"]
+    fn mascot3d_island_sheet() {
+        use crate::theme::{CatAccessory, Mascot, MascotLook};
+        use crate::ui::geometry::{EYES_H, EYES_W};
+        use crate::ui::mascot3d::{Status, status};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot3d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let robot = Some(RobotFrame { expr: Expr::Idle, pose: Pose::default() });
+        for scale in [1.0f32, 2.0] {
+            let mut r = renderer();
+            r.scale = scale;
+            // One cell: the island and a little of what is round it.
+            let (cw, ch) = ((214.0 * scale) as usize, (56.0 * scale) as usize);
+            let mut rows = Vec::new();
+            for (mascot, accessory) in Mascot::ALL.iter().zip([CatAccessory::None, CatAccessory::Scarf, CatAccessory::Crown, CatAccessory::Glasses]) {
+                for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                    let look = CatLook { mascot: *mascot, accessory, style, ..CatLook::default() };
+                    let mut cell = |s: ShapeRect, fill: f32, behind: u32, glass: Option<GlassFrame>, tweak: &dyn Fn(&mut Frame)| {
+                        r.set_backdrop(glass.is_some().then(|| Arc::new(flat_backdrop(behind, 8, 1))));
+                        let dip = (crate::ui::geometry::WINDOW_W, s.y + s.h + 24.0);
+                        let px = with_frame_tweaked(None, Some("14:32".into()), robot, fill, |f| {
+                            f.cat = look;
+                            f.glass = glass;
+                            tweak(f);
+                        }, |frame| {
+                            r.palette = frame.palette;
+                            r.cat.set(frame.cat);
+                            painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+                        });
+                        let px = over(&px, behind);
+                        let x0 = ((s.x + s.w / 2.0 - 107.0) * scale) as usize;
+                        let mut out = Vec::new();
+                        for y in 0..ch.min(px.h) {
+                            let at = (y * px.w + x0) * 4;
+                            out.extend_from_slice(&px.bgra[at..at + cw * 4]);
+                        }
+                        out.resize(cw * ch * 4, 0x40);
+                        out
+                    };
+                    let s = shape(Style::Notch, 190.0, 34.0);
+                    let eyes = shape(Style::Notch, EYES_W, EYES_H);
+                    let mut ready = 0;
+                    let row = loop {
+                        let row = [
+                            cell(s, 1.0, 0x26303A, None, &|_| {}),
+                            cell(s, 0.3, 0xE9E4DA, None, &|_| {}),
+                            cell(s, 1.0, 0xE9E4DA, Some(on_glass(1.0, 0.25)), &|_| {}),
+                            cell(s, 1.0, 0x26303A, Some(on_smoke(1.0, 0.3)), &|_| {}),
+                            cell(s, 1.0, 0x26303A, None, &|f| face_frame(View::Idle, look)(f)),
+                            cell(eyes, 1.0, 0x26303A, None, &|f| (f.eyes, f.peek_mix) = (true, 1.0)),
+                        ];
+                        match status() {
+                            // The first ready row may have begun without the shapes.
+                            Status::Ready if ready > 0 => break row,
+                            Status::Ready => ready += 1,
+                            Status::Unsupported => return eprintln!("skipped: no hardware GPU"),
+                            _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+                        }
+                    };
+                    rows.push(row);
+                }
+            }
+            let mut sheet = Vec::new();
+            for row in &rows {
+                for y in 0..ch {
+                    for cell in row {
+                        sheet.extend_from_slice(&cell[y * cw * 4..(y + 1) * cw * 4]);
+                    }
+                }
+            }
+            let (w, h) = ((cw * rows[0].len()) as u32, (ch * rows.len()) as u32);
+            let png = crate::screenshot::win::encode_png(w, h, &sheet).expect("a PNG");
+            std::fs::write(dir.join(format!("island-{}.png", scale * 100.0)), png).unwrap();
+        }
+    }
+
     /// The flat mascots as they were before the 3D looks, kept as raw pixels
     /// in `target/mascot-baseline`: every coat, face and blink, every
     /// accessory and every story, byte for byte. `VALE_BASELINE=write` writes

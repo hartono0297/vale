@@ -6044,6 +6044,86 @@ mod tests {
         }
     }
 
+    /// The Maskot page in both languages, themes and scales, in every look,
+    /// and once while its shapes are being made, as
+    /// `target/mascot3d/settings-<case>.png`.
+    #[test]
+    #[ignore = "writes picture sheets to target/mascot3d"]
+    fn mascot3d_settings_sheet() {
+        use crate::ui::mascot3d::{Status, status};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot3d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut st = state_on(Section::Cat);
+        let mut shoot = |name: &str, look: MascotLook, mascot: Mascot, lang: Lang, window: WindowTheme, scale: f32| {
+            (st.model.mascot_look, st.model.mascot, st.model.lang) = (look, mascot, lang);
+            crate::i18n::set_lang(lang);
+            mascot3d::choose(look, mascot, true);
+            st.relayout();
+            let m = &st.model;
+            let cat = super::super::cat_style::CatLook {
+                mascot,
+                color: m.cat_color,
+                falk: m.falk_color,
+                octopus: m.octopus_color,
+                corgi: m.corgi_color,
+                accessory: m.cat_accessory,
+                style: mascot3d::shown(),
+            };
+            let island = theme::island(m.accent, m.surface.resolve(m.coat(), m.robot));
+            let scene = Scene {
+                layout: &st.layout,
+                p: theme::window(m.accent, window, false),
+                island,
+                style: m.style,
+                notch: super::super::geometry::NotchSize::from_px(m.notch_width, m.notch_height),
+                notch_alpha: 1.0,
+                glass: None,
+                glass_live: false,
+                accent: m.accent,
+                notch_style: m.notch_style,
+                notch_tint: super::super::notch_colour::tint(cat, m.robot, island.accent),
+                robot: m.robot,
+                cat,
+                coat: m.coat(),
+                cat_face: CatFace::Idle,
+                lang,
+                hover: None,
+                pressed: None,
+                nav_pos: Section::Cat.index() as f32,
+                section: Section::Cat,
+                searching: false,
+                ring: None,
+                content_alpha: 1.0,
+                content_dy: 0.0,
+                segments: Vec::new(),
+                toggles: Vec::new(),
+                focused: None,
+            };
+            let size = ((st.client.0 * scale) as u32, (st.client.1 * scale) as u32);
+            let px = st.gfx.picture(size, 96.0 * scale, &scene);
+            let png = crate::screenshot::win::encode_png(size.0, size.1, &px).expect("a PNG");
+            std::fs::write(dir.join(format!("settings-{name}.png")), png).unwrap();
+        };
+        use {Lang::*, MascotLook::*, WindowTheme::*};
+        shoot("datar-id-dark", Datar, Mascot::Cat, Id, Dark, 1.0);
+        // Asked for by the first picture, and said after 300 ms.
+        mascot3d::release();
+        shoot("start", LampuTidur, Mascot::Cat, Id, Dark, 1.0);
+        std::thread::sleep(std::time::Duration::from_millis(330));
+        shoot("preparing-en", LampuTidur, Mascot::Cat, En, Light, 1.0);
+        if status() == Status::Unsupported {
+            return eprintln!("skipped: no hardware GPU");
+        }
+        // The four mascots of the tiles come one after another.
+        for _ in 0..200 {
+            shoot("bulu-id-dark", BuluAsli, Mascot::Cat, Id, Dark, 1.0);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        shoot("bulu-en-light", BuluAsli, Mascot::Corgi, En, Light, 1.0);
+        shoot("lampu-id-light", LampuTidur, Mascot::Octopus, Id, Light, 1.0);
+        shoot("lampu-en-dark-200", LampuTidur, Mascot::Falk, En, Dark, 2.0);
+    }
+
     /// A window state on `section`, with a hidden message-only window behind it.
     fn state_on(section: Section) -> Settings {
         let model = Model::from_config(&crate::config::Config::default());
