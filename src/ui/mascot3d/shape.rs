@@ -297,7 +297,26 @@ pub enum MeshId {
     Mouth,
     /// A strip the shader bends along a path: (along, round).
     Arm,
+    /// A finer one for a story's long arm or tail.
+    Limb,
     Sucker,
+}
+
+/// Suckers on the stage's eight arms: eleven pairs each.
+pub const SUCKERS: u32 = 176;
+
+/// Where each sucker sits: arm, along it, round it, size.
+pub fn suckers() -> Vec<[f32; 4]> {
+    let mut out = Vec::with_capacity(SUCKERS as usize);
+    for arm in 0..8u8 {
+        for i in 0..11u8 {
+            for row in [-1.0, 1.0] {
+                let i = f32::from(i);
+                out.push([f32::from(arm), 0.26 + i * 0.062, 1.5708 + row * 0.42, 0.62 - i * 0.012]);
+            }
+        }
+    }
+    out
 }
 
 /// Everything one mascot adds to the engine.
@@ -509,6 +528,7 @@ pub fn small_parts() -> Vec<(MeshId, Mesh)> {
         (MeshId::Line, arc(0.112, -0.020, 0.024)),
         (MeshId::Mouth, tube(mouth, 0.0135, 1.0, 30, 8)),
         (MeshId::Arm, strip(44, 14)),
+        (MeshId::Limb, strip(110, 12)),
         (MeshId::Sucker, tube(round, 0.17, 0.0, 18, 8)),
     ]
 }
