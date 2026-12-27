@@ -11,9 +11,9 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter1,
-    IDXGIFactory6,
+    IDXGIDevice3, IDXGIFactory6,
 };
-use windows::core::{Result, s};
+use windows::core::{Interface, Result, s};
 
 use super::coat::TILE;
 use super::scene::{Figure, FigureCb, Geo, PartCb, Path, Shot, StageCb};
@@ -22,8 +22,12 @@ use crate::theme::Mascot;
 
 /// Side of the shadow map.
 const SHADOW: u32 = 768;
-/// Sizes of picture whose targets are kept.
-const KEPT_TARGETS: usize = 4;
+/// Most bytes of targets kept for the next picture: a few everyday sizes, not
+/// a story's.
+pub const KEPT_BYTES: usize = 16 << 20;
+/// Draws from dropping targets to `Trim`. The driver keeps their memory until
+/// then, and a trim within the first three draws frees nothing.
+pub const TRIM_AFTER: u32 = 5;
 
 /// `Post` in `post.hlsl`.
 #[repr(C)]
@@ -125,6 +129,8 @@ pub struct Gpu {
     extra: HashMap<Mascot, Blades>,
     /// Most recently used last.
     targets: Vec<Targets>,
+    /// Draws left until the driver is told to let go of dropped targets.
+    trim_in: u32,
     /// The next draw fails as on a lost device.
     #[cfg(test)]
     pub lost: bool,
@@ -333,11 +339,18 @@ impl Gpu {
             fur: HashMap::new(),
             extra: HashMap::new(),
             targets: Vec::new(),
+            trim_in: 0,
             #[cfg(test)]
             lost: false,
             device,
             ctx,
         })
+    }
+
+    /// Bytes of targets held now.
+    #[cfg(test)]
+    pub fn held(&self) -> usize {
+        self.targets.iter().map(|t| target_bytes(t.key)).sum()
     }
 
     pub fn load_shared(&mut self, parts: &[(MeshId, Mesh)], tiles: &[Vec<Vec<u8>>; 3]) -> Result<()> {
@@ -410,10 +423,25 @@ impl Gpu {
             backs.push(t.back[of_this_size].clone());
             self.targets.push(t);
         }
-        while self.targets.len() > KEPT_TARGETS {
-            self.targets.remove(0);
+        // This frame's own are the last ones.
+        let own = self.targets.iter().filter(|t| shots.iter().any(|s| key(s) == t.key)).count();
+        let mut bytes: usize = self.targets.iter().map(|t| target_bytes(t.key)).sum();
+        while bytes > KEPT_BYTES && self.targets.len() > own {
+            bytes -= target_bytes(self.targets.remove(0).key);
+            self.trim_in = TRIM_AFTER;
         }
-        shots.iter().zip(&backs).map(|(shot, back)| self.read(back, shot.w, shot.h)).collect()
+        let pictures = shots.iter().zip(&backs).map(|(shot, back)| self.read(back, shot.w, shot.h)).collect();
+        if self.trim_in > 0 {
+            self.trim_in -= 1;
+            if self.trim_in == 0 {
+                // `begin` sets the state again.
+                unsafe {
+                    self.ctx.ClearState();
+                    self.device.cast::<IDXGIDevice3>()?.Trim();
+                }
+            }
+        }
+        pictures
     }
 
     fn read(&self, back: &ID3D11Texture2D, w: u32, h: u32) -> Result<Vec<u8>> {
@@ -466,7 +494,14 @@ impl Gpu {
             self.ctx.ClearDepthStencilView(&self.shadow_to, D3D11_CLEAR_DEPTH.0, 1.0, 0);
         }
         self.view(SHADOW, SHADOW);
-        shots.iter().flat_map(|s| &s.figures).try_for_each(|f| self.figure(f, true))
+        let all: Vec<&Figure> = shots.iter().flat_map(|s| &s.figures).collect();
+        for (i, f) in all.iter().enumerate() {
+            // An arm both behind and in front of the island casts one shadow.
+            if !all[..i].iter().any(|g| g.draws == f.draws && g.paths == f.paths) {
+                self.figure(f, true)?;
+            }
+        }
+        Ok(())
     }
 
     fn figure(&self, f: &Figure, shadow: bool) -> Result<()> {
@@ -644,6 +679,13 @@ impl Gpu {
         }
         Ok(t)
     }
+}
+
+/// About what the targets of a size take: colour and depth at four samples,
+/// the picture they become, its bloom.
+fn target_bytes((w, h, ss, staged): (u32, u32, u32, bool)) -> usize {
+    let color = if staged { 4 } else { 8 };
+    (w * ss * h * ss) as usize * ((color + 4) * 4 + color + 2)
 }
 
 fn key(s: &Shot) -> (u32, u32, u32, bool) {

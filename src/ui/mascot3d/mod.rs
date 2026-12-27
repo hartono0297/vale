@@ -618,6 +618,24 @@ mod tests {
     }
 
     #[test]
+    fn a_storys_large_targets_are_let_go_after_it() {
+        if !hardware() {
+            return;
+        }
+        let held = || ENGINE.with_borrow(|e| e.gpu.as_ref().unwrap().held());
+        let day = alone(Mascot::Octopus, MascotLook::BuluAsli, (64.0, 44.0), 1.0, false, 0.0);
+        let first = told(&day);
+        let everyday = held();
+        told(&hug(MascotLook::BuluAsli, 2.0, false, 0.5));
+        assert!(held() > gpu::KEPT_BYTES, "the story needs more than is kept");
+        told(&day);
+        assert_eq!(held(), everyday);
+        for _ in 0..gpu::TRIM_AFTER {
+            assert!(told(&day)[0].bgra == first[0].bgra, "a story changes the pictures after it");
+        }
+    }
+
+    #[test]
     #[ignore = "writes picture sheets to target/mascot3d"]
     fn mascot3d_hug_sheet() {
         use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -638,7 +656,8 @@ mod tests {
     }
 
     /// Prints the time from the scene to the pixels in memory. Run alone:
-    /// `cargo test --locked --release mascot3d_speed -- --ignored --nocapture`.
+    /// `cargo test --locked --release --config profile.release.debug-assertions=true mascot3d_speed -- --ignored --nocapture`
+    /// (tests elsewhere call helpers that only exist with debug assertions).
     #[test]
     #[ignore = "measures; run alone in release"]
     fn mascot3d_speed() {
@@ -654,7 +673,22 @@ mod tests {
             return;
         }
         const FRAMES: u32 = 60;
-        let before = private();
+        let fur = MascotLook::BuluAsli;
+        println!("private memory: {:.1} MB before", private());
+        let mut held = Vec::new();
+        for (what, list) in [
+            ("everyday at 100%", alone(Mascot::Octopus, fur, (64.0, 44.0), 1.0, false, 0.0)),
+            ("everyday at 200%", alone(Mascot::Octopus, fur, (64.0, 44.0), 2.0, false, 0.0)),
+            ("the hug at 200%, half", hug(fur, 2.0, true, 0.5)),
+            ("everyday at 200% after it", alone(Mascot::Octopus, fur, (64.0, 44.0), 2.0, false, 0.0)),
+        ] {
+            for _ in 0..FRAMES {
+                told(&list);
+            }
+            held.push(private());
+            println!("private memory: {:.1} MB, {what}", held[held.len() - 1]);
+        }
+        assert!(held[3] - held[1] < 10.0, "the driver keeps a story's memory");
         let mut rows = Vec::new();
         for scene in ["idle 40x44", "everyday 64x44", "hug"] {
             for scale in [1.0f32, 2.0] {
@@ -704,6 +738,5 @@ mod tests {
                 t[t.len() * 95 / 100]
             );
         }
-        println!("private memory: {before:.1} MB before, {:.1} MB with the device open", private());
     }
 }

@@ -173,7 +173,7 @@ pub enum Geo {
     Extra(Mascot),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Draw {
     pub geo: Geo,
     pub part: PartCb,
@@ -519,10 +519,10 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
     }
     if let Some(tap) = s.tap {
         // The laptop and the paws stay put while the head tips.
-        let desk = m4::all(&[*world, m4::t(-1.21, -0.455, 0.30), m4::ry(-0.50)]);
+        let desk = m4::all(&[m4::t(-1.21, -0.455, 0.30), m4::ry(-0.50)]);
         let lid = m4::all(&[desk, m4::t(-0.47, 0.02, 0.0), m4::rz(0.16)]);
         let mut go = |id: MeshId, mat: i32, tint: [f32; 3], mp: [f32; 4], at: M4| {
-            put((Geo::Mesh(id), PartCb { head: at, fur: 0.0, mat, tint, mp, ..base }, 1, None, true));
+            put((Geo::Mesh(id), PartCb { head: *world, local: at, fur: 0.0, mat, tint, mp, ..base }, 1, None, true));
         };
         let cube = |m: &M4, at: [f32; 3], size: [f32; 3]| {
             m4::all(&[*m, m4::t(at[0], at[1], at[2]), m4::s(size[0], size[1], size[2])])
@@ -539,7 +539,7 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
                 } else {
                     (MeshId::Paw, paw_rgb, [0.56, 0.5, 0.56])
                 };
-                go(id, mat::PAW, rgb, [0.6, 0.0, 0.0, 0.0], cube(world, at, size));
+                go(id, mat::PAW, rgb, [0.6, 0.0, 0.0, 0.0], cube(&m4::ID, at, size));
             }
         }
     }
