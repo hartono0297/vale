@@ -35,7 +35,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use super::geometry::{Rect, ShapeKind};
 use super::mascot;
-use super::mascot3d;
+use super::mascot3d::{self, coat::face_tint};
 use super::robot::{CREAM, EAR_STROKE, Ears, Ink, RobotPainter, Seg, Shape, Side, path};
 use crate::config::Config;
 use crate::theme::{CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, MascotLook, OctopusColor};
@@ -108,6 +108,11 @@ impl CatLook {
             CatColor::White => 0xF6F1EA,
             CatColor::Black => 0x1E1B22,
         }
+    }
+
+    /// `head_rgb` as the look draws it: a 3D coat has its own.
+    pub fn drawn_head_rgb(self) -> u32 {
+        face_tint(self).map_or(self.head_rgb(), |t| t.fill)
     }
 
     /// The Black cat's coat (its amber eyes, rim and cream frame); never the

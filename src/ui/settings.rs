@@ -6056,8 +6056,17 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot3d");
         std::fs::create_dir_all(&dir).unwrap();
         let mut st = state_on(Section::Cat);
+        // Down to the accessory tiles.
+        st.client.1 = 1000.0;
         let mut shoot = |name: &str, look: MascotLook, mascot: Mascot, lang: Lang, window: WindowTheme, scale: f32| {
             (st.model.mascot_look, st.model.mascot, st.model.lang) = (look, mascot, lang);
+            // Neckwear is what the stage's floor and paws make room for.
+            st.model.cat_accessory = match mascot {
+                Mascot::Cat => CatAccessory::None,
+                Mascot::Falk => CatAccessory::Bandana,
+                Mascot::Octopus => CatAccessory::Crown,
+                Mascot::Corgi => CatAccessory::Scarf,
+            };
             crate::i18n::set_lang(lang);
             mascot3d::choose(look, mascot, true);
             st.relayout();

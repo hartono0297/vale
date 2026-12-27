@@ -1622,7 +1622,7 @@ impl Painter<'_> {
             ..CatLook::default()
         };
         let radius = r.w / 2.0;
-        let head = face_tint(look).map_or(look.head_rgb(), |t| t.fill);
+        let head = look.drawn_head_rgb();
         if let Some(rim) = look.rim() {
             self.circle(cx, cy, radius, rim, 1.0);
             self.circle(cx, cy, radius - 1.6, head, 1.0);

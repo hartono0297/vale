@@ -3607,7 +3607,9 @@ impl Renderer {
         let look = self.cat.get();
         let on_tint = self.notch_halo.get()
             && self.notch_grad.get().is_some_and(|g| {
-                notch_colour::needs_halo(look.head_rgb(), g.bottom, look.rim().is_some())
+                // The Black cat has its rim in the flat look only.
+                let rim = look.rim().is_some() && !look.style.is_3d();
+                notch_colour::needs_halo(look.drawn_head_rgb(), g.bottom, rim)
             });
         if on_tint {
             self.halo_scale.get()
@@ -4913,7 +4915,7 @@ impl Renderer {
         let look = self.cat.get();
         let strength = self.halo_strength();
         let edge = match (self.glass_behind.get(), self.glass_polarity.get()) {
-            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.head_rgb(), behind) => {
+            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.drawn_head_rgb(), behind) => {
                 Some((p.ink(), GLASS_EDGE_ALPHA))
             }
             _ if strength > 0.0 => Some((0x000000, GLASS_EDGE_ALPHA * strength)),
@@ -8932,7 +8934,7 @@ mod tests {
 
     #[test]
     fn the_face_edge_holds_through_the_shrink() {
-        use crate::theme::CatColor;
+        use crate::theme::{CatColor, MascotLook};
         use crate::ui::geometry::{NotchSize, shape_sized};
         // A pale face: its surface-colour edge is the fill's, so it does not
         // dip while the pill's content fades in.
@@ -11039,6 +11041,51 @@ mod tests {
         assert!(lift > 0x30, "a light edge round the coat: {lift} over {edged:02X?} vs {bare:02X?}");
     }
 
+    /// Draws `shot` until the 3D shapes it asks for are ready; `None` without
+    /// a graphics card.
+    fn once_ready<T>(shot: impl Fn() -> T) -> Option<T> {
+        use crate::ui::mascot3d::{Status, status};
+        let start = std::time::Instant::now();
+        loop {
+            shot();
+            match status() {
+                Status::Ready => return Some(shot()),
+                Status::Unsupported => {
+                    eprintln!("skipped: no hardware GPU");
+                    return None;
+                }
+                _ => assert!(start.elapsed().as_secs() < 60, "the shapes never came"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_3d_coat_gets_the_glass_edge_its_own_colour_needs() {
+        use crate::theme::MascotLook;
+        // On white frost the flat terracotta reads (3.3:1) and goes without;
+        // both 3D ones are paler and do not.
+        let behind = mix(0xFFFFFF, glass::FROST_RGB, 0.25);
+        assert!(!notch_colour::needs_glass_edge(CatLook::default().head_rgb(), behind));
+        for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+            let look = CatLook { style, ..CatLook::default() };
+            let row = |glass| head_row(look, glass, behind);
+            let Some(edged) = once_ready(|| row(Some((behind, glass::Polarity::Frost)))) else { return };
+            let drop = edged.iter().zip(&row(None)).map(|(&e, &b)| b as i32 - e as i32).max().unwrap();
+            assert!(drop > 0x10, "{style:?}: a dark edge round the coat: {drop}");
+        }
+    }
+
+    #[test]
+    fn a_3d_black_cat_has_no_rim_to_save_it_on_gradasi() {
+        // The flat one draws its own rim; in 3D it has none.
+        use crate::theme::{CatColor, MascotLook};
+        let look = CatLook { color: CatColor::Black, style: MascotLook::LampuTidur, ..CatLook::default() };
+        let bottom = 0x5A5068;
+        let Some(edged) = once_ready(|| halo_shot(look, Expr::Idle, 0.0, Some(bottom))) else { return };
+        assert!(gap(&edged, &halo_shot(look, Expr::Idle, 0.0, None)).0 > 0x30, "a dark edge round the coat");
+    }
+
     #[test]
     fn glass_text_has_no_shadow() {
         let s = shape_for(Style::Notch, ShapeKind::Idle);
@@ -13138,8 +13185,8 @@ mod tests {
                         let row = [
                             cell(s, 1.0, 0x26303A, None, &|_| {}),
                             cell(s, 0.3, 0xE9E4DA, None, &|_| {}),
-                            cell(s, 1.0, 0xE9E4DA, Some(on_glass(1.0, 0.25)), &|_| {}),
-                            cell(s, 1.0, 0x26303A, Some(on_smoke(1.0, 0.3)), &|_| {}),
+                            cell(s, 1.0, 0xE9E4DA, Some(GlassFrame { small_worst: 0xE9E4DA, ..on_glass(1.0, 0.25) }), &|_| {}),
+                            cell(s, 1.0, 0x26303A, Some(GlassFrame { small_worst: 0x26303A, ..on_smoke(1.0, 0.3) }), &|_| {}),
                             cell(s, 1.0, 0x26303A, None, &|f| face_frame(View::Idle, look)(f)),
                             cell(eyes, 1.0, 0x26303A, None, &|f| (f.eyes, f.peek_mix) = (true, 1.0)),
                         ];
