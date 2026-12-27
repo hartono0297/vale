@@ -6021,6 +6021,8 @@ pub fn run_demo(args: &[String]) {
         }
         let _ = DestroyWindow(owner);
     }
+    // Direct3D objects freed as late as the thread's own end crash the exit.
+    mascot3d::release();
 }
 
 #[cfg(test)]

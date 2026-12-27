@@ -3145,6 +3145,8 @@ pub fn run_cli() {
 
 fn run_scenes(scenes: &[Scene]) {
     run_scenes_with(scenes, None);
+    // Direct3D objects freed as late as the thread's own end crash the exit.
+    crate::ui::mascot3d::release();
 }
 
 /// The demo loop; `live` is `--demo-notice-close`'s state, which then decides
