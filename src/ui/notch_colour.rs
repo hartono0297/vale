@@ -195,7 +195,7 @@ pub fn needs_glass_edge(head: u32, behind: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{Accent, Coat, CorgiColor, OctopusColor, Surface, island};
+    use crate::theme::{Accent, Coat, CorgiColor, MascotLook, OctopusColor, Surface, island};
 
     fn looks() -> Vec<CatLook> {
         let mut v = Vec::new();
@@ -215,6 +215,11 @@ mod tests {
             }
         }
         v
+    }
+
+    /// `looks` in all three styles.
+    fn styled_looks() -> Vec<CatLook> {
+        MascotLook::ALL.iter().flat_map(|&style| looks().into_iter().map(move |l| CatLook { style, ..l })).collect()
     }
 
     #[test]
@@ -341,7 +346,7 @@ mod tests {
     #[test]
     fn face_ink_is_readable_on_every_face() {
         let base = island(Accent::Terracotta, Surface::Espresso);
-        for l in looks() {
+        for l in styled_looks() {
             let fill = face_fill(l, Surface::Espresso.rgb());
             let p = face_palette(base, fill);
             assert_eq!(p.surface, fill);

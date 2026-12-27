@@ -332,18 +332,20 @@ pub fn single(req: &Request) -> Shot {
         mascot(&mut fig, look, &s, &m4::ID, 1.0, dens, 2.0 / req.unit_px);
         fig
     };
+    // A stage as small as Settings' would be all jagged edges.
+    let ss = if small { 4 } else { (240.0 / hf).ceil().clamp(1.0, 3.0) as u32 };
     Shot {
         w,
         h,
-        ss: if small { 4 } else { 1 },
-        stage: req.stage.map(|stage| stage_cb(look, &s, stage, &cb)),
+        ss,
+        stage: req.stage.map(|stage| stage_cb(look, &s, stage, ss, &cb)),
         figures: vec![figure(0.0, dens)],
         mirror: req.stage.map(|_| figure(1.0, dens * 0.35)),
         bloom: bloom(look, small),
     }
 }
 
-fn stage_cb(look: CatLook, s: &Pose3, stage: Stage, cb: &FigureCb) -> StageCb {
+fn stage_cb(look: CatLook, s: &Pose3, stage: Stage, ss: u32, cb: &FigureCb) -> StageCb {
     let (w, h) = (stage.w as f32, stage.h as f32);
     let foot = m4::point(&cb.vp, [0.0, cb.floor, 0.45]);
     let [r, g, b, _] = cb.c[0];
@@ -352,7 +354,8 @@ fn stage_cb(look: CatLook, s: &Pose3, stage: Stage, cb: &FigureCb) -> StageCb {
         foot_r: if look.mascot == Mascot::Octopus { 0.95 } else { 0.72 },
         lamp_c: if cb.look == 2 { scaled([r, g, b], 0.85 * s.glow) } else { scaled([1.0, 0.1, 0.1], s.flush * 0.12) },
         contact_y: 0.5 - 0.5 * foot[1] / foot[3],
-        res: [w, h],
+        // In the pixels it is drawn in, before they are averaged.
+        res: [w * ss as f32, h * ss as f32],
         px: 3.4 / h + 0.002,
         aspect: h / w,
     }

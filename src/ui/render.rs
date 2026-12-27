@@ -1043,6 +1043,8 @@ pub struct Renderer {
     icons: IconSet,
     /// Bata's face strokes, built on `d2d`.
     robot: RobotPainter,
+    /// `set_mascot_alpha`.
+    mascot_alpha: f32,
     surface: Option<Surface>,
     target: Option<Target>,
     /// Most recently used first; at most `ART_SLOTS`.
@@ -1688,6 +1690,7 @@ impl Renderer {
                 ui_font: UiFont::Sans,
                 icons,
                 robot,
+                mascot_alpha: 1.0,
                 surface: None,
                 target: None,
                 art: Vec::new(),
@@ -1792,6 +1795,11 @@ impl Renderer {
     /// font or the halo changed, the window moved).
     pub fn invalidate(&mut self) {
         self.last = None;
+    }
+
+    /// The mascot's opacity from the next frame on (`mascot3d::fade`).
+    pub fn set_mascot_alpha(&mut self, alpha: f32) {
+        self.mascot_alpha = alpha;
     }
 
     /// Holds Kaca's backdrop (`None` drops it): the bitmap made from the old
@@ -3599,7 +3607,9 @@ impl Renderer {
         let look = self.cat.get();
         let on_tint = self.notch_halo.get()
             && self.notch_grad.get().is_some_and(|g| {
-                notch_colour::needs_halo(look.head_rgb(), g.bottom, look.rim().is_some())
+                // The Black cat has its rim in the flat look only.
+                let rim = look.rim().is_some() && !look.style.is_3d();
+                notch_colour::needs_halo(look.drawn_head_rgb(), g.bottom, rim)
             });
         if on_tint {
             self.halo_scale.get()
@@ -4905,7 +4915,7 @@ impl Renderer {
         let look = self.cat.get();
         let strength = self.halo_strength();
         let edge = match (self.glass_behind.get(), self.glass_polarity.get()) {
-            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.head_rgb(), behind) => {
+            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.drawn_head_rgb(), behind) => {
                 Some((p.ink(), GLASS_EDGE_ALPHA))
             }
             _ if strength > 0.0 => Some((0x000000, GLASS_EDGE_ALPHA * strength)),
@@ -4918,7 +4928,7 @@ impl Renderer {
             area,
             robot.expr,
             robot.pose,
-            alpha,
+            alpha * self.mascot_alpha,
             look,
         );
         self.robot.set_edge(None);
@@ -8924,7 +8934,7 @@ mod tests {
 
     #[test]
     fn the_face_edge_holds_through_the_shrink() {
-        use crate::theme::CatColor;
+        use crate::theme::{CatColor, MascotLook};
         use crate::ui::geometry::{NotchSize, shape_sized};
         // A pale face: its surface-colour edge is the fill's, so it does not
         // dip while the pill's content fades in.
@@ -11031,6 +11041,51 @@ mod tests {
         assert!(lift > 0x30, "a light edge round the coat: {lift} over {edged:02X?} vs {bare:02X?}");
     }
 
+    /// Draws `shot` until the 3D shapes it asks for are ready; `None` without
+    /// a graphics card.
+    fn once_ready<T>(shot: impl Fn() -> T) -> Option<T> {
+        use crate::ui::mascot3d::{Status, status};
+        let start = std::time::Instant::now();
+        loop {
+            shot();
+            match status() {
+                Status::Ready => return Some(shot()),
+                Status::Unsupported => {
+                    eprintln!("skipped: no hardware GPU");
+                    return None;
+                }
+                _ => assert!(start.elapsed().as_secs() < 60, "the shapes never came"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_3d_coat_gets_the_glass_edge_its_own_colour_needs() {
+        use crate::theme::MascotLook;
+        // On white frost the flat terracotta reads (3.3:1) and goes without;
+        // both 3D ones are paler and do not.
+        let behind = mix(0xFFFFFF, glass::FROST_RGB, 0.25);
+        assert!(!notch_colour::needs_glass_edge(CatLook::default().head_rgb(), behind));
+        for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+            let look = CatLook { style, ..CatLook::default() };
+            let row = |glass| head_row(look, glass, behind);
+            let Some(edged) = once_ready(|| row(Some((behind, glass::Polarity::Frost)))) else { return };
+            let drop = edged.iter().zip(&row(None)).map(|(&e, &b)| b as i32 - e as i32).max().unwrap();
+            assert!(drop > 0x10, "{style:?}: a dark edge round the coat: {drop}");
+        }
+    }
+
+    #[test]
+    fn a_3d_black_cat_has_no_rim_to_save_it_on_gradasi() {
+        // The flat one draws its own rim; in 3D it has none.
+        use crate::theme::{CatColor, MascotLook};
+        let look = CatLook { color: CatColor::Black, style: MascotLook::LampuTidur, ..CatLook::default() };
+        let bottom = 0x5A5068;
+        let Some(edged) = once_ready(|| halo_shot(look, Expr::Idle, 0.0, Some(bottom))) else { return };
+        assert!(gap(&edged, &halo_shot(look, Expr::Idle, 0.0, None)).0 > 0x30, "a dark edge round the coat");
+    }
+
     #[test]
     fn glass_text_has_no_shadow() {
         let s = shape_for(Style::Notch, ShapeKind::Idle);
@@ -13078,6 +13133,86 @@ mod tests {
         // Whole frame: the green left band sits at the cover's left edge (cropped would be red).
         let left = rgb_at(&px, 1.0, art.x + 4.0, art.y + art.h / 2.0);
         assert!(near_rgb(left, 0x00FF00, 24), "{left:06X}");
+    }
+
+    /// Every mascot in both 3D looks on the closed island, a row each: Solid,
+    /// Tembus over a light wallpaper, frost and smoke glass, Jadi muka and the
+    /// shrunk pill, as `target/mascot3d/island-<percent>.png`.
+    #[test]
+    #[ignore = "writes picture sheets to target/mascot3d"]
+    fn mascot3d_island_sheet() {
+        use crate::theme::{CatAccessory, Mascot, MascotLook};
+        use crate::ui::geometry::{EYES_H, EYES_W};
+        use crate::ui::mascot3d::{Status, status};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot3d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let robot = Some(RobotFrame { expr: Expr::Idle, pose: Pose::default() });
+        for scale in [1.0f32, 2.0] {
+            let mut r = renderer();
+            r.scale = scale;
+            // One cell: the island and a little of what is round it.
+            let (cw, ch) = ((214.0 * scale) as usize, (56.0 * scale) as usize);
+            let mut rows = Vec::new();
+            for (mascot, accessory) in Mascot::ALL.iter().zip([CatAccessory::None, CatAccessory::Scarf, CatAccessory::Crown, CatAccessory::Glasses]) {
+                for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                    let look = CatLook { mascot: *mascot, accessory, style, ..CatLook::default() };
+                    let mut cell = |s: ShapeRect, fill: f32, behind: u32, glass: Option<GlassFrame>, tweak: &dyn Fn(&mut Frame)| {
+                        r.set_backdrop(glass.is_some().then(|| Arc::new(flat_backdrop(behind, 8, 1))));
+                        let dip = (crate::ui::geometry::WINDOW_W, s.y + s.h + 24.0);
+                        let px = with_frame_tweaked(None, Some("14:32".into()), robot, fill, |f| {
+                            f.cat = look;
+                            f.glass = glass;
+                            tweak(f);
+                        }, |frame| {
+                            r.palette = frame.palette;
+                            r.cat.set(frame.cat);
+                            painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+                        });
+                        let px = over(&px, behind);
+                        let x0 = ((s.x + s.w / 2.0 - 107.0) * scale) as usize;
+                        let mut out = Vec::new();
+                        for y in 0..ch.min(px.h) {
+                            let at = (y * px.w + x0) * 4;
+                            out.extend_from_slice(&px.bgra[at..at + cw * 4]);
+                        }
+                        out.resize(cw * ch * 4, 0x40);
+                        out
+                    };
+                    let s = shape(Style::Notch, 190.0, 34.0);
+                    let eyes = shape(Style::Notch, EYES_W, EYES_H);
+                    let mut ready = 0;
+                    let row = loop {
+                        let row = [
+                            cell(s, 1.0, 0x26303A, None, &|_| {}),
+                            cell(s, 0.3, 0xE9E4DA, None, &|_| {}),
+                            cell(s, 1.0, 0xE9E4DA, Some(GlassFrame { small_worst: 0xE9E4DA, ..on_glass(1.0, 0.25) }), &|_| {}),
+                            cell(s, 1.0, 0x26303A, Some(GlassFrame { small_worst: 0x26303A, ..on_smoke(1.0, 0.3) }), &|_| {}),
+                            cell(s, 1.0, 0x26303A, None, &|f| face_frame(View::Idle, look)(f)),
+                            cell(eyes, 1.0, 0x26303A, None, &|f| (f.eyes, f.peek_mix) = (true, 1.0)),
+                        ];
+                        match status() {
+                            // The first ready row may have begun without the shapes.
+                            Status::Ready if ready > 0 => break row,
+                            Status::Ready => ready += 1,
+                            Status::Unsupported => return eprintln!("skipped: no hardware GPU"),
+                            _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+                        }
+                    };
+                    rows.push(row);
+                }
+            }
+            let mut sheet = Vec::new();
+            for row in &rows {
+                for y in 0..ch {
+                    for cell in row {
+                        sheet.extend_from_slice(&cell[y * cw * 4..(y + 1) * cw * 4]);
+                    }
+                }
+            }
+            let (w, h) = ((cw * rows[0].len()) as u32, (ch * rows.len()) as u32);
+            let png = crate::screenshot::win::encode_png(w, h, &sheet).expect("a PNG");
+            std::fs::write(dir.join(format!("island-{}.png", scale * 100.0)), png).unwrap();
+        }
     }
 
     /// The flat mascots as they were before the 3D looks, kept as raw pixels

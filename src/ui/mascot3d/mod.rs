@@ -13,23 +13,25 @@ pub mod scene;
 pub mod shape;
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::Result as WinResult;
 
-use crate::theme::Mascot;
+use crate::theme::{Mascot, MascotLook};
 use crate::ui::cat_style::CatLook;
 use crate::ui::robot::{Expr, Pose};
 use gpu::Gpu;
 use pose::Pose3;
 use shape::{MascotMesh, Mesh, MeshId};
 
-/// Posted to `set_notify`'s window when a mascot's shapes are ready: paint
-/// again.
+/// Posted to `set_notify`'s window when a mascot's shapes are ready, or the
+/// graphics card turned out not to work: call `arrived` and paint again.
 pub const WM_APP_MASCOT3D: u32 = WM_APP + 105;
 
 /// One picture of the mascot.
@@ -75,11 +77,24 @@ pub enum Status {
     Unsupported,
 }
 
+/// The mascot fades in this long after its place was empty.
+const FADE: Duration = Duration::from_millis(150);
+/// A switch that takes longer than this says so.
+const SAY_PREPARING: Duration = Duration::from_millis(300);
+
 static NOTIFY: AtomicIsize = AtomicIsize::new(0);
 
 /// The window `WM_APP_MASCOT3D` goes to.
 pub fn set_notify(hwnd: isize) {
     NOTIFY.store(hwnd, Ordering::Relaxed);
+}
+
+fn notify() {
+    let hwnd = NOTIFY.load(Ordering::Relaxed);
+    if hwnd != 0 {
+        // A window that is gone needs no repaint.
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_APP_MASCOT3D, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// What every mascot shares.
@@ -102,6 +117,7 @@ struct Key {
     unit_px: f32,
     frac: (f32, f32),
     stage: Option<Stage>,
+    half: bool,
 }
 
 /// Most pictures kept, and most bytes of them: a stage picture is as large as
@@ -109,16 +125,118 @@ struct Key {
 const KEPT: usize = 64;
 const KEPT_BYTES: usize = 8 << 20;
 
+/// Where devices, shapes and the time come from; the tests have their own.
+trait Maker {
+    type Card: Card;
+    fn open(&self) -> WinResult<Self::Card>;
+    /// `m`'s shapes from a worker, and the shared ones if `shared`.
+    fn build(&self, m: Mascot, shared: bool) -> Receiver<Built>;
+    fn now(&self) -> Instant;
+}
+
+/// An open graphics device.
+trait Card {
+    fn load_shared(&mut self, shared: &Shared) -> WinResult<()>;
+    fn load(&mut self, mesh: &MascotMesh) -> WinResult<()>;
+    fn draw(&mut self, shots: &[scene::Shot]) -> WinResult<Vec<Vec<u8>>>;
+}
+
+/// This PC.
+struct Pc;
+
+impl Maker for Pc {
+    type Card = Gpu;
+
+    fn open(&self) -> WinResult<Gpu> {
+        Gpu::open()
+    }
+
+    fn build(&self, m: Mascot, shared: bool) -> Receiver<Built> {
+        let (done, work) = channel();
+        std::thread::spawn(move || {
+            let shared = shared.then(|| Shared { parts: shape::small_parts(), tiles: coat::tiles() });
+            if done.send(Built { shared, mesh: shape::build(m) }).is_ok() {
+                notify();
+            }
+        });
+        work
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+impl Card for Gpu {
+    fn load_shared(&mut self, shared: &Shared) -> WinResult<()> {
+        Gpu::load_shared(self, &shared.parts, &shared.tiles)
+    }
+
+    fn load(&mut self, mesh: &MascotMesh) -> WinResult<()> {
+        Gpu::load(self, mesh)
+    }
+
+    fn draw(&mut self, shots: &[scene::Shot]) -> WinResult<Vec<Vec<u8>>> {
+        Gpu::draw(self, shots)
+    }
+}
+
+/// How well the graphics card keeps up. Two steps down, never up again: half
+/// smoothing, then a new picture of the mascot in every second frame only.
 #[derive(Default)]
-struct Engine {
-    gpu: Option<Gpu>,
+struct Pace {
+    steps: u8,
+    /// What the last animated frames took to draw.
+    took: VecDeque<Duration>,
+    /// The mascot's work in the frame being painted; `None` at rest.
+    frame: Option<Duration>,
+    skip: bool,
+}
+
+impl Pace {
+    const FRAMES: usize = 30;
+    const LIMIT: Duration = Duration::from_millis(10);
+
+    fn begin(&mut self, animated: bool) {
+        self.frame = animated.then_some(Duration::ZERO);
+        self.skip = animated && self.steps == 2 && !self.skip;
+    }
+
+    fn end(&mut self) {
+        // A frame that drew no new picture says nothing about the card.
+        let Some(took) = self.frame.take().filter(|t| !t.is_zero()) else { return };
+        self.took.push_back(took);
+        if self.took.len() > Self::FRAMES {
+            self.took.pop_front();
+        }
+        let sum: Duration = self.took.iter().sum();
+        if self.steps < 2 && self.took.len() == Self::FRAMES && sum > Self::LIMIT * Self::FRAMES as u32 {
+            self.steps += 1;
+            self.took.clear();
+        }
+    }
+}
+
+struct Engine<M: Maker = Pc> {
+    maker: M,
+    /// What the user chose last; `None` before the first `choose`.
+    chosen: Option<(MascotLook, Mascot)>,
+    /// What every place draws.
+    shown: MascotLook,
+    /// Since when the chosen mascot is waited for.
+    since: Option<Instant>,
+    /// A place of the chosen mascot is empty until its shapes are there.
+    empty: bool,
+    fade_from: Option<Instant>,
+    pace: Pace,
+    unsupported: bool,
+    gpu: Option<M::Card>,
     /// Kept in memory too, so a lost device is replaced within one paint.
     shared: Option<Shared>,
     meshes: Vec<MascotMesh>,
     building: Option<Receiver<Built>>,
     /// The mascot last asked for.
     asked: Option<Mascot>,
-    unsupported: bool,
     /// Most recently used last.
     kept: Vec<(Key, Rc<Picture>)>,
     #[cfg(test)]
@@ -126,16 +244,55 @@ struct Engine {
 }
 
 thread_local! {
-    static ENGINE: RefCell<Engine> = RefCell::default();
+    static ENGINE: RefCell<Engine> = RefCell::new(Engine::new(Pc));
+}
+
+/// The look and the mascot in the settings: at start and on every change. The
+/// look before stays until this one can be drawn; at start it is `shown` at
+/// once, so nothing flat shows first. So it is with the island's mascot not
+/// `on`: nothing waits, and nothing opens until a place draws one.
+pub fn choose(look: MascotLook, mascot: Mascot, on: bool) {
+    ENGINE.with_borrow_mut(|e| e.choose(look, mascot, on));
+}
+
+/// What every place draws now: `CatLook::style`.
+pub fn shown() -> MascotLook {
+    ENGINE.with_borrow(Engine::shown)
+}
+
+/// `WM_APP_MASCOT3D` came: takes what is ready. Every place is painted after.
+pub fn arrived() {
+    ENGINE.with_borrow_mut(Engine::arrived);
+}
+
+/// The mascot's opacity on the island: it fades in where its place was empty.
+pub fn fade(now: Instant) -> f32 {
+    ENGINE.with_borrow(|e| e.fade(now))
+}
+
+/// The fade runs at `now`.
+pub fn fading(now: Instant) -> bool {
+    ENGINE.with_borrow(|e| e.fading(now))
+}
+
+/// The chosen look has been waited for long enough to say so.
+pub fn preparing(now: Instant) -> bool {
+    ENGINE.with_borrow(|e| e.preparing(now))
+}
+
+/// Round every paint of the island; `animated` while something on it moves.
+/// How long the mascot takes in those frames decides how it is drawn on a
+/// slow graphics card.
+pub fn begin_frame(animated: bool) {
+    ENGINE.with_borrow_mut(|e| e.begin_frame(animated));
+}
+
+pub fn end_frame() {
+    ENGINE.with_borrow_mut(Engine::end_frame);
 }
 
 pub fn status() -> Status {
-    ENGINE.with_borrow(|e| match e.asked {
-        _ if e.unsupported => Status::Unsupported,
-        None => Status::Off,
-        Some(m) if e.has(m) => Status::Ready,
-        Some(_) => Status::Preparing,
-    })
+    ENGINE.with_borrow(Engine::status)
 }
 
 /// The picture `req` asks for; `None` until its shapes are ready.
@@ -156,27 +313,131 @@ pub fn figures(list: &scene::Shotlist) -> Option<Vec<Picture>> {
 
 /// Closes the engine and frees all it holds.
 pub fn release() {
-    ENGINE.with_borrow_mut(|e| *e = Engine { unsupported: e.unsupported, ..Engine::default() });
+    ENGINE.with_borrow_mut(Engine::free);
 }
 
-impl Engine {
+impl<M: Maker> Engine<M> {
+    fn new(maker: M) -> Self {
+        Engine {
+            maker,
+            chosen: None,
+            shown: MascotLook::Datar,
+            since: None,
+            empty: false,
+            fade_from: None,
+            pace: Pace::default(),
+            unsupported: false,
+            gpu: None,
+            shared: None,
+            meshes: Vec::new(),
+            building: None,
+            asked: None,
+            kept: Vec::new(),
+            #[cfg(test)]
+            draws: 0,
+        }
+    }
+
+    fn free(&mut self) {
+        self.gpu = None;
+        self.shared = None;
+        self.meshes = Vec::new();
+        self.building = None;
+        self.asked = None;
+        self.kept = Vec::new();
+        (self.since, self.empty, self.fade_from) = (None, false, None);
+    }
+
+    fn choose(&mut self, look: MascotLook, mascot: Mascot, on: bool) {
+        let before = self.chosen.replace((look, mascot));
+        if before.is_none_or(|(_, m)| m != mascot) {
+            (self.since, self.empty) = (None, false);
+        }
+        if !look.is_3d() {
+            self.shown = look;
+            self.free();
+        } else if before.is_none() || self.shown.is_3d() || !on {
+            // Drawn, and opened, when a place asks for it.
+            self.shown = look;
+        } else if self.prepare(mascot) {
+            self.shown = look;
+        }
+    }
+
+    fn shown(&self) -> MascotLook {
+        if self.unsupported { MascotLook::Datar } else { self.shown }
+    }
+
+    fn arrived(&mut self) {
+        self.receive();
+        if let Some((look, mascot)) = self.chosen
+            && look.is_3d()
+            && !self.shown.is_3d()
+            && self.prepare(mascot)
+        {
+            self.shown = look;
+        }
+    }
+
+    fn fade(&self, now: Instant) -> f32 {
+        match self.fade_from {
+            _ if self.empty => 0.0,
+            Some(from) => (now.saturating_duration_since(from).as_secs_f32() / FADE.as_secs_f32()).min(1.0),
+            None => 1.0,
+        }
+    }
+
+    fn fading(&self, now: Instant) -> bool {
+        !self.empty && self.fade(now) < 1.0
+    }
+
+    fn preparing(&self, now: Instant) -> bool {
+        self.since.is_some_and(|t| now.saturating_duration_since(t) >= SAY_PREPARING)
+    }
+
+    fn status(&self) -> Status {
+        match self.asked {
+            _ if self.unsupported => Status::Unsupported,
+            None => Status::Off,
+            Some(m) if self.has(m) => Status::Ready,
+            Some(_) => Status::Preparing,
+        }
+    }
+
+    fn begin_frame(&mut self, animated: bool) {
+        self.pace.begin(animated);
+    }
+
+    fn end_frame(&mut self) {
+        self.pace.end();
+    }
+
     fn has(&self, m: Mascot) -> bool {
         self.shared.is_some() && self.meshes.iter().any(|x| x.mascot == m)
     }
 
     fn picture(&mut self, req: &Request) -> Option<Rc<Picture>> {
-        if !self.prepare(req.look.mascot) {
+        if !req.look.style.is_3d() || !self.prepare(req.look.mascot) {
             return None;
         }
+        let half = self.pace.steps > 0 && req.stage.is_none();
         let Request { look, unit_px, frac, stage, .. } = *req;
-        let key = Key { look, pose: pose::pose3(look, req.expr, &req.pose), unit_px, frac, stage };
+        let key = Key { look, pose: pose::pose3(look, req.expr, &req.pose), unit_px, frac, stage, half };
         if let Some(i) = self.kept.iter().position(|(k, _)| *k == key) {
             let hit = self.kept.remove(i);
             let picture = hit.1.clone();
             self.kept.push(hit);
             return Some(picture);
         }
-        let shot = scene::single(req);
+        if self.pace.skip
+            && let Some((_, last)) = self.kept.iter().rev().find(|(k, _)| Key { pose: key.pose, frac, ..*k } == key)
+        {
+            return Some(last.clone());
+        }
+        let mut shot = scene::single(req);
+        if half {
+            shot.ss = 2;
+        }
         let (w, h, origin) = scene::frame(req);
         let bgra = self.draw(&[shot])?.pop()?;
         let picture = Rc::new(Picture { w, h, origin, bgra });
@@ -192,7 +453,8 @@ impl Engine {
         if !self.prepare(list.look.mascot) {
             return None;
         }
-        let shots = scene::story(list);
+        let half = list.half || self.pace.steps > 0;
+        let shots = scene::story(&scene::Shotlist { half, ..list.clone() });
         let drawn = self.draw(&shots)?;
         let pictures = shots.iter().zip(drawn).map(|(s, bgra)| Picture { w: s.w, h: s.h, origin: (0, 0), bgra });
         Some(pictures.collect())
@@ -204,29 +466,50 @@ impl Engine {
             return false;
         }
         self.asked = Some(m);
-        if let Some(work) = &self.building {
-            match work.try_recv() {
-                Ok(built) => {
-                    self.building = None;
-                    self.keep(built);
-                }
-                Err(TryRecvError::Disconnected) => self.building = None,
-                Err(TryRecvError::Empty) => {}
-            }
+        if NOTIFY.load(Ordering::Relaxed) == 0 {
+            self.receive();
         }
         if self.attempt(|_| Ok(())).is_none() {
             return false;
         }
         let ready = self.has(m);
+        let chosen = self.chosen.filter(|(look, _)| look.is_3d()).map(|(_, m)| m);
+        if !ready && chosen == Some(m) {
+            self.since.get_or_insert(self.maker.now());
+            self.empty = self.shown.is_3d();
+        }
         if !ready && self.building.is_none() {
-            self.building = Some(build(m, self.shared.is_none()));
+            // The chosen mascot goes before the tiles in Settings.
+            let next = chosen.filter(|c| !self.has(*c)).unwrap_or(m);
+            self.building = Some(self.maker.build(next, self.shared.is_none()));
         }
         ready
     }
 
+    /// Takes a finished build. With a window told of it only `arrived` does,
+    /// so one repaint never loads two mascots.
+    fn receive(&mut self) {
+        let Some(work) = &self.building else { return };
+        match work.try_recv() {
+            Ok(built) => {
+                self.building = None;
+                let mascot = built.mesh.mascot;
+                self.keep(built);
+                if self.chosen.is_some_and(|(_, m)| m == mascot) {
+                    self.since = None;
+                    if std::mem::take(&mut self.empty) {
+                        self.fade_from = Some(self.maker.now());
+                    }
+                }
+            }
+            Err(TryRecvError::Disconnected) => self.building = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
     fn keep(&mut self, built: Built) {
         if let Some(gpu) = &mut self.gpu {
-            let shared = built.shared.as_ref().map_or(Ok(()), |s| gpu.load_shared(&s.parts, &s.tiles));
+            let shared = built.shared.as_ref().map_or(Ok(()), |s| gpu.load_shared(s));
             if shared.and_then(|()| gpu.load(&built.mesh)).is_err() {
                 // The next one is opened with everything kept here.
                 self.gpu = None;
@@ -239,7 +522,11 @@ impl Engine {
     }
 
     fn draw(&mut self, shots: &[scene::Shot]) -> Option<Vec<Vec<u8>>> {
+        let start = self.maker.now();
         let drawn = self.attempt(|gpu| gpu.draw(shots));
+        if let Some(took) = &mut self.pace.frame {
+            *took += self.maker.now().saturating_duration_since(start);
+        }
         #[cfg(test)]
         {
             self.draws += u32::from(drawn.is_some());
@@ -249,22 +536,25 @@ impl Engine {
 
     /// Does `work` on the device; a lost one is replaced once. Failing twice
     /// in a row ends the engine.
-    fn attempt<T>(&mut self, work: impl Fn(&mut Gpu) -> WinResult<T>) -> Option<T> {
+    fn attempt<T>(&mut self, work: impl Fn(&mut M::Card) -> WinResult<T>) -> Option<T> {
         for _ in 0..2 {
             match self.open().and_then(&work) {
                 Ok(done) => return Some(done),
                 Err(_) => self.gpu = None,
             }
         }
-        *self = Engine { unsupported: true, ..Engine::default() };
+        self.free();
+        self.unsupported = true;
+        // Every place goes back to flat.
+        notify();
         None
     }
 
-    fn open(&mut self) -> WinResult<&mut Gpu> {
+    fn open(&mut self) -> WinResult<&mut M::Card> {
         if self.gpu.is_none() {
-            let mut gpu = Gpu::open()?;
+            let mut gpu = self.maker.open()?;
             if let Some(s) = &self.shared {
-                gpu.load_shared(&s.parts, &s.tiles)?;
+                gpu.load_shared(s)?;
             }
             for mesh in &self.meshes {
                 gpu.load(mesh)?;
@@ -275,27 +565,12 @@ impl Engine {
     }
 }
 
-/// Builds `m`'s shapes on a worker, and the shared ones if they are missing.
-fn build(m: Mascot, shared: bool) -> Receiver<Built> {
-    let (done, work) = channel();
-    std::thread::spawn(move || {
-        let shared = shared.then(|| Shared { parts: shape::small_parts(), tiles: coat::tiles() });
-        if done.send(Built { shared, mesh: shape::build(m) }).is_ok() {
-            let hwnd = NOTIFY.load(Ordering::Relaxed);
-            if hwnd != 0 {
-                // A window that is gone needs no repaint.
-                let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_APP_MASCOT3D, WPARAM(0), LPARAM(0)) };
-            }
-        }
-    });
-    work
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{Coat, MascotLook};
-    use std::time::{Duration, Instant};
+    use crate::theme::Coat;
+    use std::cell::Cell;
+    use std::sync::mpsc::Sender;
 
     /// The terracotta cat at rest in the notch, in fur.
     fn notch() -> Request {
@@ -344,6 +619,322 @@ mod tests {
             Coat::Corgi(c) => look.corgi = c,
         }
         look
+    }
+
+    /// A graphics card and a worker made of paper: nothing opens and nothing
+    /// is built until the test says so.
+    #[derive(Clone)]
+    struct Fake(Rc<Paper>);
+
+    struct Paper {
+        now: Cell<Instant>,
+        broken: Cell<bool>,
+        opened: Cell<u32>,
+        /// How long a draw takes.
+        draw: Cell<Duration>,
+        drawn: RefCell<Vec<scene::Shot>>,
+        builds: RefCell<Vec<(Mascot, Sender<Built>)>>,
+    }
+
+    impl Maker for Fake {
+        type Card = Fake;
+
+        fn open(&self) -> WinResult<Fake> {
+            self.0.opened.set(self.0.opened.get() + 1);
+            if self.0.broken.get() { Err(windows::core::Error::empty()) } else { Ok(self.clone()) }
+        }
+
+        fn build(&self, m: Mascot, _: bool) -> Receiver<Built> {
+            let (done, work) = channel();
+            self.0.builds.borrow_mut().push((m, done));
+            work
+        }
+
+        fn now(&self) -> Instant {
+            self.0.now.get()
+        }
+    }
+
+    impl Card for Fake {
+        fn load_shared(&mut self, _: &Shared) -> WinResult<()> {
+            Ok(())
+        }
+
+        fn load(&mut self, _: &MascotMesh) -> WinResult<()> {
+            Ok(())
+        }
+
+        fn draw(&mut self, shots: &[scene::Shot]) -> WinResult<Vec<Vec<u8>>> {
+            self.0.now.set(self.0.now.get() + self.0.draw.get());
+            self.0.drawn.borrow_mut().extend(shots.iter().cloned());
+            Ok(shots.iter().map(|s| vec![255; (s.w * s.h * 4) as usize]).collect())
+        }
+    }
+
+    impl Fake {
+        fn wait(&self, ms: u64) {
+            self.0.now.set(self.0.now.get() + Duration::from_millis(ms));
+        }
+
+        /// Every build asked for so far is done, oldest first. The mascots
+        /// whose shapes somebody still wanted.
+        fn finish(&self) -> Vec<Mascot> {
+            let jobs = std::mem::take(&mut *self.0.builds.borrow_mut());
+            let built = |mascot| Built {
+                shared: Some(Shared { parts: Vec::new(), tiles: Default::default() }),
+                mesh: MascotMesh { mascot, head: Mesh { verts: Vec::new(), idx: Vec::new() }, fur: Vec::new(), extra: Vec::new() },
+            };
+            jobs.into_iter().filter(|(m, done)| done.send(built(*m)).is_ok()).map(|(m, _)| m).collect()
+        }
+    }
+
+    fn paper() -> (Fake, Engine<Fake>) {
+        let fake = Fake(Rc::new(Paper {
+            now: Cell::new(Instant::now()),
+            broken: Cell::new(false),
+            opened: Cell::new(0),
+            draw: Cell::new(Duration::from_millis(2)),
+            drawn: RefCell::default(),
+            builds: RefCell::default(),
+        }));
+        (fake.clone(), Engine::new(fake))
+    }
+
+    const DATAR: MascotLook = MascotLook::Datar;
+    const BULU: MascotLook = MascotLook::BuluAsli;
+    const LAMPU: MascotLook = MascotLook::LampuTidur;
+
+    fn of(style: MascotLook, mascot: Mascot) -> Request {
+        Request { look: CatLook { style, mascot, ..notch().look }, ..notch() }
+    }
+
+    #[test]
+    fn datar_opens_nothing() {
+        let (fake, mut e) = paper();
+        e.choose(DATAR, Mascot::Cat, true);
+        assert!(e.picture(&of(DATAR, Mascot::Cat)).is_none());
+        e.arrived();
+        assert_eq!((e.status(), e.shown(), fake.0.opened.get()), (Status::Off, DATAR, 0));
+        assert!(fake.0.builds.borrow().is_empty());
+        assert_eq!(e.fade(fake.now()), 1.0);
+    }
+
+    #[test]
+    fn the_old_look_stays_until_the_new_one_is_ready() {
+        let (fake, mut e) = paper();
+        e.choose(DATAR, Mascot::Cat, true);
+        e.choose(BULU, Mascot::Cat, true);
+        assert_eq!((e.shown(), e.status()), (DATAR, Status::Preparing));
+        e.arrived();
+        assert_eq!(e.shown(), DATAR, "a message with nothing in it");
+        fake.finish();
+        e.arrived();
+        assert_eq!((e.shown(), e.status()), (BULU, Status::Ready));
+        // Every place changes at once, so nothing fades.
+        assert_eq!(e.fade(fake.now()), 1.0);
+        // The shapes serve both 3D looks.
+        e.choose(LAMPU, Mascot::Cat, true);
+        assert_eq!(e.shown(), LAMPU);
+    }
+
+    #[test]
+    fn another_mascot_while_preparing_is_the_one_waited_for() {
+        let (fake, mut e) = paper();
+        e.choose(DATAR, Mascot::Cat, true);
+        e.choose(BULU, Mascot::Cat, true);
+        e.choose(BULU, Mascot::Corgi, true);
+        fake.finish();
+        e.arrived();
+        assert_eq!(e.shown(), DATAR, "the corgi's shapes are not there");
+        assert_eq!(fake.finish(), [Mascot::Corgi]);
+        e.arrived();
+        assert_eq!(e.shown(), BULU);
+    }
+
+    #[test]
+    fn at_start_nothing_flat_is_shown() {
+        let (fake, mut e) = paper();
+        e.choose(BULU, Mascot::Cat, true);
+        assert_eq!(e.shown(), BULU);
+        assert!(e.picture(&of(BULU, Mascot::Cat)).is_none());
+        assert_eq!(e.fade(fake.now()), 0.0);
+        assert!(!e.fading(fake.now()), "no frames while it only waits");
+        fake.wait(400);
+        fake.finish();
+        e.arrived();
+        assert_eq!((e.fade(fake.now()), e.fading(fake.now())), (0.0, true));
+        assert!(e.picture(&of(BULU, Mascot::Cat)).is_some());
+        fake.0.now.set(fake.now() - fake.0.draw.get());
+        fake.wait(75);
+        assert!((e.fade(fake.now()) - 0.5).abs() < 0.01);
+        fake.wait(75);
+        assert_eq!((e.fade(fake.now()), e.fading(fake.now())), (1.0, false));
+    }
+
+    #[test]
+    fn the_last_choice_wins() {
+        let (fake, mut e) = paper();
+        e.choose(DATAR, Mascot::Cat, true);
+        for look in [BULU, LAMPU, DATAR, LAMPU] {
+            e.choose(look, Mascot::Cat, true);
+            assert_eq!(e.shown(), DATAR);
+        }
+        assert_eq!(fake.finish(), [Mascot::Cat], "the build before Datar goes nowhere");
+        e.arrived();
+        assert_eq!(e.shown(), LAMPU);
+        assert!(fake.0.builds.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_look_nobody_paints_opens_nothing() {
+        let (fake, mut e) = paper();
+        e.choose(BULU, Mascot::Cat, true);
+        e.choose(LAMPU, Mascot::Cat, true);
+        assert_eq!((e.status(), fake.0.opened.get()), (Status::Off, 0));
+        assert!(fake.0.builds.borrow().is_empty());
+    }
+
+    #[test]
+    fn without_a_gpu_everything_is_datar() {
+        // Chosen while Vale runs.
+        let (fake, mut e) = paper();
+        fake.0.broken.set(true);
+        e.choose(DATAR, Mascot::Cat, true);
+        e.choose(BULU, Mascot::Cat, true);
+        assert_eq!((e.shown(), e.status(), fake.0.opened.get()), (DATAR, Status::Unsupported, 2));
+        e.choose(LAMPU, Mascot::Cat, true);
+        assert_eq!((e.shown(), fake.0.opened.get()), (DATAR, 2), "not tried again");
+        // Already chosen when Vale starts: found out at the first paint.
+        let (fake, mut e) = paper();
+        fake.0.broken.set(true);
+        e.choose(BULU, Mascot::Cat, true);
+        assert!(e.picture(&of(BULU, Mascot::Cat)).is_none());
+        assert_eq!((e.shown(), e.status(), e.fade(fake.now())), (DATAR, Status::Unsupported, 1.0));
+    }
+
+    #[test]
+    fn back_to_datar_releases_everything() {
+        let (fake, mut e) = paper();
+        e.choose(BULU, Mascot::Cat, true);
+        e.picture(&of(BULU, Mascot::Cat));
+        fake.finish();
+        e.arrived();
+        assert!(e.picture(&of(BULU, Mascot::Cat)).is_some());
+        e.choose(DATAR, Mascot::Cat, true);
+        assert_eq!((e.shown(), e.status()), (DATAR, Status::Off));
+        assert!(e.gpu.is_none() && e.shared.is_none() && e.meshes.is_empty() && e.kept.is_empty());
+        assert_eq!(e.fade(fake.now()), 1.0);
+    }
+
+    #[test]
+    fn preparing_is_said_after_300_ms() {
+        let (fake, mut e) = paper();
+        e.choose(DATAR, Mascot::Cat, true);
+        e.choose(BULU, Mascot::Cat, true);
+        fake.wait(299);
+        assert!(!e.preparing(fake.now()));
+        fake.wait(1);
+        assert!(e.preparing(fake.now()));
+        // Still the same wait.
+        e.choose(LAMPU, Mascot::Cat, true);
+        assert!(e.preparing(fake.now()));
+        fake.finish();
+        e.arrived();
+        assert!(!e.preparing(fake.now()));
+    }
+
+    #[test]
+    fn the_chosen_mascot_is_built_before_the_tiles() {
+        let (fake, mut e) = paper();
+        e.choose(BULU, Mascot::Corgi, true);
+        for m in Mascot::ALL {
+            e.picture(&of(BULU, *m));
+        }
+        // The cat's tile is painted first, and one is built at a time.
+        assert_eq!(fake.finish(), [Mascot::Corgi]);
+        e.arrived();
+        assert_eq!(e.fade(fake.now()), 0.0);
+        e.picture(&of(BULU, Mascot::Cat));
+        assert_eq!(fake.finish(), [Mascot::Cat]);
+        fake.wait(200);
+        e.arrived();
+        assert_eq!(e.fade(fake.now()), 1.0, "a tile's mascot fades nothing");
+    }
+
+    #[test]
+    fn with_the_mascot_off_a_new_look_opens_nothing() {
+        let (fake, mut e) = paper();
+        e.choose(DATAR, Mascot::Cat, false);
+        e.choose(BULU, Mascot::Cat, false);
+        assert_eq!((e.shown(), fake.0.opened.get(), fake.finish().len()), (BULU, 0, 0));
+        // The mascot comes back: still nothing until it is painted.
+        e.choose(BULU, Mascot::Cat, true);
+        assert_eq!(fake.0.opened.get(), 0);
+        e.picture(&of(BULU, Mascot::Cat));
+        assert_eq!(fake.0.opened.get(), 1);
+    }
+
+    /// `n` frames of a running animation, each asking for a new picture.
+    fn frames(fake: &Fake, e: &mut Engine<Fake>, n: u32, animated: bool, turn: &mut f32) {
+        for _ in 0..n {
+            *turn += 0.004;
+            e.begin_frame(animated);
+            let r = Request { pose: Pose::default().looking(*turn), ..of(BULU, Mascot::Cat) };
+            assert!(e.picture(&r).is_some());
+            e.end_frame();
+            fake.wait(16);
+        }
+    }
+
+    #[test]
+    fn a_slow_card_steps_down_and_stays_down() {
+        let (fake, mut e) = paper();
+        e.choose(BULU, Mascot::Cat, true);
+        e.picture(&of(BULU, Mascot::Cat));
+        fake.finish();
+        e.arrived();
+        let mut turn = 0.0;
+        let last = || fake.0.drawn.borrow().last().map(|s| s.ss);
+        fake.0.draw.set(Duration::from_millis(12));
+        // Idle frames do not count, however slow.
+        frames(&fake, &mut e, 40, false, &mut turn);
+        frames(&fake, &mut e, 29, true, &mut turn);
+        assert_eq!(last(), Some(4));
+        frames(&fake, &mut e, 2, true, &mut turn);
+        assert_eq!(last(), Some(2), "half smoothing");
+        // 29 more, then every second frame draws.
+        frames(&fake, &mut e, 29, true, &mut turn);
+        let before = fake.0.drawn.borrow().len();
+        frames(&fake, &mut e, 20, true, &mut turn);
+        assert_eq!(fake.0.drawn.borrow().len() - before, 10);
+        // Fast again, and through Datar and back: no step up.
+        fake.0.draw.set(Duration::from_millis(1));
+        frames(&fake, &mut e, 80, true, &mut turn);
+        e.choose(DATAR, Mascot::Cat, true);
+        e.choose(BULU, Mascot::Cat, true);
+        fake.finish();
+        e.arrived();
+        // Nothing is kept to show in a skipped frame yet.
+        frames(&fake, &mut e, 2, true, &mut turn);
+        let before = fake.0.drawn.borrow().len();
+        frames(&fake, &mut e, 20, true, &mut turn);
+        assert_eq!((fake.0.drawn.borrow().len() - before, last()), (10, Some(2)));
+        // At rest every picture asked for is drawn.
+        let before = fake.0.drawn.borrow().len();
+        frames(&fake, &mut e, 5, false, &mut turn);
+        assert_eq!(fake.0.drawn.borrow().len() - before, 5);
+    }
+
+    #[test]
+    fn a_fast_card_keeps_full_smoothing() {
+        let (fake, mut e) = paper();
+        e.choose(BULU, Mascot::Cat, true);
+        e.picture(&of(BULU, Mascot::Cat));
+        fake.finish();
+        e.arrived();
+        fake.0.draw.set(Duration::from_millis(9));
+        frames(&fake, &mut e, 100, true, &mut 0.0);
+        assert!(fake.0.drawn.borrow().iter().all(|s| s.ss == 4));
     }
 
     #[test]
@@ -454,6 +1045,17 @@ mod tests {
         assert!(picture(&Request { look: flat, ..notch() }).is_none());
         assert_eq!(status(), Status::Off);
         assert!(ENGINE.with_borrow(|e| e.gpu.is_none() && e.building.is_none()));
+    }
+
+    /// Settings' tile: drawn larger and averaged, with the floor's mirror
+    /// found by the pixels it is drawn in.
+    #[test]
+    fn a_small_stage_is_smoothed_and_keeps_its_mirror_in_place() {
+        for (side, ss) in [(96, 3), (192, 2), (240, 1)] {
+            let shot = scene::single(&Request { stage: Some(Stage { w: side, h: side, bg: 0 }), ..notch() });
+            assert_eq!(shot.ss, ss, "{side}");
+            assert_eq!(shot.stage.unwrap().res, [(side * ss) as f32; 2], "{side}");
+        }
     }
 
     #[test]

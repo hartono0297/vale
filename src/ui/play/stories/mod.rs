@@ -22,7 +22,7 @@ use std::f32::consts::{PI, TAU};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::config::Style;
-use crate::theme::Mascot;
+use crate::theme::{Mascot, MascotLook};
 use crate::ui::cat_style::CatLook;
 use crate::ui::geometry::{IdleLayout, ROBOT_COMPACT, Rect, ShapeRect, shoulder_depth};
 use crate::ui::mascot::CrestPose;
@@ -51,6 +51,14 @@ pub fn ready(story: Story) -> bool {
             | Story::AmbilAngka
             | Story::PantatLubang
     )
+}
+
+/// `ready` with the mascot in `style`: no story is made for the 3D looks yet.
+pub fn ready_in(story: Story, style: MascotLook) -> bool {
+    match style {
+        MascotLook::Datar => ready(story),
+        MascotLook::BuluAsli | MascotLook::LampuTidur => false,
+    }
 }
 
 /// What a story plays on: the island, where the play stands, the mascot's
