@@ -76,6 +76,7 @@ use crate::ui::cat_style::CatLook;
 use crate::ui::fonts::{Face, Role};
 use crate::ui::frame_clock::{FrameClock, WM_APP_FRAME};
 use crate::ui::icons::IconSet;
+use crate::ui::mascot3d;
 use crate::ui::robot::{Expr, Pose, RobotPainter};
 use crate::ui::settings_controls::{mix, primary_fill, tag_colors};
 use crate::ui::settings_window::Rc;
@@ -396,6 +397,10 @@ fn with<R>(f: impl FnOnce(&mut Win) -> R) -> Option<R> {
     })
 }
 
+pub(super) fn mascot_changed() {
+    with(Win::mascot_changed);
+}
+
 pub(super) fn hwnd() -> Option<HWND> {
     WIN.with(|cell| cell.try_borrow().ok().and_then(|w| w.as_ref().map(|w| w.hwnd)))
 }
@@ -648,6 +653,14 @@ impl Win {
             self.motion.start(a, now);
         }
         self.sync(now);
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    /// The mascots' look or their shapes changed (`mascot3d`).
+    fn mascot_changed(&mut self) {
+        self.look.style = mascot3d::shown();
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }

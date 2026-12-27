@@ -35,6 +35,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use super::geometry::{Rect, ShapeKind};
 use super::mascot;
+use super::mascot3d;
 use super::robot::{CREAM, EAR_STROKE, Ears, Ink, RobotPainter, Seg, Shape, Side, path};
 use crate::config::Config;
 use crate::theme::{CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, MascotLook, OctopusColor};
@@ -89,7 +90,7 @@ impl CatLook {
             octopus: cfg.octopus_color,
             corgi: cfg.corgi_color,
             accessory: cfg.cat_accessory,
-            style: MascotLook::Datar,
+            style: mascot3d::shown(),
         }
     }
 

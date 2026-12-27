@@ -1043,6 +1043,8 @@ pub struct Renderer {
     icons: IconSet,
     /// Bata's face strokes, built on `d2d`.
     robot: RobotPainter,
+    /// `set_mascot_alpha`.
+    mascot_alpha: f32,
     surface: Option<Surface>,
     target: Option<Target>,
     /// Most recently used first; at most `ART_SLOTS`.
@@ -1688,6 +1690,7 @@ impl Renderer {
                 ui_font: UiFont::Sans,
                 icons,
                 robot,
+                mascot_alpha: 1.0,
                 surface: None,
                 target: None,
                 art: Vec::new(),
@@ -1792,6 +1795,11 @@ impl Renderer {
     /// font or the halo changed, the window moved).
     pub fn invalidate(&mut self) {
         self.last = None;
+    }
+
+    /// The mascot's opacity from the next frame on (`mascot3d::fade`).
+    pub fn set_mascot_alpha(&mut self, alpha: f32) {
+        self.mascot_alpha = alpha;
     }
 
     /// Holds Kaca's backdrop (`None` drops it): the bitmap made from the old
@@ -4918,7 +4926,7 @@ impl Renderer {
             area,
             robot.expr,
             robot.pose,
-            alpha,
+            alpha * self.mascot_alpha,
             look,
         );
         self.robot.set_edge(None);

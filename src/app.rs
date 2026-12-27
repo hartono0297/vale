@@ -108,7 +108,7 @@ use crate::state::{IslandState, ShownPanel, ToastForm, is_media_hit, is_real_toa
 use crate::system::{
     CpuHistory, SampleKind, Sampler, SysEase, SystemSample, WarnMonitor, alert_notice,
 };
-use crate::theme::{self, Mascot, MascotPlay, Theme};
+use crate::theme::{self, Mascot, MascotLook, MascotPlay, Theme};
 use crate::tiles::ShortcutTiles;
 use crate::ui::app_icon;
 use crate::ui::cat_style::CatLook;
@@ -125,6 +125,7 @@ use crate::ui::geometry::{
     panel_kind, shape_for, shape_sized, shape_with_robot_sized, toast_peek_reaches, typing_lead,
     with_face_extra, with_rec_caption, with_toast_slot,
 };
+use crate::ui::mascot3d::{self, WM_APP_MASCOT3D};
 use crate::ui::motion::{
     CloseFade, FadeStart, MorphCurve, PAGE_FADE_MS, Reveal, SlideStrip, Snap, StripDir,
     StripMotion, StripSnap, SubView, Transit, Transition, close_fade_ms, content_alpha_from,
@@ -601,6 +602,9 @@ pub fn run(media_log_flag: bool, start: Start) {
         eprintln!("vale: cannot set the UI font: {error}");
     }
     let hwnd = win.hwnd();
+    // Before the first draw, so a 3D mascot never shows flat first.
+    mascot3d::set_notify(hwnd.0 as isize);
+    mascot3d::choose(config.mascot_look, config.mascot, config.robot);
     let cli_input = CliInput::create(hwnd, deliver_cli_key)
         .inspect_err(|e| eprintln!("vale: no CLI input: {e}"))
         .ok();
@@ -1079,6 +1083,7 @@ fn release_graphics() {
     crate::shot_edit::window::release();
     crate::sign::window::release();
     crate::transcript_win::release();
+    mascot3d::release();
 }
 
 /// Stops the Claude hook pipe, so the new island can own the name.
@@ -2682,9 +2687,12 @@ impl App {
             asleep,
             recording: hotkeys::any_recording(self.rec.active(), self.screen.recording()),
             clock_on: self.config.idle_clock,
-            has_story: has_ready(self.config.mascot, self.config.idle_clock),
+            has_story: has_ready(self.config.mascot, self.config.idle_clock, mascot3d::shown()),
             working: self.typing_shape(now),
-            mascot_changed: self.play.as_ref().is_some_and(|a| a.shape.mascot != self.config.mascot),
+            mascot_changed: self
+                .play
+                .as_ref()
+                .is_some_and(|a| (a.shape.mascot, a.shape.look) != (self.config.mascot, mascot3d::shown())),
             face: self.notch_style() == NotchStyle::Face,
         }
     }
@@ -2999,13 +3007,14 @@ impl App {
         let story = pick(
             self.config.mascot,
             self.config.idle_clock,
+            mascot3d::shown(),
             self.last_story,
             moment,
             self.bata.rng.next_u32(),
         );
         self.play = Some(ActivePlay {
             play: Play::start(story, now),
-            shape: play_shape_of(self.config.style, self.notch_size(), self.config.mascot),
+            shape: play_shape_of(self.config.style, self.notch_size(), self.config.mascot, mascot3d::shown()),
         });
         self.play_clock_jumped = false;
         self.ensure_clock();
@@ -3025,7 +3034,7 @@ impl App {
         let mut pt = POINT::default();
         let cursor = unsafe { GetCursorPos(&mut pt) }.is_ok().then_some(pt);
         let env = self.play_env(now, false);
-        let shape = play_shape_of(self.config.style, self.notch_size(), self.config.mascot);
+        let shape = play_shape_of(self.config.style, self.notch_size(), self.config.mascot, mascot3d::shown());
         let jumped = std::mem::take(&mut self.play_clock_jumped);
         // Off the idle view (a panel or a notice came up) the island is not
         // the idle shape any more: it keeps every click.
@@ -5122,6 +5131,30 @@ impl App {
             || self.dock.moving()
             || self.widgets_moving(now)
             || self.play.is_some()
+            || self.mascot_fading(now)
+    }
+
+    /// A 3D mascot fades in where its place was empty; with motion off it is
+    /// simply there.
+    fn mascot_fading(&self, now: Instant) -> bool {
+        self.motion().moves() && self.animations && mascot3d::fading(now)
+    }
+
+    /// `WM_APP_MASCOT3D`: a 3D mascot can be drawn now, or none can on this
+    /// PC. Every place that shows one is drawn again.
+    fn on_mascot3d(&mut self) {
+        mascot3d::arrived();
+        let now = Instant::now();
+        self.renderer.invalidate();
+        // The stories follow the look on screen.
+        self.refresh(now);
+        if self.mascot_fading(now) {
+            self.ensure_clock();
+        }
+        self.draw(now);
+        settings::mascot_changed();
+        setup::mascot_changed();
+        self.widgets_follow_config();
     }
 
     /// The window is `TALL_WINDOW_H` tall while the enlarged CLI panel shows
@@ -8174,6 +8207,8 @@ impl App {
         let toast_style_was = self.config.notifications.toast_style;
         let lang_was = self.config.language;
         self.config = cfg;
+        mascot3d::choose(self.config.mascot_look, self.config.mascot, self.config.robot);
+        setup::mascot_changed();
         // Palette, surface, accent, fill, notch size, style and font may all
         // have changed: the next frame is drawn in full.
         self.renderer.invalidate();
@@ -8521,6 +8556,15 @@ impl App {
                 self.save_config();
                 // Another mascot, and (on Auto) the island's surface.
                 self.refresh(now);
+            }
+            SettingsAction::MascotLook(look) => {
+                self.config.mascot_look = look;
+                self.save_config();
+                // Flat shows now; a 3D look once it can be drawn
+                // (`WM_APP_MASCOT3D`).
+                self.refresh(now);
+                self.draw(now);
+                settings::mascot_changed();
             }
             SettingsAction::CatColor(color) => {
                 self.config.cat_color = color;
@@ -9217,6 +9261,7 @@ impl App {
             || self.reveal.is_some()
             || self.page_fade.is_some()
             || leaving.is_some()
+            || self.mascot_fading(now)
             || transit.content_alpha < 1.0
             || self.strip_motion.is_some()
             || self.eyes_morph;
@@ -9408,6 +9453,9 @@ impl App {
         if eq_tick && !glass_moved && !dirty::eq_draw_needed(self.eq_key.as_ref(), &key) {
             return;
         }
+        let faded = self.motion().moves() && self.animations;
+        self.renderer.set_mascot_alpha(if faded { mascot3d::fade(now) } else { 1.0 });
+        mascot3d::begin_frame(eq_tick || self.animating_at(now));
         let drawn = match self
             .renderer
             .draw(win, self.config.style, shape, &frame, opacity)
@@ -9418,6 +9466,7 @@ impl App {
                 false
             }
         };
+        mascot3d::end_frame();
         // Live: a region still wider than this frame narrows once frames
         // stop; a frame a broken tree kept off the screen is drawn again
         // later, and does not count as drawn meanwhile.
@@ -11211,10 +11260,11 @@ struct PlayShape {
     style: Style,
     size: NotchSize,
     mascot: Mascot,
+    look: MascotLook,
 }
 
-fn play_shape_of(style: Style, size: NotchSize, mascot: Mascot) -> PlayShape {
-    PlayShape { style, size, mascot }
+fn play_shape_of(style: Style, size: NotchSize, mascot: Mascot, look: MascotLook) -> PlayShape {
+    PlayShape { style, size, mascot, look }
 }
 
 /// `TIMER_MASCOT_PLAY` should be set: an idle story could start, apart from
@@ -12847,6 +12897,16 @@ unsafe extern "system" fn wnd_proc(
                 // A handler holds the app: the events are still queued; ask again.
                 unsafe {
                     let _ = PostMessageW(Some(hwnd), WM_APP_WIDGET, WPARAM(0), LPARAM(0));
+                }
+            }
+            LRESULT(0)
+        }
+        // A 3D mascot is ready, or cannot be drawn here (`ui::mascot3d`).
+        WM_APP_MASCOT3D => {
+            if with_app(App::on_mascot3d).is_none() {
+                // A handler holds the app: ask again.
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_APP_MASCOT3D, WPARAM(0), LPARAM(0));
                 }
             }
             LRESULT(0)
@@ -15099,7 +15159,7 @@ mod tests {
         use crate::ui::play::state::Play;
         use crate::ui::play::trigger::Story;
         let size = NotchSize::from_config(&Config::default());
-        let shape = play_shape_of(Style::Notch, size, Mascot::Cat);
+        let shape = play_shape_of(Style::Notch, size, Mascot::Cat, MascotLook::Datar);
         let play = Play::start(Story::Kelelawar, t0);
         (Some(ActivePlay { play, shape }), shape)
     }
@@ -15112,7 +15172,7 @@ mod tests {
         let t0 = Instant::now();
         let ms = Duration::from_millis;
         let size = NotchSize::from_config(&Config::default());
-        let other = play_shape_of(Style::Pill, size, Mascot::Cat);
+        let other = play_shape_of(Style::Pill, size, Mascot::Cat, MascotLook::Datar);
         // (name, env, island changed, clock jumped, clicked)
         let paths = [
             ("done", ok_env(), false, false, false),
@@ -15195,15 +15255,16 @@ mod tests {
     fn the_island_changing_its_look_is_a_changed_shape() {
         use crate::theme::Mascot;
         let size = NotchSize::from_config(&Config::default());
-        let base = play_shape_of(Style::Notch, size, Mascot::Cat);
-        assert_eq!(base, play_shape_of(Style::Notch, size, Mascot::Cat));
+        let base = play_shape_of(Style::Notch, size, Mascot::Cat, MascotLook::Datar);
+        assert_eq!(base, play_shape_of(Style::Notch, size, Mascot::Cat, MascotLook::Datar));
         let bigger = NotchSize { w: size.w + 10.0, ..size };
         let taller = NotchSize { h: size.h + 10.0, ..size };
         for (name, other) in [
-            ("style", play_shape_of(Style::Pill, size, Mascot::Cat)),
-            ("width", play_shape_of(Style::Notch, bigger, Mascot::Cat)),
-            ("height", play_shape_of(Style::Notch, taller, Mascot::Cat)),
-            ("mascot", play_shape_of(Style::Notch, size, Mascot::Falk)),
+            ("style", play_shape_of(Style::Pill, size, Mascot::Cat, MascotLook::Datar)),
+            ("width", play_shape_of(Style::Notch, bigger, Mascot::Cat, MascotLook::Datar)),
+            ("height", play_shape_of(Style::Notch, taller, Mascot::Cat, MascotLook::Datar)),
+            ("mascot", play_shape_of(Style::Notch, size, Mascot::Falk, MascotLook::Datar)),
+            ("look", play_shape_of(Style::Notch, size, Mascot::Cat, MascotLook::BuluAsli)),
         ] {
             assert_ne!(base, other, "{name} did not count as a change");
         }

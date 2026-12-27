@@ -29,8 +29,8 @@ use crate::notif::store::{CAP_STEP, MAX_CAP as NOTIF_MAX, MIN_CAP as NOTIF_MIN};
 use crate::pages::PanelPages;
 use crate::pomodoro::{self, PomoSettings};
 use crate::theme::{
-    Accent, CatAccessory, CatColor, Coat, CorgiColor, FalkColor, Mascot, MascotPlay, OctopusColor,
-    Surface, WindowTheme,
+    Accent, CatAccessory, CatColor, Coat, CorgiColor, FalkColor, Mascot, MascotLook, MascotPlay,
+    OctopusColor, Surface, WindowTheme,
 };
 use crate::tiles::{CustomKind, MAX_CUSTOM, MAX_SHOWN, ShortcutTiles, Tile, TileGroup, group};
 use crate::ui::glass::{
@@ -466,9 +466,10 @@ pub enum Hit {
     Style(Style),
     Accent(Accent),
     Surface(Surface),
-    /// Settings → Maskot: "Maskot" (a tile), "Warna" (the chosen mascot's
-    /// coat) and "Aksesori" (a tile).
+    /// Settings → Maskot: "Maskot" (a tile), "Gaya", "Warna" (the chosen
+    /// mascot's coat) and "Aksesori" (a tile).
     Mascot(Mascot),
+    MascotLook(MascotLook),
     CatColor(CatColor),
     FalkColor(FalkColor),
     OctopusColor(OctopusColor),
@@ -849,6 +850,8 @@ pub enum Group {
     CliStart,
     Shell,
     Motion,
+    /// Maskot -> Gaya.
+    MascotLook,
     MascotPlay,
     MascotHours,
     ShotIgnore,
@@ -1621,6 +1624,16 @@ impl State<'_> {
     }
 }
 
+/// What "Gaya" says under its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookNote {
+    None,
+    /// The 3D look is still being made.
+    Preparing,
+    /// This PC cannot draw 3D now.
+    Unsupported,
+}
+
 /// Everything a layout depends on besides the section.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State<'a> {
@@ -1671,6 +1684,11 @@ pub struct State<'a> {
     /// The cat's coat and accessory, "Ikuti kursor" and "Mengecil jadi mata".
     pub cat_color: CatColor,
     pub mascot: Mascot,
+    /// "Gaya": the chosen one, the one drawn now (`mascot3d::shown`) and what
+    /// its row has to say.
+    pub mascot_look: MascotLook,
+    pub look_shown: MascotLook,
+    pub look_note: LookNote,
     pub falk_color: FalkColor,
     pub octopus_color: OctopusColor,
     pub corgi_color: CorgiColor,
@@ -4213,13 +4231,31 @@ fn cat_page(b: &mut Builder, s: &State) {
     let per_row = accessory_per_row(span, tiles.len());
     let acc_rows = tiles.len().div_ceil(per_row);
     let acc_h = ACC_ROW_H + (acc_rows - 1) as f32 * (ACC_TILE + ACC_ROW_GAP);
-    let card = b.card(MASCOT_ROW_H + 3.0 * ROW_H + acc_h);
+    // "Gaya": what the mascots are drawn as, or why they are flat.
+    let looks: Vec<(Hit, String)> = [
+        (MascotLook::Datar, Key::MascotLookFlat),
+        (MascotLook::BuluAsli, Key::MascotLookFur),
+        (MascotLook::LampuTidur, Key::MascotLookLamp),
+    ]
+    .iter()
+    .map(|(v, k)| (Hit::MascotLook(*v), b.t(*k)))
+    .collect();
+    let looks_w = b.segment_widths(&looks).iter().sum::<f32>() + 2.0 * SEG_PAD;
+    let note = match s.look_note {
+        LookNote::None => Key::MascotLookDesc,
+        LookNote::Preparing => Key::MascotLookPreparing,
+        LookNote::Unsupported => Key::MascotLookUnsupported,
+    };
+    let look_desc = b.wrap(&b.t(note), Font::Desc, span - looks_w - 2.0 * GAP);
+    let look_h = wrapped_row_h(look_desc.len());
+    let card = b.card(MASCOT_ROW_H + look_h + 3.0 * ROW_H + acc_h);
+    let look_y = card.y + MASCOT_ROW_H;
     let rows = [
         card.y,
-        card.y + MASCOT_ROW_H,
-        card.y + MASCOT_ROW_H + ROW_H,
-        card.y + MASCOT_ROW_H + 2.0 * ROW_H,
-        card.y + MASCOT_ROW_H + 3.0 * ROW_H,
+        look_y + look_h,
+        look_y + look_h + ROW_H,
+        look_y + look_h + 2.0 * ROW_H,
+        look_y + look_h + 3.0 * ROW_H,
     ];
     let cy = |y: f32| y + ROW_H / 2.0;
 
@@ -4247,6 +4283,11 @@ fn cat_page(b: &mut Builder, s: &State) {
     let desc = Some((b.t(mascot_key(s.mascot)), Tone::Secondary));
     let text_y = rows[0] + (MASCOT_ROW_H - ROW_H) / 2.0;
     b.row_text(card, text_y, b.t(Key::MascotLabel), desc, false, x0);
+
+    let selected = index_of(MascotLook::ALL, &s.mascot_look);
+    let x = b.segmented_if(Group::MascotLook, b.g.right, look_y + look_h / 2.0, looks, selected, on);
+    b.row_text_lines(card, look_y, b.t(Key::MascotLookLabel), look_desc, Tone::Secondary, x);
+    b.divider(card, look_y);
 
     let x = b.toggle(Hit::Robot, b.g.right, cy(rows[1]), on);
     let desc = Some((b.t(Key::RobotInNotchDesc), Tone::Secondary));
@@ -4371,7 +4412,7 @@ fn cat_page(b: &mut Builder, s: &State) {
 /// divider, "Tiap jam" the same way, with the hours it plays at. A mascot
 /// with no ready story (whatever the clock) gets the rows dimmed and says so.
 fn mascot_play_card(b: &mut Builder, s: &State) {
-    mascot_play_card_for(b, s, crate::ui::play::trigger::has_ready(s.mascot, true));
+    mascot_play_card_for(b, s, crate::ui::play::trigger::has_ready(s.mascot, true, s.look_shown));
 }
 
 /// `mascot_play_card` for a mascot that has a ready story or not (`ready`).
@@ -7313,6 +7354,9 @@ pub(crate) mod tests {
                         } else {
                             CorgiColor::Jeruk
                         },
+                        mascot_look: if locked { MascotLook::LampuTidur } else { MascotLook::Datar },
+                        look_shown: MascotLook::Datar,
+                        look_note: if locked { LookNote::Unsupported } else { LookNote::None },
                         cat_color: if locked {
                             CatColor::Black
                         } else {
@@ -9475,7 +9519,7 @@ pub(crate) mod tests {
                     scroll: 1e6,
                     ..states()[0].clone()
                 };
-                assert!(crate::ui::play::trigger::has_ready(mascot, true), "{mascot:?}");
+                assert!(crate::ui::play::trigger::has_ready(mascot, true, MascotLook::Datar), "{mascot:?}");
                 let (desc, enabled) = mascot_play_row(&layout(Section::Cat, &s, &Estimate), lang);
                 assert!(enabled, "{lang:?} {mascot:?}");
                 assert_eq!(desc, text(lang, Key::MascotPlayDesc), "{lang:?} {mascot:?}");
@@ -13770,6 +13814,108 @@ pub(crate) mod tests {
                     });
                     assert_eq!(picks.count(), 0);
                 }
+            }
+        }
+    }
+
+    /// The description lines of the "Gaya" row, and its label's rect.
+    fn look_row(l: &Layout, lang: Lang) -> (Vec<Text>, Rect) {
+        let robot = toggle_rect(l, Hit::Robot);
+        let at = l.texts.iter().position(|t| t.text == text(lang, Key::MascotLookLabel)).expect("Gaya");
+        let label = l.texts[at].rect;
+        let next = robot.y - (ROW_H - robot.h) / 2.0;
+        let lines = l.texts[at + 1..].iter().take_while(|t| t.rect.y > label.y && t.rect.y < next).cloned();
+        (lines.collect(), label)
+    }
+
+    fn toggle_rect(l: &Layout, want: Hit) -> Rect {
+        l.controls
+            .iter()
+            .find_map(|c| match c {
+                Control::Toggle { hit, rect, .. } if *hit == want => Some(*rect),
+                _ => None,
+            })
+            .expect("the toggle")
+    }
+
+    #[test]
+    fn gaya_sits_between_maskot_and_maskot_di_notch() {
+        let order = [MascotLook::Datar, MascotLook::BuluAsli, MascotLook::LampuTidur];
+        for lang in [Lang::Id, Lang::En] {
+            for (w, h) in [(CLIENT_W, CLIENT_H), (1400.0, 900.0)] {
+                for (i, look) in order.into_iter().enumerate() {
+                    let s = State { lang, robot: true, mascot_look: look, ..states()[0].clone() };
+                    let l = layout_for(s.clone(), Section::Cat, w, h);
+                    let (track, items, selected) = l.segmented(Group::MascotLook).expect("the row");
+                    assert_eq!(items.iter().map(|i| i.hit).collect::<Vec<_>>(), order.map(Hit::MascotLook));
+                    assert_eq!(selected, i);
+                    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+                    let want = [Key::MascotLookFlat, Key::MascotLookFur, Key::MascotLookLamp];
+                    assert_eq!(labels, want.map(|k| text(lang, k)));
+                    // Under the mascots, above "Maskot di notch".
+                    assert!(track.y > mascot_tiles(&l)[0].1.bottom());
+                    assert!(track.bottom() < toggle_rect(&l, Hit::Robot).y);
+                    let (desc, label) = look_row(&l, lang);
+                    assert!(label.right() < track.x);
+                    let says: Vec<&str> = desc.iter().map(|t| t.text.as_str()).collect();
+                    assert_eq!(says.join(" "), text(lang, Key::MascotLookDesc));
+                    assert_no_overlap(&l.controls);
+                    assert_inside_cards(&l);
+                    let r = items[2].rect;
+                    assert_eq!(l.hit(r.x + r.w / 2.0, r.y + r.h / 2.0), Some(Hit::MascotLook(MascotLook::LampuTidur)));
+                    // Off with the mascot, as "Warna" is.
+                    let off = layout_for(State { robot: false, ..s }, Section::Cat, w, h);
+                    assert!(off.hits().iter().all(|(h, _)| !matches!(h, Hit::MascotLook(_))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gaya_says_what_the_3d_look_waits_for() {
+        for lang in [Lang::Id, Lang::En] {
+            for (w, h) in [(CLIENT_W, CLIENT_H), (1400.0, 900.0)] {
+                for (note, key) in [
+                    (LookNote::None, Key::MascotLookDesc),
+                    (LookNote::Preparing, Key::MascotLookPreparing),
+                    (LookNote::Unsupported, Key::MascotLookUnsupported),
+                ] {
+                    let s = State {
+                        lang,
+                        robot: true,
+                        mascot_look: MascotLook::BuluAsli,
+                        look_note: note,
+                        ..states()[0].clone()
+                    };
+                    let l = layout_for(s, Section::Cat, w, h);
+                    let track = *l.segmented(Group::MascotLook).expect("the row").0;
+                    let (desc, _) = look_row(&l, lang);
+                    let says: Vec<&str> = desc.iter().map(|t| t.text.as_str()).collect();
+                    assert_eq!(says.join(" "), text(lang, key), "{lang:?} {w}");
+                    // Every line left of the segments and as wide as it needs.
+                    for t in &desc {
+                        assert!(t.rect.right() < track.x, "{t:?}");
+                        assert!(Estimate.width(&t.text, t.font) <= t.rect.w, "{t:?}");
+                    }
+                    assert_no_overlap(&l.controls);
+                    assert_inside_cards(&l);
+                }
+            }
+        }
+    }
+
+    /// No story is made for the 3D looks yet: "Otomatis" says so.
+    #[test]
+    fn a_3d_look_dims_the_story_rows() {
+        for lang in [Lang::Id, Lang::En] {
+            for (look_shown, key) in [
+                (MascotLook::Datar, Key::MascotPlayDesc),
+                (MascotLook::BuluAsli, Key::MascotPlayComing),
+                (MascotLook::LampuTidur, Key::MascotPlayComing),
+            ] {
+                let s = State { lang, robot: true, look_shown, scroll: 1e6, ..states()[0].clone() };
+                let (desc, enabled) = mascot_play_row(&layout(Section::Cat, &s, &Estimate), lang);
+                assert_eq!((desc.as_str(), enabled), (text(lang, key), look_shown == MascotLook::Datar));
             }
         }
     }
