@@ -108,7 +108,6 @@ pub fn close() {
     window::close();
 }
 
-#[cfg(debug_assertions)]
 pub fn is_open() -> bool {
     window::hwnd().is_some()
 }
