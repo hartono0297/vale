@@ -2,8 +2,9 @@
 //! and `tileTextures` in `docs/design/maskot-3d.html`.
 
 use super::shape::Rng;
-use crate::theme::{CatColor, CorgiColor, FalkColor, Mascot, OctopusColor};
-use crate::ui::cat_style::CatLook;
+use crate::theme::{CatColor, CorgiColor, FalkColor, Mascot, MascotLook, OctopusColor};
+use crate::ui::cat_style::{AMBER, CatLook};
+use crate::ui::mascot::mix;
 
 /// One coat: the main colour, the light one, the marks, inside the ears, the
 /// blush or second mark, and whether it has cheeks (white is yes).
@@ -47,6 +48,72 @@ pub fn coat(look: CatLook) -> Ink {
             CorgiColor::Krem => ink([0xEDBF7E, 0xFFFBF4, 0xB98A48, 0xFFC4B4, 0xF0957E, 0], 0xFFB35A, 0),
         },
     }
+}
+
+/// The colours of the mini face in a 3D look. `eye_low` is the glow low in
+/// the eye; a mark the mascot does not have is 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceTint {
+    pub fill: u32,
+    pub eye: u32,
+    pub eye_low: u32,
+    pub cheek: u32,
+    pub beak: u32,
+    pub white: u32,
+    pub nose: u32,
+}
+
+/// The mini face's colours, `None` for the flat look. Each is the average of
+/// that part of the rendered head, away from its patches and shadows.
+pub fn face_tint(look: CatLook) -> Option<FaceTint> {
+    let fur = match look.style {
+        MascotLook::Datar => return None,
+        MascotLook::BuluAsli => true,
+        MascotLook::LampuTidur => false,
+    };
+    let pick = |a: u32, b: u32| if fur { a } else { b };
+    let plain = |fill: u32| FaceTint {
+        fill,
+        eye: 0x0E0B12,
+        eye_low: mix(coat(look).iris, 0, 0.22),
+        cheek: 0,
+        beak: 0,
+        white: 0,
+        nose: 0,
+    };
+    Some(match look.mascot {
+        Mascot::Cat => match look.color {
+            CatColor::Terracotta => plain(pick(0xFD7F2A, 0xFE996C)),
+            CatColor::Calico => plain(pick(0xFBECD8, 0xFCF0E1)),
+            CatColor::White => plain(pick(0xF9E9D4, 0xFBEEDE)),
+            // Dark eyes would vanish on the near-black fur: amber, as flat.
+            CatColor::Black if fur => FaceTint { eye: AMBER, eye_low: 0xFFDC94, ..plain(0x27212F) },
+            CatColor::Black => plain(0x867C74),
+        },
+        Mascot::Falk => {
+            let (fill, cheek, beak) = match look.falk {
+                FalkColor::Lutino => (pick(0xFFEF39, 0xFFEA7C), pick(0xFF8B08, 0xFFA966), pick(0xFEC0A7, 0xF6A78E)),
+                FalkColor::Grey => (pick(0xFFF169, 0xFFEC86), pick(0xFF8B07, 0xFFA965), pick(0xFEC0A7, 0xF5A78E)),
+                FalkColor::WhiteFace => (pick(0xFFF6E5, 0xFEF3E4), 0, pick(0xFEC0A7, 0xF5A892)),
+            };
+            FaceTint { cheek, beak, ..plain(fill) }
+        }
+        Mascot::Octopus => match look.octopus {
+            OctopusColor::Coral => plain(pick(0xF77385, 0xF9BEB7)),
+            OctopusColor::Red => plain(pick(0xF54751, 0xF8B7A8)),
+            OctopusColor::Purple => plain(pick(0xD491E1, 0xE3C6EE)),
+            OctopusColor::Blue => plain(pick(0x5ABDD3, 0xBED8E7)),
+        },
+        Mascot::Corgi => {
+            let (fill, cheek, white) = match look.corgi {
+                CorgiColor::Jeruk => (pick(0xFEA417, 0xFFB476), pick(0xF77C30, 0xFF8854), pick(0xFFF3E1, 0xFFF6E9)),
+                CorgiColor::Karamel => (pick(0xFCB43B, 0xFDBE7B), pick(0xF0883E, 0xFC925B), pick(0xFFF2DF, 0xFFF6E6)),
+                CorgiColor::Merle => (pick(0xC4C5D0, 0xCFCDD4), pick(0xDAA6AF, 0xE4ADBB), pick(0xFEF3E3, 0xFFF6EA)),
+                CorgiColor::Krem => (pick(0xFED886, 0xFFDB98), pick(0xF6B16F, 0xFEB77A), pick(0xFEF3E2, 0xFFF7E9)),
+            };
+            FaceTint { cheek, white, nose: pick(0x4D3F3D, 0x5A4F4C), ..plain(fill) }
+        }
+    })
 }
 
 /// An sRGB colour as light.

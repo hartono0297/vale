@@ -8,6 +8,7 @@ use super::mascot::{
     CORGI_MINI_BLUSH, CORGI_MINI_BLUSH_R, CORGI_MINI_PATCHES, FALK_BEAK, corgi_ink, falk_ink,
     octopus_rgb, shade,
 };
+use super::mascot3d::coat::{FaceTint, face_tint};
 use super::robot::Seg;
 use crate::theme::{CatColor, FalkColor, Mascot};
 
@@ -33,6 +34,9 @@ pub enum PeekMark {
 pub struct PeekFace {
     pub fill: u32,
     pub eye: u32,
+    /// A 3D look's glow low in the open eyes, drawn with two highlights;
+    /// `None` for the flat eyes.
+    pub glow: Option<u32>,
     /// The 1 dip line on the pill's sides and bottom; `None` for none.
     pub edge: Option<u32>,
     /// Slide with the look and are clamped with the eyes (cheeks, beak).
@@ -126,10 +130,47 @@ impl PeekMix {
 
 /// The face for `look`. `surface` is the island's surface colour, the edge
 /// line of the pale coats (it keeps them from melting into a white title bar).
+/// A 3D look only changes the colours.
 pub fn peek_face(look: CatLook, surface: u32) -> PeekFace {
+    let flat = flat_face(look, surface);
+    match face_tint(look) {
+        Some(t) => tinted(flat, look, t),
+        None => flat,
+    }
+}
+
+fn tinted(flat: PeekFace, look: CatLook, t: FaceTint) -> PeekFace {
+    let recolour = |marks: Vec<PeekMark>, dot: Option<u32>| {
+        marks
+            .into_iter()
+            .map(|m| match m {
+                PeekMark::Dot { cx, cy, r, rgb } => PeekMark::Dot { cx, cy, r, rgb: dot.unwrap_or(rgb) },
+                PeekMark::Beak { .. } => PeekMark::Beak { rgb: t.beak },
+                PeekMark::CorgiFur { .. } => PeekMark::CorgiFur { rgb: t.white },
+                PeekMark::CorgiNose { .. } => PeekMark::CorgiNose { rgb: t.nose },
+                PeekMark::CorgiMouth { .. } => PeekMark::CorgiMouth { rgb: t.nose },
+            })
+            .collect()
+    };
+    // The octopus's spots are a shade of its skin; the calico's and Merle's
+    // patches have the same colours in both looks.
+    let spot = (look.mascot == Mascot::Octopus).then(|| shade(t.fill));
+    PeekFace {
+        fill: t.fill,
+        eye: t.eye,
+        glow: Some(t.eye_low),
+        edge: flat.edge,
+        face_marks: recolour(flat.face_marks, Some(t.cheek)),
+        coat_marks: recolour(flat.coat_marks, spot),
+        fur: recolour(flat.fur, None),
+    }
+}
+
+fn flat_face(look: CatLook, surface: u32) -> PeekFace {
     let plain = |fill: u32, eye: u32, edge: Option<u32>| PeekFace {
         fill,
         eye,
+        glow: None,
         edge,
         face_marks: Vec::new(),
         coat_marks: Vec::new(),
@@ -231,7 +272,9 @@ pub fn mark_boxes(marks: &[PeekMark]) -> Vec<(f32, f32, f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{CatAccessory, CorgiColor, OctopusColor};
+    use crate::theme::{CatAccessory, Coat, CorgiColor, MascotLook, OctopusColor};
+    use crate::ui::mascot3d::coat::face_tint;
+    use crate::ui::notch_colour::contrast;
     use crate::ui::cat_style::{AMBER, EYES_DARK, RIM, solid};
     use crate::ui::geometry::Rect;
     use crate::ui::robot::RobotPainter;
@@ -372,6 +415,103 @@ mod tests {
         // Nobody else has fur.
         for m in [Mascot::Cat, Mascot::Falk, Mascot::Octopus] {
             assert!(peek_face(look(m), SURFACE).fur.is_empty());
+        }
+    }
+
+    const SOLID: [MascotLook; 2] = [MascotLook::BuluAsli, MascotLook::LampuTidur];
+
+    /// Every coat of every mascot, flat.
+    fn every_coat() -> Vec<CatLook> {
+        let coat = |mascot, coat| {
+            let l = look(mascot);
+            match coat {
+                Coat::Cat(color) => CatLook { color, ..l },
+                Coat::Falk(falk) => CatLook { falk, ..l },
+                Coat::Octopus(octopus) => CatLook { octopus, ..l },
+                Coat::Corgi(corgi) => CatLook { corgi, ..l },
+            }
+        };
+        Mascot::ALL.iter().flat_map(|&m| Coat::all_of(m).into_iter().map(move |c| coat(m, c))).collect()
+    }
+
+    #[test]
+    fn a_flat_face_has_no_tint_and_no_glow() {
+        for l in every_coat() {
+            assert_eq!(face_tint(l), None, "{l:?}");
+            assert_eq!(peek_face(l, SURFACE).glow, None, "{l:?}");
+        }
+    }
+
+    /// The 3D look colours the face and moves nothing.
+    #[test]
+    fn a_3d_face_takes_its_colours_from_the_tint() {
+        for l in every_coat() {
+            let flat = peek_face(l, SURFACE);
+            for style in SOLID {
+                let l = CatLook { style, ..l };
+                let (f, t) = (peek_face(l, SURFACE), face_tint(l).expect("a 3D look has a tint"));
+                assert_eq!((f.fill, f.eye, f.glow, f.edge), (t.fill, t.eye, Some(t.eye_low), flat.edge), "{l:?}");
+                for (a, b) in [(&f.face_marks, &flat.face_marks), (&f.coat_marks, &flat.coat_marks), (&f.fur, &flat.fur)] {
+                    assert_eq!(mark_boxes(a), mark_boxes(b), "{l:?}");
+                }
+                for m in f.face_marks.iter().chain(&f.fur) {
+                    match *m {
+                        PeekMark::Dot { rgb, .. } => assert_eq!(rgb, t.cheek, "{l:?}"),
+                        PeekMark::Beak { rgb } => assert_eq!(rgb, t.beak, "{l:?}"),
+                        PeekMark::CorgiFur { rgb } => assert_eq!(rgb, t.white, "{l:?}"),
+                        PeekMark::CorgiNose { rgb } | PeekMark::CorgiMouth { rgb } => assert_eq!(rgb, t.nose, "{l:?}"),
+                    }
+                }
+                if l.mascot == Mascot::Octopus {
+                    assert!(f.coat_marks.iter().all(|m| matches!(m, PeekMark::Dot { rgb, .. } if *rgb == shade(t.fill))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_eyes_stand_out_on_every_3d_face() {
+        for l in every_coat() {
+            for style in SOLID {
+                let f = peek_face(CatLook { style, ..l }, SURFACE);
+                assert!(contrast(f.eye, f.fill) >= 3.0, "{style:?} {l:?}: {}", contrast(f.eye, f.fill));
+            }
+        }
+    }
+
+    #[test]
+    fn the_heart_reads_on_every_face() {
+        for l in every_coat() {
+            for &style in MascotLook::ALL {
+                let fill = peek_face(CatLook { style, ..l }, SURFACE).fill;
+                assert!(contrast(crate::ui::robot::face_heart(fill), fill) >= 3.0, "{style:?} {l:?}");
+            }
+        }
+    }
+
+    /// The glow and the two highlights stay inside the eyes.
+    #[test]
+    fn a_3d_eye_glows_low_and_shines_inside_its_pill() {
+        for style in SOLID {
+            for mascot in Mascot::ALL {
+                let l = CatLook { style, ..look(*mascot) };
+                let plain = PeekFace { glow: None, ..peek_face(l, SURFACE) };
+                let area = Rect { x: 0.0, y: 0.0, w: 64.0, h: 64.0 };
+                let without = render(|p, rt, b| p.paint_eyes(rt, b, area, 1.0, false, &plain));
+                let with = eyes_of(l, false);
+                let changed: Vec<(u32, u32)> =
+                    (0..64 * 64).filter(|&i| with[i as usize] != without[i as usize]).map(|i| (i % 64, i / 64)).collect();
+                for &(x, y) in &changed {
+                    let eye = [21.2, 37.2].iter().any(|&l| x as f32 + 1.0 > l && (x as f32) < l + 5.6);
+                    assert!(eye && (35..45).contains(&y), "{style:?} {mascot:?} {x} {y}");
+                }
+                let light = |x, y| (px(&with, x, y) >> 8) & 0xFF;
+                assert!(light(23, 37) > 0xC0, "the big highlight, up left: {:06X}", px(&with, 23, 37));
+                assert!(changed.iter().any(|&(x, y)| x < 32 && y >= 41), "the glow, low in the eye");
+                // Shut eyes have neither.
+                let shut = render(|p, rt, b| p.paint_eyes(rt, b, area, 1.0, true, &plain));
+                assert_eq!(eyes_of(l, true), shut, "{style:?} {mascot:?}");
+            }
         }
     }
 
