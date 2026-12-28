@@ -9503,26 +9503,26 @@ pub(crate) mod tests {
         assert_eq!(text(Lang::En, Key::MascotPlayComing), "Animations for this mascot are coming.");
     }
 
-    /// Every mascot has a ready story, so the page offers each the whole row,
-    /// the clock off too.
+    /// Every mascot has a ready story in every look, so the page offers each
+    /// the whole row, the clock off too.
     #[test]
     fn mascot_play_row_is_offered_to_every_mascot() {
         use crate::theme::MascotPlay as P;
         for lang in [Lang::Id, Lang::En] {
-            for mascot in [Mascot::Cat, Mascot::Octopus, Mascot::Falk, Mascot::Corgi] {
+            for (mascot, look_shown) in Mascot::ALL.iter().flat_map(|m| MascotLook::ALL.iter().map(|l| (*m, *l))) {
                 let s = State {
                     lang,
                     robot: true,
                     mascot,
+                    look_shown,
                     idle_clock: false,
                     mascot_play: P::Sesekali,
                     scroll: 1e6,
                     ..states()[0].clone()
                 };
-                assert!(crate::ui::play::trigger::has_ready(mascot, true, MascotLook::Datar), "{mascot:?}");
                 let (desc, enabled) = mascot_play_row(&layout(Section::Cat, &s, &Estimate), lang);
-                assert!(enabled, "{lang:?} {mascot:?}");
-                assert_eq!(desc, text(lang, Key::MascotPlayDesc), "{lang:?} {mascot:?}");
+                assert!(enabled, "{lang:?} {mascot:?} {look_shown:?}");
+                assert_eq!(desc, text(lang, Key::MascotPlayDesc), "{lang:?} {mascot:?} {look_shown:?}");
             }
         }
     }
@@ -13900,22 +13900,6 @@ pub(crate) mod tests {
                     assert_no_overlap(&l.controls);
                     assert_inside_cards(&l);
                 }
-            }
-        }
-    }
-
-    /// No story is made for the 3D looks yet: "Otomatis" says so.
-    #[test]
-    fn a_3d_look_dims_the_story_rows() {
-        for lang in [Lang::Id, Lang::En] {
-            for (look_shown, key) in [
-                (MascotLook::Datar, Key::MascotPlayDesc),
-                (MascotLook::BuluAsli, Key::MascotPlayComing),
-                (MascotLook::LampuTidur, Key::MascotPlayComing),
-            ] {
-                let s = State { lang, robot: true, look_shown, scroll: 1e6, ..states()[0].clone() };
-                let (desc, enabled) = mascot_play_row(&layout(Section::Cat, &s, &Estimate), lang);
-                assert_eq!((desc.as_str(), enabled), (text(lang, key), look_shown == MascotLook::Datar));
             }
         }
     }
