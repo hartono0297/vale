@@ -13419,20 +13419,20 @@ mod tests {
         }
     }
 
-    /// A whole frame of each story at 200% in the three looks, painted as the
-    /// app paints it, 20 moments a second. Run it as `mascot3d_speed`.
+    /// A whole frame of each story at 100% and 200% in the three looks,
+    /// painted as the app paints it, 20 moments a second. Run it as `mascot3d_speed`.
     #[test]
     #[ignore = "measures; run alone in release"]
     fn mascot3d_story_frame_speed() {
         use crate::theme::MascotLook;
         use crate::ui::play::{state::Play, stories::ready_in, trigger::ALL};
-        println!("{:<13} {:<10} {:>7} {:>7} {:>7}", "whole frame", "look", "median", "p95", "most");
+        println!("{:<13} {:<10} {:>5} {:>7} {:>7} {:>7}", "whole frame", "look", "scale", "median", "p95", "most");
         let crop = Rect { x: 0.0, y: 0.0, w: 1.0, h: 130.0 };
         for story in ALL.into_iter().filter(|s| ready_in(*s, MascotLook::BuluAsli)) {
-            for style in [MascotLook::Datar, MascotLook::BuluAsli, MascotLook::LampuTidur] {
+            for (style, scale) in [MascotLook::Datar, MascotLook::BuluAsli, MascotLook::LampuTidur].into_iter().flat_map(|l| [(l, 1.0), (l, 2.0)]) {
                 let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
                 let mut r = renderer();
-                r.scale = 2.0;
+                r.scale = scale;
                 let start = Instant::now();
                 let mut took = Vec::new();
                 for i in 0..(story.secs() * 20.0) as u32 {
@@ -13449,7 +13449,7 @@ mod tests {
                 }
                 took.sort_by(f64::total_cmp);
                 let at = |k: usize| took[k * (took.len() - 1) / 100];
-                println!("{:<13} {:<10} {:>7.2} {:>7.2} {:>7.2}", format!("{story:?}"), style.name(), at(50), at(95), at(100));
+                println!("{:<13} {:<10} {:>4}% {:>7.2} {:>7.2} {:>7.2}", format!("{story:?}"), style.name(), scale * 100.0, at(50), at(95), at(100));
             }
         }
     }
