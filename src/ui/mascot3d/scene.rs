@@ -906,7 +906,8 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
         cb.key_p = std::array::from_fn(|i| KEY_AT[i] + at[i]);
         Figure { cb, paths: Vec::new(), draws: Vec::new(), quills: Vec::new() }
     };
-    // Seen straight on, as a limb is, so its paws are where the flat ones are.
+    // Seen straight on, so a limb lies exactly on its path and a paw is where
+    // the flat one is; the depth follows the heads' camera.
     let straight_on = || {
         let depth = |z: f32| {
             let p = m4::point(&lens, [0.0, 0.0, z - CAM[2]]);
@@ -950,26 +951,14 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
             mascot(&mut fig, list.look, &s, &item.world, item.alpha, 0.12, px / size);
             fig
         }
-        Piece::Limb { .. } | Piece::Bird(_) => {
-            let mut cb = figure_cb(list.look, &Pose3::REST, true);
-            // Seen straight on, so it lies exactly on its path; its depth
-            // follows the heads' camera.
-            let depth = |z: f32| {
-                let p = m4::point(&lens, [0.0, 0.0, z - CAM[2]]);
-                p[2] / p[3]
-            };
-            let (z0, dz) = (depth(0.0), (depth(0.3) - depth(-0.3)) / 0.6);
-            let mut vp = m4::s(1.0 / hw, 1.0 / hh, dz);
-            (vp[12], vp[13], vp[14]) = (-middle[0] / hw, -middle[1] / hh, z0);
-            cb.vp = vp;
-            cb.cam = [middle[0], middle[1], 60.0];
-            cb.key_p = std::array::from_fn(|i| key[i] as f32 * 60.0 + [middle[0], middle[1], 0.0][i]);
-            let mut fig = Figure { cb, paths: Vec::new(), draws: Vec::new(), quills: Vec::new() };
-            match &item.piece {
-                Piece::Limb { path, width, kind } => limb(&mut fig, list.look, path, width, *kind, item),
-                Piece::Bird(bird) => bird.draw(&mut fig, list.look, item),
-                _ => {}
-            }
+        Piece::Limb { path, width, kind } => {
+            let mut fig = straight_on();
+            limb(&mut fig, list.look, path, width, *kind, item);
+            fig
+        }
+        Piece::Bird(bird) => {
+            let mut fig = straight_on();
+            bird.draw(&mut fig, list.look, item);
             fig
         }
     };
