@@ -1801,7 +1801,9 @@ mod tests {
         let file = dir.join("a file");
         fs::write(&file, b"x").unwrap();
         assert!(probe_writable(&file).is_err(), "a file is not a folder");
-        assert!(probe_writable(Path::new(r"Z:\no\such\drive")).is_err());
+        // Not a letter: any of them can be a real drive, or a network one.
+        let gone = Path::new(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\no\such\drive");
+        assert!(probe_writable(gone).is_err(), "a drive that is not there");
         let _ = fs::remove_dir_all(&dir);
     }
 
