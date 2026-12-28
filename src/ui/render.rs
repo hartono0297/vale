@@ -3700,7 +3700,7 @@ impl Renderer {
                 self.regions.halo = Some(halo);
             }
         }
-        let solids = play.map_or(Vec::new(), |p| self.story_pictures(p, shape, frame.cat));
+        let solids = play.map_or(Vec::new(), |p| self.story_pictures(p, played.as_ref(), frame.cat));
         // A story's layers below the island's fill (`PAINT_ORDER`).
         let (behind, over) = layer_runs();
         if let (Some(p), Some(island)) = (play, &played) {
@@ -4281,14 +4281,14 @@ impl Renderer {
 
     /// The pictures of the mascot's own parts of `play` in a 3D look; none
     /// in Datar, or while the engine cannot draw.
-    fn story_pictures<'a>(&self, play: &'a PlayFrame, shape: ShapeRect, look: CatLook) -> Vec<StoryPicture<'a>> {
+    fn story_pictures<'a>(&self, play: &'a PlayFrame, island: Option<&ID2D1Geometry>, look: CatLook) -> Vec<StoryPicture<'a>> {
         if !look.style.is_3d() {
             return Vec::new();
         }
-        // How far a play may move the island's outline.
-        const STIR: f32 = 8.0;
-        let r = shape_rect(shape);
-        let face = Rect { x: r.x - STIR, y: r.y - STIR, w: r.w + 2.0 * STIR, h: r.h + 2.0 * STIR };
+        let Some(Ok(b)) = island.map(|i| unsafe { i.GetBounds(None) }) else {
+            return Vec::new();
+        };
+        let face = Rect { x: b.left, y: b.top, w: b.right - b.left, h: b.bottom - b.top };
         let cuts = figures::pictures(&play.parts, face, self.scale);
         if cuts.is_empty() {
             return Vec::new();
@@ -13280,6 +13280,12 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// How long the last `story_frame` painted, without what it does with
+        /// the pixels.
+        static PAINTING: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+    }
+
     /// The idle island with `story` at `beat` as the app paints it, `behind` it
     /// one colour, cut to `crop` dip; `None` while the 3D shapes are not ready.
     #[allow(clippy::too_many_arguments)]
@@ -13303,7 +13309,13 @@ mod tests {
         r.cat.set(look);
         let clock = clock.then(|| "14:01".to_owned());
         let px = with_frame_tweaked(Some(play), clock, robot, fill, |f| f.cat = look, |frame| {
-            painted(r, (crate::ui::geometry::WINDOW_W, crop.y + crop.h), |r| r.paint_island(style, s, frame).unwrap())
+            painted(r, (crate::ui::geometry::WINDOW_W, crop.y + crop.h), |r| {
+                let from = Instant::now();
+                r.paint_island(style, s, frame).unwrap();
+                // Direct2D draws most of it only now.
+                unsafe { r.target.as_ref().unwrap().rt.Flush(None, None) }.unwrap();
+                PAINTING.set(from.elapsed());
+            })
         });
         // A moment without a mascot asks for nothing.
         if look.style.is_3d() && !matches!(status(), Status::Ready | Status::Off) {
@@ -13426,9 +13438,8 @@ mod tests {
                 for i in 0..(story.secs() * 20.0) as u32 {
                     let beat = Play::start(story, start).beat(start + std::time::Duration::from_secs_f32(i as f32 / 20.0));
                     let mut paint = || {
-                        let from = Instant::now();
                         let px = story_frame(&mut r, story, look, (Style::Notch, 190.0, 34.0), beat, true, 1.0, 0x5B6470, crop);
-                        px.map(|_| from.elapsed().as_secs_f64() * 1000.0)
+                        px.map(|_| PAINTING.get().as_secs_f64() * 1000.0)
                     };
                     // The flat look never gets the 3D shapes ready.
                     if i == 0 && style.is_3d() && once_ready(&mut paint).is_none() {
