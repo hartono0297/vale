@@ -1520,6 +1520,59 @@ mod tests {
         }
     }
 
+    /// The 3D stories at 200% in both looks, the slot's head included: 20
+    /// moments a second over the whole story. Run it as `mascot3d_speed`.
+    #[test]
+    #[ignore = "measures; run alone in release"]
+    fn mascot3d_story_speed() {
+        use super::figures::{pictures, shotlist};
+        use crate::config::Style;
+        use crate::ui::play::state::Play;
+        use crate::ui::play::stories::{MascotShot, Slot, Stage as Scene, ready_in, shot};
+        use crate::ui::play::{testing::shape, trigger::ALL};
+        if !hardware() {
+            return;
+        }
+        let s = shape(Style::Notch, 190.0, 34.0);
+        let face = crate::ui::geometry::Rect { x: s.x, y: s.y, w: s.w, h: s.h };
+        println!("{:<13} {:<10} {:>7} {:>7} {:>7}", "story", "look", "median", "p95", "most");
+        for story in ALL.into_iter().filter(|s| ready_in(*s, MascotLook::BuluAsli)) {
+            for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
+                let start = Instant::now();
+                let mut took = Vec::new();
+                for i in 0..(story.secs() * 40.0) as u32 {
+                    // Twice over: the first pass also makes the targets.
+                    let t = i as f32 / 20.0 % story.secs();
+                    let beat = Play::start(story, start).beat(start + Duration::from_secs_f32(t));
+                    let now = shot(story, &Scene::idle(Style::Notch, s, beat, look, true));
+                    let cuts = pictures(&now.parts, face, 2.0);
+                    let list = shotlist(&cuts, look, 2.0);
+                    let m = match now.slot {
+                        Slot::App => Some(MascotShot::REST),
+                        Slot::Story(m) => Some(m).filter(|m| m.alpha > 0.0),
+                        Slot::Empty => None,
+                    };
+                    let head = m.map(|m| Request { look, expr: m.expr, pose: m.pose(Pose::default()), unit_px: 52.0, frac: (0.0, 0.0), stage: None });
+                    if i == 0 {
+                        head.iter().for_each(|h| drop(drawn(h)));
+                    }
+                    let from = Instant::now();
+                    if !cuts.is_empty() {
+                        figures(&list).expect("ready");
+                    }
+                    head.iter().for_each(|h| drop(picture(h).expect("ready")));
+                    if !cuts.is_empty() {
+                        took.push(from.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+                took.sort_by(f64::total_cmp);
+                let at = |k: usize| took[k * (took.len() - 1) / 100];
+                println!("{:<13} {:<10} {:>7.2} {:>7.2} {:>7.2}", format!("{story:?}"), style.name(), at(50), at(95), at(100));
+            }
+        }
+    }
+
     /// Prints the time from the scene to the pixels in memory. Run alone:
     /// `cargo test --locked --release --config profile.release.debug-assertions=true mascot3d_speed -- --ignored --nocapture`
     /// (tests elsewhere call helpers that only exist with debug assertions).

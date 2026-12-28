@@ -11108,7 +11108,7 @@ mod tests {
 
     /// Draws `shot` until the 3D shapes it asks for are ready; `None` without
     /// a graphics card.
-    fn once_ready<T>(shot: impl Fn() -> T) -> Option<T> {
+    fn once_ready<T>(mut shot: impl FnMut() -> T) -> Option<T> {
         use crate::ui::mascot3d::{Status, status};
         let start = std::time::Instant::now();
         loop {
@@ -13280,7 +13280,7 @@ mod tests {
         }
     }
 
-    /// The idle island with `story` at `t` as the app paints it, `behind` it
+    /// The idle island with `story` at `beat` as the app paints it, `behind` it
     /// one colour, cut to `crop` dip; `None` while the 3D shapes are not ready.
     #[allow(clippy::too_many_arguments)]
     fn story_frame(
@@ -13288,18 +13288,15 @@ mod tests {
         story: crate::ui::play::trigger::Story,
         look: CatLook,
         (style, w, h): (Style, f32, f32),
-        t: f32,
+        beat: Beat,
         clock: bool,
         fill: f32,
         behind: u32,
         crop: Rect,
     ) -> Option<Px> {
         use crate::ui::mascot3d::{Status, status};
-        use crate::ui::play::state::Play;
         use crate::ui::play::stories;
         let s = shape(style, w, h);
-        let start = Instant::now();
-        let beat = Play::start(story, start).beat(start + std::time::Duration::from_secs_f32(t));
         let stage = stories::Stage::idle(style, s, beat, look, clock);
         let play = PlayFrame::of(stories::shot(story, &stage), beat);
         let robot = Some(RobotFrame { expr: Expr::Idle, pose: Pose::default() });
@@ -13308,9 +13305,8 @@ mod tests {
         let px = with_frame_tweaked(Some(play), clock, robot, fill, |f| f.cat = look, |frame| {
             painted(r, (crate::ui::geometry::WINDOW_W, crop.y + crop.h), |r| r.paint_island(style, s, frame).unwrap())
         });
-        if look.style.is_3d() && status() != Status::Ready {
-            assert_ne!(status(), Status::Unsupported);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        // A moment without a mascot asks for nothing.
+        if look.style.is_3d() && !matches!(status(), Status::Ready | Status::Off) {
             return None;
         }
         let px = over(&px, behind);
@@ -13320,6 +13316,53 @@ mod tests {
         Some(Px { w: cw, h: ch, bgra: rows.copied().collect() })
     }
 
+    /// Energy Saver or a panel in the middle of a 3D story: everything fades
+    /// by a frame's step, and the slot's head comes back solid, in every
+    /// frame it shows in.
+    #[test]
+    fn a_3d_story_cut_short_eases_home() {
+        use crate::theme::{Mascot, MascotLook};
+        use crate::ui::play::stories::{self, Slot, Stage, fades_by_frames, ready_in, wind_down_frames};
+        use crate::ui::play::trigger::{ALL, Story};
+        let size = (Style::Notch, 190.0, 34.0);
+        let one = |story: Story| {
+            let mut r = renderer();
+            for (part, style) in [(0.3, MascotLook::BuluAsli), (0.5, MascotLook::LampuTidur), (0.7, MascotLook::BuluAsli)] {
+                let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
+                let stage = |beat| Stage::idle(size.0, shape(size.0, size.1, size.2), beat, look, true);
+                let frames = wind_down_frames(story, story.secs() * part, 0.0, |beat| stories::shot(story, &stage(beat)));
+                if let Err(why) = fades_by_frames(&frames) {
+                    panic!("{story:?} {style:?} cut at {part}: {why}");
+                }
+                for (ms, beat, shot) in &frames {
+                    let alpha = match shot.slot {
+                        Slot::App => 1.0,
+                        Slot::Story(m) => m.alpha,
+                        Slot::Empty => 0.0,
+                    };
+                    if alpha < 0.3 {
+                        continue;
+                    }
+                    let slot = stage(*beat).room().robot.expect("a slot");
+                    let mut paint = |look| story_frame(&mut r, story, look, size, *beat, true, 1.0, 0x5B6470, slot);
+                    let flat = paint(CatLook { style: MascotLook::Datar, ..look }).expect("flat");
+                    let Some(solid) = once_ready(|| paint(look)) else { return };
+                    let solid = solid.expect("drawn when ready");
+                    // The shading of a solid head takes more colours; an empty
+                    // slot has fewer.
+                    let colours = |px: &Px| px.bgra.chunks_exact(4).collect::<std::collections::HashSet<_>>().len();
+                    let (a, b) = (colours(&solid), colours(&flat));
+                    assert!(a > b, "{story:?} {style:?} cut at {part} +{ms} ms: {a} colours, flat {b}");
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            for &m in Mascot::ALL {
+                s.spawn(move || ALL.into_iter().filter(|s| s.mascot() == m && ready_in(*s, MascotLook::BuluAsli)).for_each(one));
+            }
+        });
+    }
+
     /// Every frame of the 3D stories, 20 a second at 200%, in the three looks,
     /// as `target/mascot3d/stories/<story>-<look>/0000.png` and up.
     /// `VALE_STORY=SyalEkor` writes that story alone.
@@ -13327,7 +13370,8 @@ mod tests {
     #[ignore = "writes pictures to target/mascot3d/stories"]
     fn mascot3d_story_frames() {
         use crate::theme::MascotLook;
-        use crate::ui::play::{stories::ready_in, trigger::ALL};
+        use crate::ui::mascot3d::{Status, status};
+        use crate::ui::play::{state::Play, stories::ready_in, trigger::ALL};
         let only = std::env::var("VALE_STORY").ok();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot3d/stories");
         let crop = Rect { x: crate::ui::geometry::WINDOW_W / 2.0 - 150.0, y: 0.0, w: 300.0, h: 130.0 };
@@ -13337,10 +13381,15 @@ mod tests {
             let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
             let mut r = renderer();
             r.scale = 2.0;
+            let start = Instant::now();
             let mut i = 0;
             while i as f32 / 20.0 <= story.secs() {
-                let t = i as f32 / 20.0;
-                let Some(px) = story_frame(&mut r, story, look, (Style::Notch, 190.0, 34.0), t, true, 1.0, 0x5B6470, crop) else { continue };
+                let beat = Play::start(story, start).beat(start + std::time::Duration::from_secs_f32(i as f32 / 20.0));
+                let Some(px) = story_frame(&mut r, story, look, (Style::Notch, 190.0, 34.0), beat, true, 1.0, 0x5B6470, crop) else {
+                    assert_ne!(status(), Status::Unsupported);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                };
                 let png = crate::screenshot::win::encode_png(px.w as u32, px.h as u32, &px.bgra).expect("a PNG");
                 std::fs::write(dir.join(format!("{i:04}.png")), png).unwrap();
                 i += 1;
@@ -13355,6 +13404,102 @@ mod tests {
                     s.spawn(move || write(story, style, file));
                 }
             });
+        }
+    }
+
+    /// A whole frame of each story at 200% in the three looks, painted as the
+    /// app paints it, 20 moments a second. Run it as `mascot3d_speed`.
+    #[test]
+    #[ignore = "measures; run alone in release"]
+    fn mascot3d_story_frame_speed() {
+        use crate::theme::MascotLook;
+        use crate::ui::play::{state::Play, stories::ready_in, trigger::ALL};
+        println!("{:<13} {:<10} {:>7} {:>7} {:>7}", "whole frame", "look", "median", "p95", "most");
+        let crop = Rect { x: 0.0, y: 0.0, w: 1.0, h: 130.0 };
+        for story in ALL.into_iter().filter(|s| ready_in(*s, MascotLook::BuluAsli)) {
+            for style in [MascotLook::Datar, MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
+                let mut r = renderer();
+                r.scale = 2.0;
+                let start = Instant::now();
+                let mut took = Vec::new();
+                for i in 0..(story.secs() * 20.0) as u32 {
+                    let beat = Play::start(story, start).beat(start + std::time::Duration::from_secs_f32(i as f32 / 20.0));
+                    let mut paint = || {
+                        let from = Instant::now();
+                        let px = story_frame(&mut r, story, look, (Style::Notch, 190.0, 34.0), beat, true, 1.0, 0x5B6470, crop);
+                        px.map(|_| from.elapsed().as_secs_f64() * 1000.0)
+                    };
+                    if i == 0 && once_ready(&mut paint).is_none() {
+                        return;
+                    }
+                    took.push(paint().expect("ready"));
+                }
+                took.sort_by(f64::total_cmp);
+                let at = |k: usize| took[k * (took.len() - 1) / 100];
+                println!("{:<13} {:<10} {:>7.2} {:>7.2} {:>7.2}", format!("{story:?}"), style.name(), at(50), at(95), at(100));
+            }
+        }
+    }
+
+    /// Eight moments of every 3D story in the three looks, on the Pill, at
+    /// 100%, without the clock, on Tembus and in other coats, as
+    /// `target/mascot3d/stories/<story>-<case>.png`. `VALE_STORY` as above.
+    #[test]
+    #[ignore = "writes pictures to target/mascot3d/stories"]
+    fn mascot3d_story_cases() {
+        use crate::theme::{CatAccessory, CatColor, MascotLook, OctopusColor};
+        use crate::ui::mascot3d::{Status, status};
+        use crate::ui::play::{state::Play, stories::ready_in, trigger::ALL};
+        let only = std::env::var("VALE_STORY").ok();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot3d/stories");
+        std::fs::create_dir_all(&dir).unwrap();
+        let crop = Rect { x: crate::ui::geometry::WINDOW_W / 2.0 - 120.0, y: 0.0, w: 240.0, h: 110.0 };
+        let plain = CatLook::default();
+        let other = CatLook { color: CatColor::Calico, octopus: OctopusColor::Blue, accessory: CatAccessory::Scarf, ..plain };
+        let dark = CatLook { color: CatColor::Black, octopus: OctopusColor::Purple, accessory: CatAccessory::Headphone, ..plain };
+        let start = Instant::now();
+        for story in ALL {
+            if !ready_in(story, MascotLook::BuluAsli) || only.as_ref().is_some_and(|o| *o != format!("{story:?}")) {
+                continue;
+            }
+            for (case, style, scale, clock, fill, look) in [
+                ("pill", Style::Pill, 2.0, true, 1.0, plain),
+                ("noclock", Style::Notch, 2.0, false, 1.0, plain),
+                ("notch-100", Style::Notch, 1.0, true, 1.0, plain),
+                ("pill-100", Style::Pill, 1.0, false, 1.0, plain),
+                ("tembus", Style::Notch, 2.0, true, 0.4, plain),
+                ("coat", Style::Notch, 2.0, true, 1.0, other),
+                ("dark", Style::Pill, 2.0, true, 1.0, dark),
+            ] {
+                let clock = clock || story.needs_clock();
+                let mut r = renderer();
+                r.scale = scale;
+                let mut sheet = Vec::new();
+                for look3 in [MascotLook::Datar, MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                    let look = CatLook { mascot: story.mascot(), style: look3, ..look };
+                    let cells: Vec<Px> = (1..=8)
+                        .map(|i| loop {
+                            let t = std::time::Duration::from_secs_f32(story.secs() * i as f32 / 9.0);
+                            let beat = Play::start(story, start).beat(start + t);
+                            if let Some(px) = story_frame(&mut r, story, look, (style, 190.0, 34.0), beat, clock, fill, 0x8FA6B8, crop) {
+                                break px;
+                            }
+                            assert_ne!(status(), Status::Unsupported);
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        })
+                        .collect();
+                    // Two rows of four.
+                    for row in cells.chunks(4) {
+                        for y in 0..row[0].h {
+                            row.iter().for_each(|c| sheet.extend_from_slice(&c.bgra[y * c.w * 4..(y + 1) * c.w * 4]));
+                        }
+                    }
+                }
+                let w = (4.0 * crop.w * scale) as u32;
+                let png = crate::screenshot::win::encode_png(w, sheet.len() as u32 / 4 / w, &sheet).expect("a PNG");
+                std::fs::write(dir.join(format!("{story:?}-{case}.png")), png).unwrap();
+            }
         }
     }
 
