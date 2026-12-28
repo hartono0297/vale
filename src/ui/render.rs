@@ -13343,7 +13343,11 @@ mod tests {
                     if alpha < 0.3 {
                         continue;
                     }
-                    let slot = stage(*beat).room().robot.expect("a slot");
+                    let mut slot = stage(*beat).room().robot.expect("a slot");
+                    // Where a head that walks is.
+                    if let Slot::Story(m) = shot.slot {
+                        (slot.x, slot.y) = (slot.x + m.dx, (slot.y + m.dy).max(0.0));
+                    }
                     let mut paint = |look| story_frame(&mut r, story, look, size, *beat, true, 1.0, 0x5B6470, slot);
                     let flat = paint(CatLook { style: MascotLook::Datar, ..look }).expect("flat");
                     let Some(solid) = once_ready(|| paint(look)) else { return };
