@@ -156,7 +156,6 @@ pub fn shot(stage: &Stage) -> Shot {
     // runs under the island, round its end and curls onto its face, the third
     // dangles. Behind the island, and the inner and long arms again on its
     // face (clipped to it), where their tips curl over it.
-    let coat = look.octopus;
     let (half, mut back, mut wrap) = (s.w / 2.0, Vec::new(), Vec::new());
     for side in [-1.0_f32, 1.0] {
         let x = |dx: f32, y: f32| (cx + dx * side, y);
@@ -170,8 +169,8 @@ pub fn shot(stage: &Stage) -> Shot {
         let r3 = at(i3);
         let a3 = chain(r3.0, r3.1, (90.0 - side * 18.0 + sw).to_radians(), 11.0 * k, 16, |q| (-side * 200.0 * q).to_radians());
         let si = side as i8;
-        let (inner, long) = (arm(&a1, coat, si, k * 0.95, flush), arm(&a2, coat, si, k, flush));
-        back.push(figure(Layer::Back, arm(&a3, coat, -si, k * 0.85, flush), play));
+        let (inner, long) = (arm(&a1, look, si, k * 0.95, flush), arm(&a2, look, si, k, flush));
+        back.push(figure(Layer::Back, arm(&a3, look, -si, k * 0.85, flush), play));
         back.push(figure(Layer::Back, long.clone(), play));
         back.push(figure(Layer::Back, inner.clone(), play));
         wrap.push(figure(Layer::Wrap(None), long, play));

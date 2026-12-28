@@ -4,7 +4,8 @@
 //! constants here (0.3 minimum width, 0.28 smallest sucker, 0.6 shortest
 //! limb, 1.2 sucker margin) are tuned to it.
 
-use crate::ui::play::stories::Draw;
+use crate::ui::mascot3d::scene::{LimbKind, Piece};
+use crate::ui::play::stories::{Draw, path_box};
 use crate::ui::robot::Seg;
 
 type Pt = (f32, f32);
@@ -288,6 +289,39 @@ impl Default for LimbStyle {
     }
 }
 
+/// `st`'s width at each point of a path measured by `c`.
+fn widths(c: &[f32], st: &LimbStyle) -> Vec<f32> {
+    let tot = c[c.len() - 1];
+    let pow = if st.pow == 0.0 { 1.0 } else { st.pow };
+    c.iter()
+        .map(|&v| {
+            let base = match st.wf {
+                Some(f) => f(v / tot),
+                None => lerp(st.w0, st.w1, (v / tot).powf(pow)),
+            };
+            let fl = if st.fluff != 0.0 {
+                1.0 + st.fluff * ((tot - v) * 1.9).sin() * ((tot - v) / 6.0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            (base * st.wm * fl).max(0.3)
+        })
+        .collect()
+}
+
+/// `limb` in a 3D look: a round piece as wide as it, lit and marked by the
+/// engine.
+pub fn solid_limb(p: &[Pt], st: &LimbStyle, kind: LimbKind) -> Vec<Draw> {
+    let c = measure(p);
+    if p.len() < 2 || c[c.len() - 1] < 0.6 {
+        return Vec::new();
+    }
+    let width = widths(&c, st);
+    let line: Vec<Seg> = p.iter().map(|q| Seg::Line(q.0, q.1)).collect();
+    let bounds = path_box(&line, width.iter().fold(0.0, |a: f32, w| a.max(*w)) / 2.0);
+    vec![Draw::Solid { piece: Piece::Limb { path: p.to_vec(), width, kind }, bounds }]
+}
+
 /// One limb about the centreline `p`: the body, stripes, dark tip, suckers,
 /// then a thin translucent black band (a `Tint`) for volume, last, as the
 /// mockup draws them. Nothing
@@ -301,22 +335,7 @@ pub fn limb(p: &[Pt], st: &LimbStyle, rgb: u32) -> Vec<Draw> {
     if tot < 0.6 {
         return Vec::new();
     }
-    let pow = if st.pow == 0.0 { 1.0 } else { st.pow };
-    let w: Vec<f32> = c
-        .iter()
-        .map(|&v| {
-            let base = match st.wf {
-                Some(f) => f(v / tot),
-                None => lerp(st.w0, st.w1, (v / tot).powf(pow)),
-            };
-            let fl = if st.fluff != 0.0 {
-                1.0 + st.fluff * ((tot - v) * 1.9).sin() * ((tot - v) / 6.0).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            (base * st.wm * fl).max(0.3)
-        })
-        .collect();
+    let w = widths(&c, st);
     let nm = normals(p);
     let mut out = vec![Draw::Fill { path: tube_path(p, &w, &nm, st.cap), rgb }];
     if let Some(q) = st.stripes {

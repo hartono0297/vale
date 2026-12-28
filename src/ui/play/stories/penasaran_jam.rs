@@ -215,7 +215,7 @@ pub fn shot(stage: &Stage) -> Shot {
     let Some(line) = arm_line(style, s, d4, t) else {
         return out;
     };
-    let long = arm(&line, look.octopus, 1, 1.0, flush);
+    let long = arm(&line, look, 1, 1.0, flush);
     out.parts.push(figure(Layer::Back, long.clone(), play));
     if t > 3.2 && t < 5.55 {
         let show = ((t - 3.2) / 0.15).min(1.0) * ((5.55 - t) / 0.15).min(1.0);
@@ -232,7 +232,7 @@ pub fn shot(stage: &Stage) -> Shot {
             let sway = 10.0 * (TAU * 0.8 * t + i as f32).sin();
             let a0 = (base + turn * 0.5 + sway - splay * 35.0).to_radians();
             let line = chain(r0.0, r0.1, a0, len, 16, |u| (-120.0 * u - splay * 80.0 * u).to_radians());
-            short.extend(arm(&line, look.octopus, 1, 0.9, flush));
+            short.extend(arm(&line, look, 1, 0.9, flush));
         }
         out.parts.push(figure(Layer::Back, short, play * show));
         let face = MascotShot {

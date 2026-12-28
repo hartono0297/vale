@@ -83,6 +83,8 @@ Coat coat(float3 p, float4 t) {
     float d = (1. - p.x) * uTailL, m = abs(modp(d - 3.3, 4.4) - 2.2); c.a = lerp(c.a, uC[2].rgb, .8 * max(ring(m, .9, .28) * step(3.6, d) * step(4.8, uTailL - d), ring(d, 3.4, .35))); return c; }
   if (uPart == 1) {
     float s = ring(abs(frac((p.y + ax * .35) * 4.4) - .5), .15 * smoothstep(.22, .40, ax), .05) * smoothstep(-1.36, -1.24, p.y) * (uPat == 0 ? 1. : 0.); c.a = lerp(c.a, uC[2].rgb, s * .7);
+    if (uPat == 1) { // Calico: orange up on the left flank, dark low on the right haunch
+      c.a = lerp(c.a, uC[2].rgb, ring(length(p.xy - float2(-.375, -.8125)) + nz * .05, .28, .025)); c.a = lerp(c.a, uC[4].rgb, ring(length(p.xy - float2(.4375, -1.3125)) + nz * .05, .28, .025)); }
     float b = ring(length((p - float3(0., -.66, .24)) * float3(1.45, 1., 1.)) + nz * .05, .30, .05); b = max(b, ring(p.y + nz * .05, -1.315, .025) * smoothstep(.05, .20, p.z)); c.a = lerp(c.a, uC[1].rgb, b * (uPat == 3 ? .35 : 1.)); return c; }
   if (uKind == 0) {
     if (uPat == 1) {

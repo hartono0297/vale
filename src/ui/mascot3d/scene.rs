@@ -6,12 +6,14 @@
 
 use super::accessory;
 use super::coat::{coat, linear};
+use super::figures::{self, FigurePart};
 use super::pose::{Eye, Pose3, pose3};
 use super::shape::{self, MeshId, V3, cross, dot, norm, sstep, sub};
 use super::{Request, Stage};
 use crate::theme::{CatAccessory, Mascot, MascotLook};
 use crate::ui::cat_style::{CatLook, EYES_DARK};
 use crate::ui::geometry::Rect;
+use crate::ui::mascot::mix;
 use crate::ui::play::stories::MascotShot;
 use crate::ui::robot::{CREAM, Pose};
 
@@ -148,8 +150,33 @@ pub struct PartCb {
     pub suck: [f32; 4],
 }
 
+impl PartCb {
+    /// A plain part of `mat`, placed by `head`.
+    pub fn of(mat: i32, head: M4, fade: f32) -> PartCb {
+        PartCb {
+            head,
+            local: m4::ID,
+            mp: [0.5, 0.0, 0.0, 0.0],
+            tint: [1.0; 3],
+            pill: 0.0,
+            mat,
+            part: 0,
+            fade,
+            fur: 0.0,
+            prof: 0.0,
+            len_k: 1.0,
+            wid_k: 1.0,
+            solid: 0.0,
+            eye_g: [0.0; 4],
+            eye_cut: 0.0,
+            pad: [0.0; 3],
+            suck: [0.0; 4],
+        }
+    }
+}
+
 /// `uMat` in `common.hlsl`.
-mod mat {
+pub mod mat {
     pub const HEAD: i32 = 0;
     pub const EYE: i32 = 1;
     pub const PAW: i32 = 3;
@@ -157,6 +184,7 @@ mod mat {
     pub const SUCKERS: i32 = 6;
     pub const HARD: i32 = 7;
     pub const SCREEN: i32 = 8;
+    pub const TAIL: i32 = 9;
     pub const LIMB: i32 = 10;
     pub const LIMB_SUCKERS: i32 = 11;
 }
@@ -172,6 +200,8 @@ pub enum Geo {
     Fur(Mascot, u32),
     /// The crest or the whiskers.
     Extra(Mascot),
+    /// `Fur`, of a story's body.
+    FigureFur(FigurePart, u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -707,7 +737,7 @@ pub struct Item {
     pub alpha: f32,
 }
 
-/// The seated cat, the corgi's and the bird's bodies come with their stories.
+/// The corgi's and the bird's bodies come with their stories.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Piece {
     /// The head with the shot's face, its grid (32, 40) at the origin. The
@@ -715,11 +745,17 @@ pub enum Piece {
     Head { shot: MascotShot },
     /// A long limb along a path in window dip, `width` across at each point.
     Limb { path: Vec<(f32, f32)>, width: Vec<f32>, kind: LimbKind },
+    /// The seated cat without its head and tail, on the head's own grid.
+    /// `dk` is how deep in the island's dark it is (`CatPose::dk`).
+    CatBody { dk: f32 },
+    /// One small paw, its middle at the origin.
+    CatPaw,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LimbKind {
-    Tail,
+    /// The cat's tail, `dk` deep in the dark.
+    Tail { dk: f32 },
     /// An octopus arm; its suckers are on `side` of the path.
     Arm { side: i8, flush: f32 },
 }
@@ -798,22 +834,36 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
     let lens = m4::persp(CAM[2] / hh, hw / hh, 2.0, 14.0);
     let view = m4::look(CAM.map(f64::from), [0.0, 0.25, 0.0]);
     let px = 1.0 / (UNIT * list.px_per_dip);
+    // Seen from in front of itself, wherever it is in the picture. The
+    // camera's middle is `0.25` above the head's.
+    let in_front = |s: &Pose3| {
+        let at = [item.world[12], item.world[13], item.world[14]];
+        let mut cb = figure_cb(list.look, s, true);
+        cb.vp = m4::all(&[
+            m4::t((at[0] - middle[0]) / hw, (at[1] + 0.25 - middle[1]) / hh, 0.0),
+            lens,
+            view,
+            m4::t(-at[0], -at[1], -at[2]),
+        ]);
+        cb.cam = std::array::from_fn(|i| CAM[i] + at[i]);
+        cb.key_p = std::array::from_fn(|i| KEY_AT[i] + at[i]);
+        Figure { cb, paths: Vec::new(), draws: Vec::new() }
+    };
     let mut fig = match &item.piece {
+        Piece::CatBody { dk } => {
+            let mut fig = in_front(&Pose3::REST);
+            darken(&mut fig.cb, list.look, *dk);
+            figures::cat::body(&mut fig, list.look, item);
+            fig
+        }
+        Piece::CatPaw => {
+            let mut fig = in_front(&Pose3::REST);
+            figures::cat::paw(&mut fig, list.look, item);
+            fig
+        }
         Piece::Head { shot } => {
             let s = pose3(list.look, shot.expr, &shot.pose(Pose::default()));
-            let at = [item.world[12], item.world[13], item.world[14]];
-            let mut cb = figure_cb(list.look, &s, true);
-            // Seen from in front of itself, wherever it is in the picture. The
-            // camera's middle is `0.25` above the head's.
-            cb.vp = m4::all(&[
-                m4::t((at[0] - middle[0]) / hw, (at[1] + 0.25 - middle[1]) / hh, 0.0),
-                lens,
-                view,
-                m4::t(-at[0], -at[1], -at[2]),
-            ]);
-            cb.cam = std::array::from_fn(|i| CAM[i] + at[i]);
-            cb.key_p = std::array::from_fn(|i| KEY_AT[i] + at[i]);
-            let mut fig = Figure { cb, paths: Vec::new(), draws: Vec::new() };
+            let mut fig = in_front(&s);
             let size = item.world[0].hypot(item.world[1]).max(1e-3);
             mascot(&mut fig, list.look, &s, &item.world, item.alpha, 0.12, px / size);
             fig
@@ -833,7 +883,7 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
             cb.cam = [middle[0], middle[1], 60.0];
             cb.key_p = std::array::from_fn(|i| key[i] as f32 * 60.0 + [middle[0], middle[1], 0.0][i]);
             let mut fig = Figure { cb, paths: Vec::new(), draws: Vec::new() };
-            limb(&mut fig, path, width, *kind, item);
+            limb(&mut fig, list.look, path, width, *kind, item);
             fig
         }
     };
@@ -842,13 +892,29 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
     fig
 }
 
+/// The island's fill, which the dark takes a body toward, as the flat one's
+/// (`art::cat`'s `tint`), and off its rim and its lamp.
+fn darken(cb: &mut FigureCb, look: CatLook, dk: f32) {
+    const NOTCH: u32 = 0x17120F;
+    if dk <= 0.001 {
+        return;
+    }
+    let k = 0.9 * dk.min(1.0);
+    for (c, rgb) in cb.c.iter_mut().zip(coat(look).c) {
+        let [r, g, b] = linear(mix(rgb, NOTCH, k));
+        *c = [r, g, b, 1.0];
+    }
+    (cb.rim_a, cb.rim_b) = (scaled(cb.rim_a, 1.0 - k), scaled(cb.rim_b, 1.0 - k));
+    cb.glow *= 1.0 - k;
+}
+
 /// Suckers along an arm, back from its tip in dip as `art::octopus::arm` has
 /// them: the first, the step, and how near the root the last may be.
 const SUCKER_START: f32 = 1.5;
 const SUCKER_EVERY: f32 = 2.3;
 const SUCKER_END: f32 = 1.2;
 
-fn limb(fig: &mut Figure, path: &[(f32, f32)], width: &[f32], kind: LimbKind, item: &Item) {
+fn limb(fig: &mut Figure, look: CatLook, path: &[(f32, f32)], width: &[f32], kind: LimbKind, item: &Item) {
     let mut at = vec![0.0f32];
     for p in path.windows(2) {
         at.push(at[at.len() - 1] + (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1));
@@ -867,31 +933,18 @@ fn limb(fig: &mut Figure, path: &[(f32, f32)], width: &[f32], kind: LimbKind, it
         let f = ((s * long - at[i]) / (at[i + 1] - at[i]).max(1e-6)).clamp(0.0, 1.0);
         let mix = |a: f32, b: f32| a + (b - a) * f;
         let (x, y) = (mix(path[i].0, path[i + 1].0), mix(path[i].1, path[i + 1].1));
-        // A curled tip lies over its own arm.
-        let p = m4::point(&item.world, [x / UNIT, -y / UNIT, 0.12 * s * s]);
+        // A curled tip lies over its own arm; a tail starts behind the body.
+        let z = if matches!(kind, LimbKind::Tail { .. }) { -0.22 + 0.1 * s } else { 0.12 * s * s };
+        let p = m4::point(&item.world, [x / UNIT, -y / UNIT, z]);
         *out = [p[0], p[1], p[2], mix(width[i], width[i + 1]) / 2.0 / UNIT];
     }
     fig.paths.push(points);
     fig.cb.tail_l = long;
-    let base = PartCb {
-        head: m4::ID,
-        local: m4::ID,
-        mp: [0.5, 0.0, 0.0, 0.0],
-        tint: [1.0; 3],
-        pill: 0.0,
-        mat: mat::LIMB,
-        part: 0,
-        fade: item.alpha,
-        fur: 0.0,
-        prof: 0.0,
-        len_k: 1.0,
-        wid_k: 1.0,
-        solid: 0.0,
-        eye_g: [0.0; 4],
-        eye_cut: 0.0,
-        pad: [0.0; 3],
-        suck: [0.0; 4],
-    };
+    if let LimbKind::Tail { dk } = kind {
+        darken(&mut fig.cb, look, dk);
+        return figures::cat::tail(fig, look, item, long);
+    }
+    let base = PartCb::of(mat::LIMB, m4::ID, item.alpha);
     fig.draws.push(Draw { geo: Geo::Mesh(MeshId::Limb), part: base, instances: 1, path: Some(0), casts: true });
     if let LimbKind::Arm { side, flush } = kind {
         fig.cb.flush = flush;

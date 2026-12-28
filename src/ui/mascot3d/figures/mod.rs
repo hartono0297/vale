@@ -1,0 +1,272 @@
+//! What a story draws of the mascot besides its head, in the 3D looks: each
+//! mascot's body shapes and which of its stories have them, and how a story
+//! frame's parts become pictures.
+
+pub mod cat;
+mod corgi;
+mod falk;
+mod octopus;
+
+use windows_numerics::Matrix3x2;
+
+use super::scene::{Item, M4, Piece, m4};
+use super::shape::{Blade, Mesh};
+use crate::theme::Mascot;
+use crate::ui::geometry::{ROBOT_COMPACT, Rect, WINDOW_H, WINDOW_W};
+use crate::ui::play::stories::{Draw, HEAD_PIVOT, Layer, Part, PAINT_ORDER, group_matrix, head_matrix, path_box, union};
+use crate::ui::play::trigger::Story;
+use crate::ui::robot::{GRID, Seg};
+
+/// Whether `story` has its 3D figures.
+pub fn ready(story: Story) -> bool {
+    [cat::READY, octopus::READY, corgi::READY, falk::READY].iter().any(|of| of.contains(&story))
+}
+
+/// What a mascot's body is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FigurePart {
+    CatBody,
+    /// Only fur: its tube is the shared limb.
+    CatTail,
+}
+
+impl FigurePart {
+    pub fn mascot(self) -> Mascot {
+        match self {
+            FigurePart::CatBody | FigurePart::CatTail => Mascot::Cat,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FigureMesh {
+    pub part: FigurePart,
+    pub mesh: Option<Mesh>,
+    /// In an order where any prefix covers evenly.
+    pub fur: Vec<Blade>,
+}
+
+/// The shapes `m`'s stories add to its head.
+pub fn build(m: Mascot) -> Vec<FigureMesh> {
+    match m {
+        Mascot::Cat => cat::build(),
+        _ => Vec::new(),
+    }
+}
+
+/// One picture of a story frame, in place of the parts `parts` (their places
+/// in the list, in paint order).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cut<'a> {
+    pub parts: Vec<usize>,
+    pub layer: Layer,
+    pub alpha: f32,
+    /// What it is cut to, window dip.
+    pub clip: Option<&'a [Seg]>,
+    /// What it covers of the window, dip.
+    pub rect: Rect,
+    pub items: Vec<Item>,
+}
+
+/// The pictures `parts` need: neighbours in a layer with the same strength
+/// and clip share one, so they hide each other as solid things do. `face`
+/// is the box of the island, all that shows of a part cut to it.
+pub fn pictures(parts: &[Part], face: Rect, px_per_dip: f32) -> Vec<Cut<'_>> {
+    let mut out: Vec<Cut> = Vec::new();
+    for pass in PAINT_ORDER {
+        let mut open = false;
+        for (i, part) in parts.iter().enumerate().filter(|(_, p)| p.layer.pass() == pass && p.alpha > 0.0) {
+            if !solid(&part.draw) {
+                open = false;
+                continue;
+            }
+            let (clip, draws) = match &part.draw {
+                Draw::Clipped { clip, items } => (Some(&clip[..]), &items[..]),
+                draw => (None, std::slice::from_ref(draw)),
+            };
+            let mut items = Vec::new();
+            for draw in draws {
+                add(draw, &Matrix3x2::identity(), ROBOT_COMPACT / GRID, &mut items);
+            }
+            if items.is_empty() {
+                continue;
+            }
+            let rect = part.draw.bounds();
+            match out.last_mut() {
+                Some(c) if open && c.layer == part.layer && c.alpha == part.alpha && c.clip == clip => {
+                    c.parts.push(i);
+                    c.rect = union(c.rect, rect);
+                    c.items.extend(items);
+                }
+                _ => out.push(Cut { parts: vec![i], layer: part.layer, alpha: part.alpha, clip, rect, items }),
+            }
+            open = true;
+        }
+    }
+    for c in &mut out {
+        c.rect = grown(c.rect);
+        if let Some(clip) = c.clip {
+            c.rect = common(c.rect, path_box(clip, 0.0));
+        }
+        match c.layer {
+            Layer::Dark | Layer::Wrap(None) => c.rect = common(c.rect, face),
+            Layer::Wrap(Some(r)) => c.rect = common(common(c.rect, face), r),
+            _ => {}
+        }
+        c.rect = steady(common(c.rect, Rect { x: 0.0, y: 0.0, w: WINDOW_W, h: WINDOW_H }), px_per_dip);
+    }
+    out.retain(|c| c.rect.w > 0.0 && c.rect.h > 0.0);
+    out
+}
+
+/// `draw` is the mascot's own: solid pieces and heads, nothing flat.
+pub fn solid(draw: &Draw) -> bool {
+    match draw {
+        Draw::Solid { .. } | Draw::Head { .. } => true,
+        Draw::Group { items, .. } | Draw::Clipped { items, .. } => !items.is_empty() && items.iter().all(solid),
+        _ => false,
+    }
+}
+
+/// Adds `draw`, placed by `m` and a head `unit` per grid unit, to `out`.
+fn add(draw: &Draw, m: &Matrix3x2, unit: f32, out: &mut Vec<Item>) {
+    let mut put = |piece: Piece, world| out.push(Item { piece, world, alpha: 1.0 });
+    match draw {
+        Draw::Head { at, shot } => {
+            put(Piece::Head { shot: *shot }, on_grid(&(head_matrix(*at, shot) * *m), *at, unit));
+        }
+        Draw::Solid { piece: Piece::Limb { path, width, kind }, .. } => {
+            let size = (m.M11 * m.M22 - m.M12 * m.M21).abs().sqrt();
+            let path = path.iter().map(|p| (p.0 * m.M11 + p.1 * m.M21 + m.M31, p.0 * m.M12 + p.1 * m.M22 + m.M32)).collect();
+            put(Piece::Limb { path, width: width.iter().map(|w| w * size).collect(), kind: *kind }, m4::ID);
+        }
+        Draw::Solid { piece, .. } => {
+            let at = if *piece == Piece::CatPaw { (0.0, 0.0) } else { HEAD_PIVOT };
+            put(piece.clone(), on_grid(m, at, unit));
+        }
+        Draw::Group { at, rot_deg, scale, pivot, items } => {
+            let m = group_matrix(*at, *rot_deg, *scale, *pivot) * *m;
+            items.iter().for_each(|d| add(d, &m, 1.0, out));
+        }
+        _ => {}
+    }
+}
+
+/// `Item::world` of what has its origin at `at` before `m`, on a grid of
+/// `unit`.
+fn on_grid(m: &Matrix3x2, at: (f32, f32), unit: f32) -> M4 {
+    let k = unit * GRID / ROBOT_COMPACT;
+    let (x, y) = (at.0 * m.M11 + at.1 * m.M21 + m.M31, at.0 * m.M12 + at.1 * m.M22 + m.M32);
+    let mut world = super::scene::place((x, y), 0.0, (1.0, 1.0));
+    (world[0], world[1], world[4], world[5]) = (m.M11 * k, -m.M12 * k, -m.M21 * k, m.M22 * k);
+    world[10] = m.M11.hypot(m.M12) * k;
+    world
+}
+
+/// Room for fur and light past the ink's box, dip.
+const ROOM: f32 = 3.0;
+
+fn grown(r: Rect) -> Rect {
+    Rect { x: r.x - ROOM, y: r.y - ROOM, w: r.w + 2.0 * ROOM, h: r.h + 2.0 * ROOM }
+}
+
+fn common(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let (w, h) = ((a.x + a.w).min(b.x + b.w) - x, (a.y + a.h).min(b.y + b.h) - y);
+    Rect { x, y, w: w.max(0.0), h: h.max(0.0) }
+}
+
+/// `r` from a whole pixel on, its size a step up: a figure that moves keeps
+/// the size of its picture, so the card keeps its targets.
+fn steady(r: Rect, px_per_dip: f32) -> Rect {
+    const STEP: f32 = 16.0;
+    let whole = |v: f32| (v * px_per_dip).floor() / px_per_dip;
+    let (x, y) = (whole(r.x), whole(r.y));
+    let size = |from: f32, to: f32| ((to - from) / STEP).ceil() * STEP;
+    let some = r.w > 0.0 && r.h > 0.0;
+    Rect { x, y, w: if some { size(x, r.x + r.w) } else { 0.0 }, h: if some { size(y, r.y + r.h) } else { 0.0 } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::play::stories::MascotShot;
+
+    fn part(layer: Layer, alpha: f32, draw: Draw) -> Part {
+        Part { layer, draw, alpha }
+    }
+
+    fn head(x: f32) -> Draw {
+        Draw::Head { at: (x, 40.0), shot: MascotShot::REST }
+    }
+
+    fn paw(x: f32) -> Draw {
+        let bounds = Rect { x: -4.0, y: -3.0, w: 8.0, h: 6.0 };
+        let items = vec![Draw::Solid { piece: Piece::CatPaw, bounds }];
+        Draw::Group { at: (x, 30.0), rot_deg: 0.0, scale: (0.5, 0.5), pivot: (0.0, 0.0), items }
+    }
+
+    fn digit() -> Draw {
+        Draw::Digit { index: 1, at: (300.0, 17.0), rot_deg: 0.0, home: (300.0, 17.0) }
+    }
+
+    /// On an island in the window's middle.
+    fn cuts(parts: &[Part]) -> Vec<Cut<'_>> {
+        pictures(parts, Rect { x: 180.0, y: 0.0, w: 260.0, h: 40.0 }, 1.0)
+    }
+
+    fn runs(parts: &[Part]) -> Vec<Vec<usize>> {
+        cuts(parts).into_iter().map(|c| c.parts).collect()
+    }
+
+    #[test]
+    fn neighbours_are_one() {
+        let parts = [part(Layer::Front, 1.0, paw(200.0)), part(Layer::Front, 1.0, head(230.0))];
+        let all = cuts(&parts);
+        assert_eq!((all.len(), &all[0].parts, all[0].items.len()), (1, &vec![0, 1], 2));
+        let (r, a, b) = (all[0].rect, parts[0].draw.bounds(), parts[1].draw.bounds());
+        for b in [a, b] {
+            assert!(r.x <= b.x && r.x + r.w >= b.x + b.w && r.y <= b.y.max(0.0) && r.y + r.h >= b.y + b.h, "{r:?} holds {b:?}");
+        }
+        // A part of its own strength, or its own rect, is a picture of its own.
+        let parts = [part(Layer::Front, 1.0, paw(200.0)), part(Layer::Front, 0.5, head(230.0))];
+        assert_eq!(runs(&parts), [[0], [1]]);
+        let cut = Rect { x: 0.0, y: 0.0, w: 260.0, h: 40.0 };
+        let parts = [part(Layer::Wrap(None), 1.0, paw(200.0)), part(Layer::Wrap(Some(cut)), 1.0, paw(230.0))];
+        assert_eq!(runs(&parts), [[0], [1]]);
+        // What does not show is no picture.
+        assert!(cuts(&[part(Layer::Front, 0.0, head(200.0)), part(Layer::Front, 1.0, digit())]).is_empty());
+    }
+
+    #[test]
+    fn a_digit_between_two_solids_makes_two_pictures() {
+        let parts = [
+            part(Layer::Front, 1.0, head(200.0)),
+            part(Layer::Front, 1.0, digit()),
+            part(Layer::Front, 1.0, paw(210.0)),
+        ];
+        assert_eq!(runs(&parts), [[0], [2]]);
+    }
+
+    #[test]
+    fn behind_and_in_front_are_two_pictures() {
+        // Parts of another layer in between do not part neighbours.
+        let parts = [
+            part(Layer::Back, 1.0, head(200.0)),
+            part(Layer::Front, 1.0, paw(200.0)),
+            part(Layer::Back, 1.0, paw(260.0)),
+        ];
+        assert_eq!(runs(&parts), [vec![0, 2], vec![1]]);
+    }
+
+    #[test]
+    fn a_clipped_head_keeps_its_clip() {
+        let clip = vec![Seg::Move(0.0, 30.0), Seg::Line(400.0, 30.0), Seg::Line(400.0, 80.0), Seg::Close];
+        let parts = [
+            part(Layer::Back, 1.0, paw(200.0)),
+            part(Layer::Back, 1.0, Draw::Clipped { clip: clip.clone(), items: vec![head(200.0)] }),
+        ];
+        let all = cuts(&parts);
+        assert_eq!(all.iter().map(|c| c.clip).collect::<Vec<_>>(), [None, Some(&clip[..])]);
+    }
+}

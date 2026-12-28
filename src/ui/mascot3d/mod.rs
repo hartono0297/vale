@@ -8,6 +8,7 @@
 
 mod accessory;
 pub mod coat;
+pub mod figures;
 mod gpu;
 pub mod pose;
 pub mod scene;
@@ -763,7 +764,7 @@ mod tests {
                         let card = Built::Card(Sheet(self.clone(), vec![m]));
                         (m, if self.0.broken.get() { Err(windows::core::Error::empty()) } else { Ok(card) })
                     }
-                    Task::Shapes(m) => (m, Ok(Built::Shapes(MascotMesh { mascot: m, head: empty(), fur: Vec::new(), extra: Vec::new() }))),
+                    Task::Shapes(m) => (m, Ok(Built::Shapes(MascotMesh { mascot: m, head: empty(), fur: Vec::new(), extra: Vec::new(), figure: Vec::new() }))),
                     Task::Tidy(Sheet(fake, _), m) => (m, Ok(Built::Card(Sheet(fake, vec![m])))),
                     Task::Close(_) => return None,
                 };
@@ -1431,6 +1432,53 @@ mod tests {
             assert_eq!(alpha(&p[0], 105, 52), 255);
             assert!((34..42).any(|y| alpha(&p[0], 45, y) > 200), "the long arm under the island");
             assert_eq!(alpha(&p[1], 95, 10), 0, "nothing on the island's middle");
+        }
+    }
+
+    /// Every picture of the 3D stories holds what it shows: no ink on an edge
+    /// that is not the window's, the island's or a clip's.
+    #[test]
+    fn a_storys_pictures_cut_nothing_off() {
+        use crate::config::Style;
+        use crate::ui::geometry::{Rect, WINDOW_H, WINDOW_W};
+        use crate::ui::play::state::Beat;
+        use crate::ui::play::stories::{Layer, Stage as At, ready_in, shot};
+        if !hardware() {
+            return;
+        }
+        for story in crate::ui::play::trigger::ALL {
+            let look = CatLook { mascot: story.mascot(), style: MascotLook::BuluAsli, ..CatLook::default() };
+            if !ready_in(story, look.style) {
+                continue;
+            }
+            for i in 1..24 {
+                let t = story.secs() * i as f32 / 24.0;
+                let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
+                let st = At::idle(Style::Notch, s, Beat { spread: 1.0, alpha: 1.0, t, cut_at: None }, look, true);
+                let shot = shot(story, &st);
+                let face = Rect { x: s.x, y: s.y, w: s.w, h: s.h };
+                let cuts: Vec<_> = figures::pictures(&shot.parts, face, 1.0)
+                    .into_iter()
+                    .filter(|c| c.clip.is_none() && matches!(c.layer, Layer::Back | Layer::Inside | Layer::Front))
+                    .collect();
+                if cuts.is_empty() {
+                    continue;
+                }
+                let pictures = cuts.iter().map(|c| (c.rect, c.items.clone())).collect();
+                let drawn = told(&scene::Shotlist { pictures, look, px_per_dip: 1.0, half: true });
+                for (c, p) in cuts.iter().zip(&drawn) {
+                    let a = |x: u32, y: u32| p.bgra[((y * p.w + x) * 4 + 3) as usize];
+                    let edges = [
+                        (c.rect.x > 0.0, (0..p.h).map(|y| a(0, y)).max()),
+                        (c.rect.x + c.rect.w < WINDOW_W, (0..p.h).map(|y| a(p.w - 1, y)).max()),
+                        (c.rect.y > 0.0, (0..p.w).map(|x| a(x, 0)).max()),
+                        (c.rect.y + c.rect.h < WINDOW_H, (0..p.w).map(|x| a(x, p.h - 1)).max()),
+                    ];
+                    for (side, (open, most)) in edges.into_iter().enumerate() {
+                        assert!(!open || most < Some(40), "{story:?} t={t} side {side}: {most:?} in {:?}", c.rect);
+                    }
+                }
+            }
         }
     }
 

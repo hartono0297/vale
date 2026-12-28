@@ -232,6 +232,7 @@ pub fn cooldown(preset: MascotPlay) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::mascot3d::figures;
 
     #[test]
     fn the_presence_window_is_fifteen_seconds_to_five_minutes() {
@@ -297,12 +298,13 @@ mod tests {
     }
 
     #[test]
-    fn no_story_is_ready_in_a_3d_look() {
+    fn a_3d_look_plays_only_the_stories_with_figures() {
         for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
             for &m in Mascot::ALL {
                 for clock_on in [true, false] {
-                    assert!(pool(m, clock_on, style).is_empty(), "{m:?} {style:?}");
-                    assert!(!has_ready(m, clock_on, style), "{m:?} {style:?}");
+                    let want: Vec<Story> = owned(m, clock_on).into_iter().filter(|s| figures::ready(*s)).collect();
+                    assert_eq!(pool(m, clock_on, style), want, "{m:?} {style:?}");
+                    assert_eq!(has_ready(m, clock_on, style), !want.is_empty(), "{m:?} {style:?}");
                 }
             }
         }
