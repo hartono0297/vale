@@ -21,7 +21,7 @@ use crate::ui::mascot3d::shape::{Blade, MeshId, Sculpt, V3, add, blade, dot, ell
 use crate::ui::play::art::falk::{BELLY, FOOT, PRIM, RIM, SHOULDER, TAIL, WingPose, bones, lerp, lerp2, tone, toward};
 use crate::ui::play::trigger::Story;
 
-pub const READY: &[Story] = &[];
+pub const READY: &[Story] = &[Story::MalingAngka];
 
 type Pt = (f32, f32);
 
