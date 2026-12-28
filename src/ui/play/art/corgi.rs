@@ -413,8 +413,17 @@ fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<Seg> {
 /// down. In order: the left and the right hind leg (each a `Group` turning
 /// about its hip (x, 22): the leg a round-capped stroke, its sock an
 /// ellipse), the back, the two haunches, the Merle patches (Merle only),
-/// the whites, the tail stub's `Group` last.
-pub fn rump(p: &RumpPose, ink: CorgiInk) -> Vec<Draw> {
+/// the whites, the tail stub's `Group` last. In a 3D look all of it is one
+/// piece.
+pub fn rump(p: &RumpPose, look: CatLook) -> Vec<Draw> {
+    let flat = flat_rump(p, corgi_ink(look.corgi));
+    if look.style.is_3d() {
+        return vec![Draw::Solid { piece: Piece::CorgiRump { pose: *p }, bounds: boxed(&flat) }];
+    }
+    flat
+}
+
+fn flat_rump(p: &RumpPose, ink: CorgiInk) -> Vec<Draw> {
     let leg = |x: f32, angle: f32| Draw::Group {
         at: (x, 22.0),
         rot_deg: angle,
@@ -708,7 +717,7 @@ mod tests {
 
     #[test]
     fn the_hind_legs_paddle_in_turns() {
-        let ink = corgi_ink(CorgiColor::Jeruk);
+        let ink = wearing(CorgiColor::Jeruk);
         let r = rump(&RumpPose { paddle: std::f32::consts::FRAC_PI_2, ..RumpPose::default() }, ink);
         assert!((leg_of(&r[0]).0 - 34.0).abs() < 1e-4 && (leg_of(&r[1]).0 + 34.0).abs() < 1e-4);
         let r = rump(&RumpPose::default(), ink);
@@ -720,7 +729,7 @@ mod tests {
 
     #[test]
     fn a_kick_stretches_the_legs_by_five() {
-        let ink = corgi_ink(CorgiColor::Jeruk);
+        let ink = wearing(CorgiColor::Jeruk);
         let bottom = |k: f32| {
             let r = rump(&RumpPose { kick: k, ..RumpPose::default() }, ink);
             let (_, items) = leg_of(&r[0]);
@@ -733,7 +742,7 @@ mod tests {
 
     #[test]
     fn the_tail_stub_wags_with_the_wiggle() {
-        let ink = corgi_ink(CorgiColor::Jeruk);
+        let ink = wearing(CorgiColor::Jeruk);
         for (wig, rot, cy) in [(0.0, 0.0, 33.5), (1.0, 30.0, 35.0), (-0.5, -15.0, 34.25)] {
             let r = rump(&RumpPose { wig, ..RumpPose::default() }, ink);
             let Draw::Group { rot_deg, pivot, items, .. } = r.last().unwrap() else { panic!() };
@@ -747,7 +756,7 @@ mod tests {
         for c in CorgiColor::ALL.iter().copied() {
             let ink = corgi_ink(c);
             let mut rgb = Vec::new();
-            rump(&RumpPose::default(), ink).iter().for_each(|d| fills(d, &mut rgb));
+            rump(&RumpPose::default(), wearing(c)).iter().for_each(|d| fills(d, &mut rgb));
             assert!(rgb.contains(&ink.head) && rgb.contains(&ink.white), "{c:?}");
             assert_eq!(ink.patch.is_some_and(|p| rgb.contains(&p)), ink.patch.is_some(), "{c:?}");
         }

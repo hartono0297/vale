@@ -11,7 +11,6 @@ use std::f32::consts::PI;
 use super::corgi_cast::seg;
 use super::{Draw, Ease, Layer, MascotShot, Part, Shot, Slot, Stage, blinks, bump, island_box, kept, kf};
 use crate::ui::geometry::{WINDOW_H, WINDOW_W, corner_radius};
-use crate::ui::mascot::corgi_ink;
 use crate::ui::play::art::corgi::{RumpPose, rump};
 use crate::ui::play::shape::{Deform, lip_dent};
 use crate::ui::play::trigger::Story;
@@ -127,7 +126,7 @@ pub fn shot(stage: &Stage) -> Shot {
                     rot_deg: 8.0 * wig(t),
                     scale: (sc, sc),
                     pivot: (0.0, 0.0),
-                    items: rump(&rump_pose(t), corgi_ink(look.corgi)),
+                    items: rump(&rump_pose(t), look),
                 }],
             },
             alpha: kept(a, 0.0, 0.6),
@@ -147,6 +146,7 @@ mod tests {
     use crate::config::Style;
     use crate::theme::{CorgiColor, Mascot};
     use crate::ui::cat_style::CatLook;
+    use crate::ui::mascot::corgi_ink;
     use crate::ui::play::shape::is_rest;
     use crate::ui::play::state::Beat;
     use crate::ui::play::stories::wind_down_frames;

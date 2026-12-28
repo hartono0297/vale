@@ -16,7 +16,7 @@ use crate::ui::mascot3d::shape::{
 use crate::ui::play::art::corgi::{BodyPose, RumpPose, joints};
 use crate::ui::play::trigger::Story;
 
-pub const READY: &[Story] = &[Story::Zoomies, Story::AmbilAngka];
+pub const READY: &[Story] = &[Story::Zoomies, Story::AmbilAngka, Story::PantatLubang];
 
 /// A length of the flat grid in units.
 const fn g(v: f64) -> f64 {
@@ -99,6 +99,24 @@ fn foot_tag(p: V3) -> [f64; 4] {
     tag(sstep(-0.42, -0.58, (p[1] - LEG_OFF[1]) / HALF))
 }
 
+/// The rump from behind, from the flat one's own grid: the top of the back
+/// at (0, 0).
+const SEAT_OFF: V3 = [0.0, 0.64, -0.85];
+const SEAT: Sculpt = Sculpt { lo: [-0.84, -0.52, -1.36], hi: [0.84, 0.88, -0.32], d: seat_d, tag: seat_tag };
+
+fn seat_d(p: V3) -> f64 {
+    let p = sub(p, SEAT_OFF);
+    let m = [p[0].abs(), p[1], p[2]];
+    // As wide as the flat back where it comes out of the island.
+    let back = rcone([(m[0] - g(6.0)).max(0.0), p[1], p[2]], [0.0, g(-4.0), g(-3.0)], [0.0, g(-14.0), g(-1.0)], g(9.0), g(11.0));
+    smin(back, ell(m, [g(10.0), g(-20.0), 0.0], [g(13.5), g(13.5), g(13.0)]), 0.10)
+}
+
+fn seat_tag(p: V3) -> [f64; 4] {
+    let p = sub(p, SEAT_OFF);
+    tag(white([p[0].abs() - 1.0, p[1] + 1.25, 0.0], (9.0, 27.0), (8.0, 6.5)))
+}
+
 /// How open the sky is over the shoulders, under the head.
 fn neck(p: [f32; 3]) -> f32 {
     0.45 + 0.55 * sstep(g(18.0 - 32.0), g(2.0 - 32.0), f64::from(p[0]) - BODY_OFF[0]) as f32
@@ -129,6 +147,7 @@ pub fn build() -> Vec<FigureMesh> {
         grown(FigurePart::CorgiTail, &TAIL, (1500, 23), (0.075, 0.075), back),
         grown(FigurePart::CorgiLeg, &LEG, (1500, 24), (0.040, 0.040), down),
         grown(FigurePart::CorgiFoot, &FOOT, (1500, 25), (0.030, 0.030), down),
+        grown(FigurePart::CorgiSeat, &SEAT, (22000, 26), (0.060, 0.080), down),
     ]
 }
 
@@ -180,6 +199,33 @@ fn body_parts(pose: &BodyPose, face: f32) -> Vec<(FigurePart, M4)> {
     out.into_iter().map(|(p, m)| (p, m4::mul(&turn, &m))).collect()
 }
 
+/// Every part of the rump, in units from the top of its back.
+fn rump_parts(pose: &RumpPose) -> Vec<(FigurePart, M4)> {
+    // `about` and `half` count from the head's middle.
+    let top = m4::t(1.0, -1.25, 0.0);
+    let mut out = vec![(FigurePart::CorgiSeat, off(SEAT_OFF))];
+    let stub = m4::all(&[
+        top,
+        about((0.0, 30.0), 30.0 * pose.wig),
+        m4::t(-1.0, (40.0 - 33.5 - 1.5 * pose.wig.abs()) / 32.0, 0.36),
+        m4::s(0.80, 0.80, 0.80),
+        off(add(BODY_OFF, at(-39.0, 43.5, 0.0))),
+    ]);
+    out.push((FigurePart::CorgiTail, stub));
+    for (x, deg, phase) in [(-17.0, 14.0, 0.0), (17.0, -14.0, std::f32::consts::PI)] {
+        let hip = m4::mul(&top, &about((x, 22.0), deg + 20.0 * (pose.paddle + phase).sin()));
+        let knee = 28.5 + 5.0 * pose.kick;
+        for (part, from) in [(FigurePart::CorgiLeg, 24.0), (FigurePart::CorgiFoot, knee)] {
+            // The toes point away.
+            let side = (x - 32.0) / 32.0;
+            let away = m4::all(&[m4::t(side, 0.0, 0.0), m4::ry(std::f32::consts::FRAC_PI_2), m4::t(-side, 0.0, 0.0)]);
+            let (part, m) = half(part, (x, from), (x, from + 7.5), 0.0);
+            out.push((part, m4::all(&[hip, away, m])));
+        }
+    }
+    out
+}
+
 fn draw(fig: &mut Figure, look: CatLook, item: &Item, parts: Vec<(FigurePart, M4)>) {
     // What a head has besides its coat and patches is in the coat's colour
     // here; the inside of an ear is what is white.
@@ -195,7 +241,9 @@ pub fn body(fig: &mut Figure, look: CatLook, item: &Item, pose: &BodyPose, face:
     draw(fig, look, item, body_parts(pose, face));
 }
 
-pub fn rump(_: &mut Figure, _: CatLook, _: &Item, _: &RumpPose) {}
+pub fn rump(fig: &mut Figure, look: CatLook, item: &Item, pose: &RumpPose) {
+    draw(fig, look, item, rump_parts(pose));
+}
 
 #[cfg(test)]
 mod tests {
@@ -283,5 +331,22 @@ mod tests {
             assert!(b[4] < 0.05, "behind the head's edge: {b:?}");
         }
         assert!(away[5] < -1.5 && away[4] < 0.3, "it goes behind: {away:?}");
+    }
+
+    #[test]
+    fn the_rump_has_the_flat_ones_size_and_paddles() {
+        let of = |pose: RumpPose, part| boxes(&rump_parts(&pose), part, (0.0, 0.0));
+        let still = RumpPose::default();
+        let b = of(still, FigurePart::CorgiSeat)[0];
+        for (got, want) in b[..4].iter().zip([-23.5, -4.0, 23.5, 33.5]) {
+            assert!((got - want).abs() < 1.5, "{b:?}");
+        }
+        let feet = |pose| of(pose, FigurePart::CorgiFoot);
+        let (rest, kick) = (feet(still), feet(RumpPose { kick: 1.0, ..still }));
+        assert_eq!(rest.len(), 2);
+        assert!(kick[0][3] - rest[0][3] > 4.0, "a kick stretches: {rest:?} {kick:?}");
+        // They paddle apart and together, as the flat ones do.
+        let apart = feet(RumpPose { paddle: std::f32::consts::FRAC_PI_2, ..still });
+        assert!(apart[0][0] < rest[0][0] - 2.0 && apart[1][2] > rest[1][2] + 2.0, "{rest:?} {apart:?}");
     }
 }
