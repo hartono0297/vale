@@ -62,6 +62,9 @@ struct Blades {
     quill: bool,
 }
 
+/// The most feathers a figure lays out itself.
+const QUILLS: usize = 48;
+
 /// A texture to draw into and then read from.
 struct Target {
     tex: ID3D11Texture2D,
@@ -132,6 +135,8 @@ pub struct Gpu {
     meshes: HashMap<MeshId, MeshBuf>,
     fur: HashMap<Mascot, Blades>,
     extra: HashMap<Mascot, Blades>,
+    /// The feathers of the figure being drawn.
+    quills: ID3D11Buffer,
     /// The fur of the stories' bodies.
     figure_fur: HashMap<FigurePart, Blades>,
     /// Most recently used last.
@@ -269,6 +274,18 @@ impl Gpu {
             slot(size_of::<StageCb>())?,
         ];
         let post = slot(size_of::<PostCb>())?;
+        let quills = {
+            let desc = D3D11_BUFFER_DESC {
+                ByteWidth: (QUILLS * size_of::<Blade>()) as u32,
+                Usage: D3D11_USAGE_DYNAMIC,
+                BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                ..Default::default()
+            };
+            let mut out = None;
+            unsafe { d.CreateBuffer(&desc, None, Some(&mut out)) }?;
+            made(out)
+        };
         let sampler = |filter, address, compare| -> Result<Option<ID3D11SamplerState>> {
             let desc = D3D11_SAMPLER_DESC {
                 Filter: filter,
@@ -350,6 +367,7 @@ impl Gpu {
             meshes: HashMap::new(),
             fur: HashMap::new(),
             extra: HashMap::new(),
+            quills,
             figure_fur: HashMap::new(),
             targets: Vec::new(),
             trim_in: 0,
@@ -548,7 +566,7 @@ impl Gpu {
         let all: Vec<&Figure> = shots.iter().flat_map(|s| &s.figures).collect();
         for (i, f) in all.iter().enumerate() {
             // An arm both behind and in front of the island casts one shadow.
-            if !all[..i].iter().any(|g| g.draws == f.draws && g.paths == f.paths) {
+            if !all[..i].iter().any(|g| g.draws == f.draws && g.paths == f.paths && g.quills == f.quills) {
                 self.figure(f, true)?;
             }
         }
@@ -557,6 +575,11 @@ impl Gpu {
 
     fn figure(&self, f: &Figure, shadow: bool) -> Result<()> {
         self.write(&self.slots[0], &f.cb)?;
+        if !f.quills.is_empty() {
+            let mut list = [f.quills[0]; QUILLS];
+            list.iter_mut().zip(&f.quills).for_each(|(to, q)| *to = *q);
+            self.write(&self.quills, &list)?;
+        }
         let mut bent = None;
         for d in f.draws.iter().filter(|d| d.casts || !shadow) {
             self.write(&self.slots[1], &d.part)?;
@@ -570,12 +593,16 @@ impl Gpu {
                     let vs = if shadow { &self.sh.mesh_depth } else { &self.sh.mesh.0 };
                     (m, (&self.suckers, size_of::<[f32; 4]>()), d.instances, &self.mesh_layout, vs, &self.sh.mesh.1)
                 }
+                Geo::Quills => {
+                    let vs = if shadow { &self.sh.blade_depth } else { &self.sh.blade.0 };
+                    (&self.strips[1], (&self.quills, size_of::<Blade>()), d.instances.min(QUILLS as u32), &self.blade_layout, vs, &self.sh.blade.1)
+                }
                 Geo::Fur(..) | Geo::Extra(_) | Geo::FigureFur(..) => {
                     let (blades, share) = match d.geo {
                         Geo::Fur(m, share) => (self.fur.get(&m), share),
                         Geo::Extra(m) => (self.extra.get(&m), 1000),
                         Geo::FigureFur(part, share) => (self.figure_fur.get(&part), share),
-                        Geo::Mesh(_) => continue,
+                        Geo::Mesh(_) | Geo::Quills => continue,
                     };
                     let Some(b) = blades else { continue };
                     let count = b.count * share / 1000;
