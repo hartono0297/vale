@@ -119,6 +119,8 @@ pub struct Gpu {
     post: ID3D11Buffer,
     samplers: [Option<ID3D11SamplerState>; 3],
     raster: ID3D11RasterizerState,
+    no_back: ID3D11RasterizerState,
+    no_front: ID3D11RasterizerState,
     depth_on: ID3D11DepthStencilState,
     depth_test: ID3D11DepthStencilState,
     depth_off: ID3D11DepthStencilState,
@@ -141,6 +143,11 @@ pub struct Gpu {
     /// The next draw fails as on a lost device.
     #[cfg(test)]
     pub lost: bool,
+    #[cfg(test)]
+    pub meter: Option<meter::Meter>,
+    /// Draws the far sides of the shapes too.
+    #[cfg(test)]
+    pub both_sides: bool,
 }
 
 // SAFETY: Direct3D 11 objects may be used from any thread, except the context,
@@ -289,18 +296,18 @@ impl Gpu {
             sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_COMPARISON_NEVER)?,
             sampler(D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_COMPARISON_LESS_EQUAL)?,
         ];
-        let raster = {
+        let [raster, no_back, no_front] = [D3D11_CULL_NONE, D3D11_CULL_BACK, D3D11_CULL_FRONT].map(|cull| {
             let desc = D3D11_RASTERIZER_DESC {
                 FillMode: D3D11_FILL_SOLID,
-                CullMode: D3D11_CULL_NONE,
+                CullMode: cull,
                 DepthClipEnable: true.into(),
                 MultisampleEnable: true.into(),
                 ..Default::default()
             };
             let mut out = None;
-            unsafe { d.CreateRasterizerState(&desc, Some(&mut out)) }?;
-            made(out)
-        };
+            unsafe { d.CreateRasterizerState(&desc, Some(&mut out)) }.map(|()| made(out))
+        });
+        let (raster, no_back, no_front) = (raster?, no_back?, no_front?);
         let depth = |test: bool, write: bool| -> Result<ID3D11DepthStencilState> {
             let desc = D3D11_DEPTH_STENCIL_DESC {
                 DepthEnable: test.into(),
@@ -342,6 +349,8 @@ impl Gpu {
             post,
             samplers,
             raster,
+            no_back,
+            no_front,
             add,
             shadow_to,
             shadow_from,
@@ -355,6 +364,10 @@ impl Gpu {
             trim_in: 0,
             #[cfg(test)]
             lost: false,
+            #[cfg(test)]
+            meter: None,
+            #[cfg(test)]
+            both_sides: false,
             device,
             ctx,
         })
@@ -467,6 +480,8 @@ impl Gpu {
         if std::mem::take(&mut self.lost) {
             return Err(windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED.into());
         }
+        #[cfg(test)]
+        self.meter.iter().for_each(|m| m.start(&self.ctx));
         self.begin();
         self.shadow(shots)?;
         let mut backs = Vec::with_capacity(shots.len());
@@ -478,6 +493,8 @@ impl Gpu {
             backs.push(t.back[of_this_size].clone());
             self.targets.push(t);
         }
+        #[cfg(test)]
+        self.meter.iter().for_each(|m| m.stop(&self.ctx));
         // This frame's own are the last ones.
         let own = self.targets.iter().filter(|t| shots.iter().any(|s| key(s) == t.key)).count();
         let mut bytes: usize = self.targets.iter().map(|t| target_bytes(t.key)).sum();
@@ -486,6 +503,10 @@ impl Gpu {
             self.trim_in = TRIM_AFTER;
         }
         let pictures = shots.iter().zip(&backs).map(|(shot, back)| self.read(back, shot.w, shot.h)).collect();
+        #[cfg(test)]
+        if let Some(m) = &mut self.meter {
+            m.take(&self.ctx);
+        }
         if self.trim_in > 0 {
             self.trim_in -= 1;
             if self.trim_in == 0 {
@@ -587,7 +608,18 @@ impl Gpu {
             let corner = if matches!(d.geo, Geo::Mesh(_)) { size_of::<Vertex>() } else { size_of::<[f32; 2]>() };
             let buffers = [Some(geo.verts.clone()), Some(list.0.clone())];
             let strides = [corner as u32, list.1 as u32];
+            // The far side of a closed shape never shows, but costs as much. A
+            // limb's rings and the shapes of `polygonize` turn opposite ways;
+            // the mirror turns both over.
+            let sides = match d.geo {
+                #[cfg(test)]
+                _ if self.both_sides => &self.raster,
+                Geo::Mesh(MeshId::Limb) if f.cb.mirror < 0.5 => &self.no_back,
+                Geo::Mesh(MeshId::Head(_) | MeshId::Figure(_)) if f.cb.mirror < 0.5 => &self.no_front,
+                _ => &self.raster,
+            };
             unsafe {
+                self.ctx.RSSetState(sides);
                 self.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 self.ctx.IASetInputLayout(layout);
                 self.ctx.IASetVertexBuffers(0, 2, Some(buffers.as_ptr()), Some(strides.as_ptr()), Some([0, 0].as_ptr()));
@@ -734,6 +766,72 @@ impl Gpu {
             t.back.push(texture(&self.device, &desc)?);
         }
         Ok(t)
+    }
+}
+
+/// What a draw costs the graphics card, whatever else runs on this PC.
+#[cfg(test)]
+pub mod meter {
+    use super::*;
+
+    pub struct Meter {
+        disjoint: ID3D11Query,
+        from: ID3D11Query,
+        to: ID3D11Query,
+        work: ID3D11Query,
+        /// Since the test last looked: milliseconds on the card, pixels
+        /// shaded, and the card's ticks a second.
+        pub ms: f64,
+        pub shaded: u64,
+        pub clock: u64,
+    }
+
+    impl Meter {
+        pub fn new(gpu: &Gpu) -> Meter {
+            let [disjoint, from, to, work] =
+                [D3D11_QUERY_TIMESTAMP_DISJOINT, D3D11_QUERY_TIMESTAMP, D3D11_QUERY_TIMESTAMP, D3D11_QUERY_PIPELINE_STATISTICS].map(|q| {
+                    let mut out = None;
+                    unsafe { gpu.device.CreateQuery(&D3D11_QUERY_DESC { Query: q, MiscFlags: 0 }, Some(&mut out)) }.unwrap();
+                    made(out)
+                });
+            Meter { disjoint, from, to, work, ms: 0.0, shaded: 0, clock: 0 }
+        }
+
+        pub fn start(&self, c: &ID3D11DeviceContext) {
+            unsafe {
+                c.Begin(&self.disjoint);
+                c.End(&self.from);
+                c.Begin(&self.work);
+            }
+        }
+
+        pub fn stop(&self, c: &ID3D11DeviceContext) {
+            unsafe {
+                c.End(&self.work);
+                c.End(&self.to);
+                c.End(&self.disjoint);
+            }
+        }
+
+        /// Waits for the numbers and adds them.
+        pub fn take(&mut self, c: &ID3D11DeviceContext) {
+            fn read<T: Copy>(c: &ID3D11DeviceContext, q: &ID3D11Query, mut empty: T, there: fn(&T) -> bool) -> T {
+                // `GetData` is no error either while there is nothing yet.
+                while !there(&empty) {
+                    unsafe { c.GetData(q, Some((&raw mut empty).cast()), size_of::<T>() as u32, 0) }.unwrap();
+                }
+                empty
+            }
+            let d = read(c, &self.disjoint, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default(), |d| d.Frequency > 0);
+            let [from, to] = [&self.from, &self.to].map(|q| read(c, q, 0u64, |t| *t > 0));
+            let nothing = D3D11_QUERY_DATA_PIPELINE_STATISTICS { VSInvocations: u64::MAX, ..Default::default() };
+            let work = read(c, &self.work, nothing, |w| w.VSInvocations < u64::MAX);
+            self.clock = d.Frequency;
+            if !d.Disjoint.as_bool() {
+                self.ms += (to - from) as f64 * 1000.0 / d.Frequency as f64;
+            }
+            self.shaded += work.PSInvocations;
+        }
     }
 }
 

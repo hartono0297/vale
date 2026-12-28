@@ -1520,8 +1520,57 @@ mod tests {
         }
     }
 
-    /// The 3D stories at 200% in both looks, the slot's head included: 20
-    /// moments a second over the whole story. Run it as `mascot3d_speed`.
+    #[test]
+    fn a_story_without_its_far_sides_looks_the_same() {
+        use super::figures::{pictures, shotlist};
+        use crate::config::Style;
+        use crate::ui::play::state::Beat;
+        use crate::ui::play::stories::{Stage as Scene, shot};
+        use crate::ui::play::{testing::shape, trigger::Story};
+        if !hardware() {
+            return;
+        }
+        let s = shape(Style::Notch, 190.0, 34.0);
+        let face = crate::ui::geometry::Rect { x: s.x, y: s.y, w: s.w, h: s.h };
+        for (story, times) in [
+            (Story::PelukPulau, [3.2, 4.25, 5.3]),
+            (Story::Bungee, [1.2, 3.0, 5.6]),
+            (Story::PenasaranJam, [3.2, 4.2, 5.2]),
+            (Story::SyalEkor, [3.1, 4.0, 5.5]),
+            (Story::PianoEkor, [2.5, 3.6, 4.7]),
+        ] {
+            for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
+                drawn(&Request { look, expr: Expr::Idle, pose: Pose::default(), unit_px: 52.0, frac: (0.0, 0.0), stage: None });
+                for t in times {
+                    let beat = Beat { spread: 1.0, alpha: 1.0, t, cut_at: None };
+                    let now = shot(story, &Scene::idle(Style::Notch, s, beat, look, true));
+                    let list = shotlist(&pictures(&now.parts, face, 2.0), look, 2.0);
+                    let [(near, few), (both, many)] = [false, true].map(|both_sides| {
+                        ENGINE.with_borrow_mut(|e| {
+                            let card = e.gpu.as_mut().expect("a card");
+                            (card.both_sides, card.meter) = (both_sides, Some(gpu::meter::Meter::new(card)));
+                        });
+                        let drawn = figures(&list).expect("ready");
+                        let shaded = ENGINE.with_borrow_mut(|e| {
+                            let card = e.gpu.as_mut().expect("a card");
+                            card.both_sides = false;
+                            card.meter.take().expect("a meter").shaded
+                        });
+                        (drawn, shaded)
+                    });
+                    assert!(few < many * 9 / 10, "{story:?} {style:?} {t}: {few} of {many} pixels shaded");
+                    for (a, b) in near.iter().zip(&both) {
+                        let off = a.bgra.iter().zip(&b.bgra).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+                        assert_eq!(off, 0, "{story:?} {style:?} {t}: {off} of {} differ", a.bgra.len());
+                    }
+                }
+            }
+        }
+    }
+
+    /// The 3D stories at 100% and 200% in both looks, the slot's head included:
+    /// 20 moments a second over the whole story. Run it as `mascot3d_speed`.
     #[test]
     #[ignore = "measures; run alone in release"]
     fn mascot3d_story_speed() {
@@ -1535,27 +1584,29 @@ mod tests {
         }
         let s = shape(Style::Notch, 190.0, 34.0);
         let face = crate::ui::geometry::Rect { x: s.x, y: s.y, w: s.w, h: s.h };
-        println!("{:<13} {:<10} {:>7} {:>7} {:>7}", "story", "look", "median", "p95", "most");
+        println!("{:<13} {:<10} {:>5} {:>7} {:>7} {:>7}   {:>7} {:>7} {:>9}", "story", "look", "scale", "median", "p95", "most", "on card", "p95", "shaded");
+        let mut clock = 0;
         for story in ALL.into_iter().filter(|s| ready_in(*s, MascotLook::BuluAsli)) {
-            for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+            for (style, scale) in [MascotLook::BuluAsli, MascotLook::LampuTidur].into_iter().flat_map(|l| [(l, 1.0f32), (l, 2.0)]) {
                 let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
                 let start = Instant::now();
-                let mut took = Vec::new();
+                let (mut took, mut card, mut shaded) = (Vec::new(), Vec::new(), Vec::new());
                 for i in 0..(story.secs() * 40.0) as u32 {
                     // Twice over: the first pass also makes the targets.
                     let t = i as f32 / 20.0 % story.secs();
                     let beat = Play::start(story, start).beat(start + Duration::from_secs_f32(t));
                     let now = shot(story, &Scene::idle(Style::Notch, s, beat, look, true));
-                    let cuts = pictures(&now.parts, face, 2.0);
-                    let list = shotlist(&cuts, look, 2.0);
+                    let cuts = pictures(&now.parts, face, scale);
+                    let list = shotlist(&cuts, look, scale);
                     let m = match now.slot {
                         Slot::App => Some(MascotShot::REST),
                         Slot::Story(m) => Some(m).filter(|m| m.alpha > 0.0),
                         Slot::Empty => None,
                     };
-                    let head = m.map(|m| Request { look, expr: m.expr, pose: m.pose(Pose::default()), unit_px: 52.0, frac: (0.0, 0.0), stage: None });
+                    let head = m.map(|m| Request { look, expr: m.expr, pose: m.pose(Pose::default()), unit_px: 26.0 * scale, frac: (0.0, 0.0), stage: None });
                     if i == 0 {
-                        head.iter().for_each(|h| drop(drawn(h)));
+                        drawn(&Request { look, expr: Expr::Idle, pose: Pose::default(), unit_px: 26.0 * scale, frac: (0.0, 0.0), stage: None });
+                        ENGINE.with_borrow_mut(|e| e.gpu.iter_mut().for_each(|g| g.meter = Some(gpu::meter::Meter::new(g))));
                     }
                     let from = Instant::now();
                     if !cuts.is_empty() {
@@ -1565,12 +1616,26 @@ mod tests {
                     if !cuts.is_empty() {
                         took.push(from.elapsed().as_secs_f64() * 1000.0);
                     }
+                    let (ms, pixels) = ENGINE.with_borrow_mut(|e| {
+                        let m = e.gpu.as_mut().and_then(|g| g.meter.as_mut()).expect("a card");
+                        clock = m.clock;
+                        (std::mem::take(&mut m.ms), std::mem::take(&mut m.shaded))
+                    });
+                    if !cuts.is_empty() {
+                        card.push(ms);
+                        shaded.push(pixels as f64);
+                    }
                 }
-                took.sort_by(f64::total_cmp);
-                let at = |k: usize| took[k * (took.len() - 1) / 100];
-                println!("{:<13} {:<10} {:>7.2} {:>7.2} {:>7.2}", format!("{story:?}"), style.name(), at(50), at(95), at(100));
+                let at = |v: &mut Vec<f64>, k: usize| {
+                    v.sort_by(f64::total_cmp);
+                    v[k * (v.len() - 1) / 100]
+                };
+                let [a, b, c] = [50, 95, 100].map(|k| at(&mut took, k));
+                let (d, e, f) = (at(&mut card, 50), at(&mut card, 95), at(&mut shaded, 50) as u64);
+                println!("{:<13} {:<10} {:>4}% {a:>7.2} {b:>7.2} {c:>7.2}   {d:>7.2} {e:>7.2} {f:>9}", format!("{story:?}"), style.name(), scale * 100.0);
             }
         }
+        println!("the card counts {clock} ticks a second");
     }
 
     /// Prints the time from the scene to the pixels in memory. Run alone:

@@ -118,7 +118,13 @@ pub fn pictures(parts: &[Part], face: Rect, px_per_dip: f32) -> Vec<Cut<'_>> {
             Layer::Wrap(Some(r)) => c.rect = common(common(c.rect, face), r),
             _ => {}
         }
+        let end = c.rect.y + c.rect.h;
         c.rect = steady(common(c.rect, Rect { x: 0.0, y: 0.0, w: WINDOW_W, h: WINDOW_H }), px_per_dip);
+        // The room of a step goes above: just below the island's edge there
+        // may be limbs that do not show.
+        if matches!(c.layer, Layer::Dark | Layer::Wrap(_)) {
+            c.rect.y = (end * px_per_dip).ceil() / px_per_dip - c.rect.h;
+        }
     }
     out.retain(|c| c.rect.w > 0.0 && c.rect.h > 0.0);
     stack_arms(&mut out);
@@ -290,6 +296,25 @@ mod tests {
             part(Layer::Back, 1.0, paw(260.0)),
         ];
         assert_eq!(runs(&parts), [vec![0, 2], vec![1]]);
+    }
+
+    #[test]
+    fn a_picture_on_the_island_ends_at_its_edge() {
+        // The arms run just under the lip: what lies below it never shows.
+        let face = Rect { x: 180.0, y: 0.0, w: 260.0, h: 40.3 };
+        for layer in [Layer::Wrap(None), Layer::Dark] {
+            for y in [36.0, 44.0] {
+                let bounds = Rect { x: -16.0, y: -12.0, w: 32.0, h: 24.0 };
+                let items = vec![Draw::Solid { piece: Piece::CatPaw, bounds }];
+                let parts = [part(layer, 1.0, Draw::Group { at: (220.0, y), rot_deg: 0.0, scale: (1.0, 1.0), pivot: (0.0, 0.0), items })];
+                for scale in [1.0, 2.0] {
+                    let r = pictures(&parts, face, scale)[0].rect;
+                    let end = (r.y + r.h - 40.3) * scale;
+                    assert!((0.0..1.0).contains(&end), "{layer:?} at {scale}: {end} px below");
+                    assert_eq!((r.w % 16.0, r.h % 16.0), (0.0, 0.0), "{r:?}");
+                }
+            }
+        }
     }
 
     #[test]
