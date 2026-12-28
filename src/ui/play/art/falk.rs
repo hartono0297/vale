@@ -47,11 +47,11 @@ use crate::ui::robot::{GRID, Seg};
 
 type Pt = (f32, f32);
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn lerp2(a: Pt, b: Pt, t: f32) -> Pt {
+pub fn lerp2(a: Pt, b: Pt, t: f32) -> Pt {
     (lerp(a.0, b.0, t), lerp(a.1, b.1, t))
 }
 
@@ -107,7 +107,7 @@ pub const BELLY: u32 = 0xF8F0CE;
 pub const TAIL: u32 = 0xEFE3AA;
 pub const RIM: u32 = 0xDCC67F;
 const UNDER: u32 = 0xE2CE86;
-const PRIM: u32 = 0xF8F1D2;
+pub const PRIM: u32 = 0xF8F1D2;
 const PRIM2: u32 = 0xF4EAC2;
 const SEC: u32 = 0xF3E7B0;
 const SEC2: u32 = 0xF0E2A4;
@@ -192,6 +192,14 @@ pub fn plume(root: Pt, deg: f32, len: f32, w: f32) -> Vec<Seg> {
     ]
 }
 
+/// A wing's bones on `side`: the shoulder, the wrist where `now` puts it, and
+/// the hand's end as `before` had it.
+pub fn bones(side: i8, shoulder: Pt, now: WingPose, before: WingPose) -> (Pt, Pt, Pt) {
+    let m = |a: f32| if side > 0 { a } else { 180.0 - a };
+    let wr = toward(shoulder, m(now.arm), lerp(5.0, 10.5, now.ext));
+    (shoulder, wr, toward(wr, m(before.arm + before.hand), lerp(3.5, 8.5, before.ext)))
+}
+
 /// The mockup's `wing`: the wing on `side` (+1 right, -1 left) from
 /// `shoulder`, as `now` has it, its hand and primaries as `before` had it
 /// (a story passes its pose about 70 ms earlier, so the tip trails the arm).
@@ -201,10 +209,9 @@ pub fn plume(root: Pt, deg: f32, len: f32, w: f32) -> Vec<Seg> {
 /// as a tube.
 pub fn wing(side: i8, shoulder: Pt, now: WingPose, before: WingPose, coat: FalkColor) -> Vec<Draw> {
     let c = falk_coat(coat);
-    let (p, q, sh) = (now, before, shoulder);
+    let (p, q) = (now, before);
+    let (sh, wr, tip) = bones(side, shoulder, now, before);
     let m = |a: f32| if side > 0 { a } else { 180.0 - a };
-    let wr = toward(sh, m(p.arm), lerp(5.0, 10.5, p.ext));
-    let tip = toward(wr, m(q.arm + q.hand), lerp(3.5, 8.5, q.ext));
     // (root, heading, length, width)
     let prim: Vec<(Pt, f32, f32, f32)> = (0..5)
         .map(|j| {
@@ -258,7 +265,7 @@ pub fn wing(side: i8, shoulder: Pt, now: WingPose, before: WingPose, coat: FalkC
 }
 
 /// Where the right wing joins the body (the left mirrors it).
-const SHOULDER: Pt = (5.6, -15.5);
+pub const SHOULDER: Pt = (5.6, -15.5);
 /// Where the head's pivot (`HEAD_PIVOT`) sits, above the feet.
 const HEAD_AT: Pt = (0.0, -24.0);
 
@@ -305,7 +312,7 @@ pub fn solid(bird: Bird) -> Draw {
 
 /// The bird in `look`: flat pieces, or solid ones in a 3D look.
 pub fn bird_parts(pose: &BirdPose, look: CatLook) -> BirdParts {
-    let (plumes, torso, feet, wl, wr) = if look.style.is_3d() { solids(pose, look.falk) } else { flats(pose, look.falk) };
+    let (plumes, torso, feet, wl, wr) = if look.style.is_3d() { solids(pose) } else { flats(pose, look.falk) };
     let tail = Draw::Group { at: (0.0, -3.0), rot_deg: pose.tail_rot, scale: (1.0, 1.0), pivot: (0.0, -3.0), items: plumes };
     // The wings lie over the body's sides (front view), under the head
     // unless they wrap in front of it.
@@ -328,14 +335,14 @@ pub fn bird_parts(pose: &BirdPose, look: CatLook) -> BirdParts {
 /// The tail's plumes, the body, the feet, the left and the right wing.
 type Pieces = (Vec<Draw>, Vec<Draw>, Vec<Draw>, Vec<Draw>, Vec<Draw>);
 
-fn solids(pose: &BirdPose, coat: FalkColor) -> Pieces {
+fn solids(pose: &BirdPose) -> Pieces {
     let one = |bird| vec![solid(bird)];
     (
         one(Bird::Tail { spread: pose.tail_spread }),
         one(Bird::Body),
         one(Bird::Feet),
-        wing(-1, (-SHOULDER.0, SHOULDER.1), pose.wl, pose.wl_before, coat),
-        wing(1, SHOULDER, pose.wr, pose.wr_before, coat),
+        one(Bird::Wing { side: -1, now: pose.wl, before: pose.wl_before, front: pose.wl_front }),
+        one(Bird::Wing { side: 1, now: pose.wr, before: pose.wr_before, front: pose.wr_front }),
     )
 }
 
@@ -560,6 +567,31 @@ mod tests {
         // Open, it reaches far out past the body, and over the shoulder.
         let open = bounds(&wing(1, SH, WingPose::SPREAD, WingPose::SPREAD, FalkColor::Lutino));
         assert!(open.x + open.w > 30.0 && open.y < SH.1 - 4.0, "{open:?}");
+    }
+
+    #[test]
+    fn folded_and_spread_wings_match_the_flat_reach() {
+        use crate::ui::mascot3d::figures::falk;
+        let c = falk_coat(FalkColor::Lutino);
+        let between = WingPose::mix(WingPose::FOLD, WingPose::SPREAD, 0.6);
+        for pose in [WingPose::FOLD, WingPose::SPREAD, WingPose::CROSS, WingPose::LOW, WingPose::FLARE] {
+            for (side, before) in [(1i8, pose), (-1, pose), (1, between), (-1, between)] {
+                let sh = (SHOULDER.0 * f32::from(side), SHOULDER.1);
+                let d = wing(side, sh, pose, before, FalkColor::Lutino);
+                // The tip is the outermost primary's, painted first.
+                let (_, want) = root_tip(fills(&d, &[c.prim])[0]);
+                let all = falk::wing(side, pose, before, false);
+                let near = all.iter().map(|q| (q.tip[0] - want.0).hypot(q.tip[1] - want.1)).fold(f32::MAX, f32::min);
+                assert!(near < 2.0, "{pose:?} side {side}: the tip is {near} dip from {want:?}");
+                // And no feather reaches further than the flat wing does.
+                let b = bounds(&d);
+                for q in &all {
+                    let ([x, y, _], pad) = (q.tip, 2.0);
+                    let inside = x > b.x - pad && x < b.x + b.w + pad && y > b.y - pad && y < b.y + b.h + pad;
+                    assert!(inside, "{pose:?} side {side}: {:?} is outside {b:?}", q.tip);
+                }
+            }
+        }
     }
 
     #[test]

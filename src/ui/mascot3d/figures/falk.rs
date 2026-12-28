@@ -1,5 +1,6 @@
-//! The falk in its stories: the body with its feathers, the tail and the
-//! feet. The page has none of them.
+//! The falk in its stories: the body with its feathers, the tail, the feet
+//! and the two wings. The page has none of them; a wing lies on the flat
+//! one's bones (`art::falk::bones`), so it reaches where that one does.
 //!
 //! Places are the flat bird's: dip from between its feet, y down, and z
 //! toward the viewer.
@@ -13,13 +14,16 @@ use super::{FigureMesh, FigurePart};
 use crate::theme::MascotLook;
 use crate::ui::cat_style::CatLook;
 use crate::ui::geometry::Rect;
+use crate::ui::mascot::mix;
 use crate::ui::mascot3d::coat::{coat, linear};
 use crate::ui::mascot3d::scene::{Draw, Figure, Geo, Item, M4, PartCb, m4, mat};
 use crate::ui::mascot3d::shape::{Blade, MeshId, Sculpt, V3, add, blade, dot, ell, mul, norm, polygonize, rcone, scatter, smin, sstep, sub};
-use crate::ui::play::art::falk::{BELLY, FOOT, RIM, TAIL, tone, toward};
+use crate::ui::play::art::falk::{BELLY, FOOT, PRIM, RIM, SHOULDER, TAIL, WingPose, bones, lerp, lerp2, tone, toward};
 use crate::ui::play::trigger::Story;
 
 pub const READY: &[Story] = &[];
+
+type Pt = (f32, f32);
 
 /// One piece of the bird.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +32,8 @@ pub enum Bird {
     /// Its outer plumes `spread` degrees out.
     Tail { spread: f32 },
     Feet,
+    /// `front` wraps before the head.
+    Wing { side: i8, now: WingPose, before: WingPose, front: bool },
 }
 
 /// Dip per unit.
@@ -113,6 +119,76 @@ pub struct Quill {
     odd: bool,
 }
 
+/// How many feathers each row of a wing has, in `wing`'s order: the
+/// primaries, the hand's coverts, the secondaries, and the arm's coverts,
+/// each row shorter and over the one before.
+const ROWS: [usize; 6] = [7, 4, 6, 6, 6, 5];
+
+/// The body's roundness, which a wing lies on, and the open air beside it.
+fn drape((x, y): Pt) -> f32 {
+    let r2 = (x / 7.6).powi(2) + ((y + BODY_UP) / 9.6).powi(2);
+    let k = (1.0 - r2 / 1.5).max(0.0);
+    BODY_Z * UNIT + 6.5 * k / (k + 0.15).sqrt() * 1.15f32.sqrt()
+}
+
+/// A feather `len` long from `root` heading `deg`, `lift` over the body.
+fn laid(root: Pt, deg: f32, len: f32, wid: f32, lift: f32, light: f32, odd: bool) -> Quill {
+    let tip = toward(root, deg, len);
+    let at = |p: Pt| [p.0, p.1, drape(p) + lift];
+    let mid = lerp2(root, tip, 0.5);
+    const E: f32 = 0.25;
+    let slope = |dx: f32, dy: f32| (drape((mid.0 + dx, mid.1 + dy)) - drape((mid.0 - dx, mid.1 - dy))) / (2.0 * E);
+    // Up in the picture is up in space; an open feather leans back a little
+    // toward its tip, so its root catches the light.
+    let (sin, cos) = deg.to_radians().sin_cos();
+    let n = [-slope(E, 0.0) - 0.18 * cos, slope(0.0, E) + 0.18 * sin, 1.0].map(|v| f64::from(v.clamp(-1.2, 1.2)));
+    Quill { root: at(root), tip: at(tip), n: norm(n), wid, light, odd }
+}
+
+/// The feathers of one wing, row by row (`ROWS`), each row from the shoulder
+/// out: the hand and its primaries as `before` had them, as the flat wing's.
+pub fn wing(side: i8, now: WingPose, before: WingPose, front: bool) -> Vec<Quill> {
+    let (p, q) = (now, before);
+    let shoulder = (SHOULDER.0 * f32::from(side), SHOULDER.1);
+    let (sh, wr, tip) = bones(side, shoulder, now, before);
+    let m = |a: f32| if side > 0 { a } else { 180.0 - a };
+    // In front it clears the chin and the beak.
+    let over = if front { 7.0 } else { 0.0 };
+    // The bone is thick: the short coverts root ahead of it, away from where
+    // the long feathers point.
+    let ahead = |at: Pt, arm: f32, sweep: f32, by: f32| toward(at, m(arm - 90.0), by * sweep.to_radians().sin());
+    let mut out = Vec::with_capacity(ROWS.iter().sum());
+    let mut row = |n: usize, each: &dyn Fn(f32) -> (Pt, f32, f32, f32, f32, f32)| {
+        for i in 0..ROWS[n] {
+            let u = i as f32 / (ROWS[n] - 1) as f32;
+            let (root, deg, len, wid, lift, light) = each(u);
+            out.push(laid(root, m(deg), len, wid, over + lift, light, i % 2 == 1));
+        }
+    };
+    let hand = q.arm + q.hand;
+    row(0, &|u| {
+        let deg = hand + q.sweep * (1.0 - u * 0.86 * q.fan);
+        (lerp2(wr, tip, u * 0.85), deg, lerp(10.5, 13.6, u), lerp(5.4, 4.6, u), 0.7 - 0.6 * u, 1.0)
+    });
+    row(1, &|u| {
+        let deg = hand + q.sweep * (0.95 - u * 0.75 * q.fan);
+        (ahead(lerp2(wr, tip, u * 0.9), hand, q.sweep, 1.2), deg, lerp(6.0, 5.6, u), 4.4, 1.9 - 0.4 * u, 0.4)
+    });
+    row(2, &|u| {
+        (lerp2(sh, wr, 0.18 + 0.82 * u), p.arm + p.sweep + (u - 0.5) * 9.0 * p.fan, 9.0, 5.2, 1.5 - 0.5 * u, 0.7)
+    });
+    row(3, &|u| (lerp2(sh, wr, 0.05 + u), p.arm + p.sweep * 0.9, 6.4, 5.0, 2.3 - 0.4 * u, 0.25));
+    row(4, &|u| {
+        let root = ahead(lerp2(sh, wr, u), p.arm, p.sweep, lerp(1.8, 1.2, u));
+        (root, p.arm + p.sweep * 0.85, 5.0, 4.6, 2.9 - 0.4 * u, 0.5)
+    });
+    row(5, &|u| {
+        let root = ahead(lerp2(sh, wr, 0.9 * u), p.arm, p.sweep, lerp(3.4, 2.2, u));
+        (root, p.arm + p.sweep * 0.8, 3.9, 4.2, 3.4 - 0.4 * u, 0.75)
+    });
+    out
+}
+
 /// The tail's three plumes, the middle one over the others.
 pub fn tail(spread: f32) -> Vec<Quill> {
     let plume = |a: f32, len: f32, lift: f32| {
@@ -143,6 +219,7 @@ impl Bird {
         match self {
             Bird::Body | Bird::Feet => Vec::new(),
             Bird::Tail { spread } => tail(spread),
+            Bird::Wing { side, now, before, front } => wing(side, now, before, front),
         }
     }
 
@@ -192,6 +269,7 @@ impl Bird {
                 }
             }
             Bird::Tail { .. } => tones(tone(ink, RIM), tone(ink, TAIL)),
+            Bird::Wing { .. } => tones(mix(tone(ink, RIM), 0, 0.1), tone(ink, PRIM)),
         }
         fig.quills = self.quills().iter().map(Quill::blade).collect();
         if !fig.quills.is_empty() {
@@ -238,6 +316,64 @@ impl Quill {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const POSES: [(&str, WingPose); 5] = [
+        ("FOLD", WingPose::FOLD),
+        ("SPREAD", WingPose::SPREAD),
+        ("CROSS", WingPose::CROSS),
+        ("LOW", WingPose::LOW),
+        ("FLARE", WingPose::FLARE),
+    ];
+
+    /// Where row `n` starts in `wing`'s list.
+    fn first(n: usize) -> usize {
+        ROWS[..n].iter().sum()
+    }
+
+    #[test]
+    fn a_wing_never_turns_inside_out() {
+        for (a, from) in POSES {
+            for (b, to) in POSES {
+                for i in 0..=20 {
+                    let pose = WingPose::mix(from, to, i as f32 / 20.0);
+                    for (side, front) in [(1, false), (-1, false), (1, true), (-1, true)] {
+                        let case = format!("{a} to {b}, step {i}, side {side}, front {front}");
+                        let all = wing(side, pose, pose, front);
+                        assert_eq!(all.len(), ROWS.iter().sum::<usize>(), "{case}");
+                        let shoulder = (SHOULDER.0 * f32::from(side), SHOULDER.1);
+                        let (sh, wr, tip) = bones(side, shoulder, pose, pose);
+                        for (n, count) in ROWS.into_iter().enumerate() {
+                            // Out along the bone the row roots on.
+                            let (from, to) = if n < 2 { (wr, tip) } else { (sh, wr) };
+                            let far = |q: &Quill| (q.root[0] - from.0) * (to.0 - from.0) + (q.root[1] - from.1) * (to.1 - from.1);
+                            let row = &all[first(n)..first(n) + count];
+                            assert!(row.windows(2).all(|w| far(&w[0]) < far(&w[1])), "{case}: row {n} is out of order");
+                            assert!(row.iter().all(|q| q.n[2] > 0.3), "{case}: row {n} shows its back");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wing_lies_over_the_body() {
+        // The body's front at a place, dip.
+        let front = |x: f32, y: f32| {
+            let d = BODY.d;
+            let at = |z: f32| BODY_IN.keep([x / UNIT, -(y + BODY_UP) / UNIT, z / UNIT]).map(f64::from);
+            (0..200).map(|i| 9.0 - i as f32 * 0.1).find(|z| d(at(*z)) < 0.0).map(|z| z + BODY_Z * UNIT)
+        };
+        for (name, pose, wraps) in [("FOLD", WingPose::FOLD, false), ("CROSS", WingPose::CROSS, true)] {
+            for q in wing(1, pose, pose, wraps) {
+                for p in [q.root, q.tip] {
+                    if let Some(z) = front(p[0], p[1]) {
+                        assert!(p[2] > z, "{name}: {p:?} is inside the body, whose front is at {z}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_body_is_as_large_as_the_flat_one() {
