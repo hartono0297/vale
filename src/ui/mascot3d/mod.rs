@@ -1501,6 +1501,118 @@ mod tests {
         }
     }
 
+    /// `p` on the island: each pixel's colour and alpha.
+    fn on_island(p: &Picture) -> Vec<(u32, u8)> {
+        use crate::ui::notch_colour::INK;
+        let blend = |px: &[u8]| {
+            let of = |i: usize| u32::from(px[i]) + (INK >> (8 * i) & 0xFF) * (255 - u32::from(px[3])) / 255;
+            (of(2).min(255) << 16 | of(1).min(255) << 8 | of(0).min(255), px[3])
+        };
+        p.bgra.chunks(4).map(blend).collect()
+    }
+
+    /// The share of `p`'s edge that stands out from the island at most `deep`
+    /// pixels away.
+    fn marked(p: &Picture, deep: i32) -> f32 {
+        use crate::ui::notch_colour::{INK, contrast};
+        let px = on_island(p);
+        let at = |x: i32, y: i32| ((0..p.w as i32).contains(&x) && (0..p.h as i32).contains(&y)).then(|| px[(y * p.w as i32 + x) as usize]);
+        let ink = |x: i32, y: i32| at(x, y).is_some_and(|(_, a)| a >= 128);
+        let (mut all, mut good) = (0, 0);
+        for (x, y) in (0..p.h as i32).flat_map(|y| (0..p.w as i32).map(move |x| (x, y))) {
+            if !ink(x, y) || [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|d| ink(x + d.0, y + d.1)) {
+                continue;
+            }
+            let mut near = (-deep..=deep).flat_map(|i| (-deep..=deep).map(move |j| (x + i, y + j)));
+            all += 1;
+            good += u32::from(near.any(|(x, y)| at(x, y).is_some_and(|(rgb, _)| contrast(rgb, INK) >= 3.0)));
+        }
+        good as f32 / all as f32
+    }
+
+    #[test]
+    fn a_black_cats_eyes_show_in_its_fur() {
+        use crate::theme::CatColor;
+        use crate::ui::notch_colour::contrast;
+        if !hardware() {
+            return;
+        }
+        let look = CatLook { color: CatColor::Black, ..notch().look };
+        for unit_px in [26.0, 52.0] {
+            for (expr, blink) in Expr::ALL.iter().flat_map(|e| [(*e, false), (*e, true)]) {
+                let p = drawn(&Request { look, expr, unit_px, pose: Pose { blink, ..Pose::default() }, ..notch() });
+                let px = on_island(&p);
+                let mut solid: Vec<u32> = px.iter().filter(|(_, a)| *a == 255).map(|(rgb, _)| *rgb).collect();
+                solid.sort_by(|a, b| contrast(*a, 0).total_cmp(&contrast(*b, 0)));
+                let fur = solid[solid.len() / 2];
+                // Not the pink nose.
+                let amber = |rgb: u32| (rgb >> 8 & 0xFF) > (rgb & 0xFF) + 20 && contrast(rgb, fur) >= 3.0;
+                let w = p.w as usize;
+                let columns: Vec<bool> = (0..w).map(|x| px.iter().skip(x).step_by(w).any(|(rgb, _)| amber(*rgb))).collect();
+                let eyes = columns.windows(2).filter(|c| !c[0] && c[1]).count();
+                assert_eq!(eyes, 2, "{expr:?}, blink {blink}, {unit_px} px on {fur:06X}: {columns:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_black_cat_shows_on_the_island() {
+        use crate::theme::CatColor;
+        use crate::ui::geometry::Rect;
+        use crate::ui::play::stories::MascotShot;
+        use scene::{Item, LimbKind, Piece, place};
+        if !hardware() {
+            return;
+        }
+        let look = CatLook { color: CatColor::Black, ..notch().look };
+        for unit_px in [26.0, 52.0] {
+            for expr in [Expr::Idle, Expr::Happy, Expr::Sleep] {
+                let share = marked(&drawn(&Request { look, expr, unit_px, ..notch() }), unit_px as i32 / 26);
+                assert!(share >= 0.9, "{expr:?} at {unit_px} px: {share}");
+            }
+        }
+        let path: Vec<(f32, f32)> = (0..30).map(|i| i as f32 / 29.0).map(|t| (12.0 + 40.0 * t, 38.0 - 26.0 * t * t)).collect();
+        let tail = Piece::Limb { width: vec![2.4; path.len()], path, kind: LimbKind::Tail { dk: 0.0, over: false } };
+        for (what, piece, y) in [
+            ("head", Piece::Head { shot: MascotShot::REST }, 25.0),
+            ("body", Piece::CatBody { dk: 0.0 }, 8.0),
+            ("paw", Piece::CatPaw, 22.0),
+            ("tail", tail, 0.0),
+        ] {
+            let world = if what == "tail" { scene::m4::ID } else { place((32.0, y), 0.0, (1.0, 1.0)) };
+            for (px_per_dip, half) in [(1.0, false), (2.0, true)] {
+                let pictures = vec![(Rect { x: 0.0, y: 0.0, w: 64.0, h: 44.0 }, vec![Item { piece: piece.clone(), world, alpha: 1.0 }])];
+                let p = told(&scene::Shotlist { pictures, look, px_per_dip, half });
+                let share = marked(&p[0], px_per_dip as i32);
+                assert!(share >= 0.9, "the {what} at {px_per_dip}: {share}");
+            }
+        }
+    }
+
+    /// Whatever a picture's last shape is, it is drawn and not the one before.
+    #[test]
+    fn a_picture_is_never_the_one_before() {
+        use crate::theme::CatColor;
+        use crate::ui::geometry::Rect;
+        use scene::{Item, LimbKind, Piece, place};
+        if !hardware() {
+            return;
+        }
+        let path: Vec<(f32, f32)> = (0..30).map(|i| (12.0 + i as f32, 10.0 + i as f32)).collect();
+        let tail = Piece::Limb { width: vec![4.0; path.len()], path, kind: LimbKind::Tail { dk: 0.0, over: false } };
+        for (what, piece, world) in [("body", Piece::CatBody { dk: 0.0 }, place((32.0, 8.0), 0.0, (1.0, 1.0))), ("tail", tail, scene::m4::ID)] {
+            for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                let of = |color: CatColor| {
+                    let look = CatLook { color, style, ..notch().look };
+                    let item = Item { piece: piece.clone(), world, alpha: 1.0 };
+                    let pictures = vec![(Rect { x: 0.0, y: 0.0, w: 64.0, h: 44.0 }, vec![item])];
+                    told(&scene::Shotlist { pictures, look, px_per_dip: 1.0, half: false }).remove(0).bgra
+                };
+                assert_ne!(of(CatColor::Terracotta), of(CatColor::Black), "the {what} in {style:?}");
+            }
+        }
+    }
+
     /// Every picture of the 3D stories holds what it shows: no ink on an edge
     /// that is not the window's, the island's or a clip's.
     #[test]
@@ -1513,7 +1625,9 @@ mod tests {
             return;
         }
         for story in crate::ui::play::trigger::ALL {
-            let look = CatLook { mascot: story.mascot(), style: MascotLook::BuluAsli, ..CatLook::default() };
+            // The Black cat is the widest: it has a rim.
+            let color = crate::theme::CatColor::Black;
+            let look = CatLook { mascot: story.mascot(), style: MascotLook::BuluAsli, color, ..CatLook::default() };
             if !ready_in(story, look.style) {
                 continue;
             }
