@@ -13430,7 +13430,8 @@ mod tests {
                         let px = story_frame(&mut r, story, look, (Style::Notch, 190.0, 34.0), beat, true, 1.0, 0x5B6470, crop);
                         px.map(|_| from.elapsed().as_secs_f64() * 1000.0)
                     };
-                    if i == 0 && once_ready(&mut paint).is_none() {
+                    // The flat look never gets the 3D shapes ready.
+                    if i == 0 && style.is_3d() && once_ready(&mut paint).is_none() {
                         return;
                     }
                     took.push(paint().expect("ready"));

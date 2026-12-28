@@ -136,7 +136,7 @@ fn stack_arms(cuts: &mut [Cut]) {
     }
     for item in cuts.iter_mut().flat_map(|c| &mut c.items) {
         if let Piece::Limb { path, .. } = &item.piece && let Some(i) = paths.iter().position(|p| p == path) {
-            item.world[14] = 0.1 * (i as f32 + 1.0 - paths.len() as f32);
+            item.world[14] = 0.15 * (i as f32 + 1.0 - paths.len() as f32);
         }
     }
 }
@@ -303,7 +303,93 @@ mod tests {
         };
         let parts = [of(Layer::Back, &low), of(Layer::Back, &high), of(Layer::Wrap(None), &low), of(Layer::Wrap(None), &high)];
         let depths: Vec<Vec<f32>> = cuts(&parts).iter().map(|c| c.items.iter().map(|i| i.world[14]).collect()).collect();
-        assert_eq!(depths, [[-0.1, 0.0], [-0.1, 0.0]]);
+        assert_eq!(depths, [[-0.15, 0.0], [-0.15, 0.0]]);
+    }
+
+    /// How far the tube of `path` turns between two rings of its mesh, in
+    /// degrees, at its sharpest where it is over a dip across, and where that is.
+    fn sharpest(path: &crate::ui::mascot3d::scene::Path) -> (f32, f32) {
+        // As `tailAt` and `tailFrame` in `common.hlsl` read the points.
+        let at = |s: f32| {
+            let x = s.clamp(0.0, 1.0) * 111.0;
+            let i = (x as usize).min(110);
+            std::array::from_fn::<f32, 4, _>(|c| path[i][c] + (path[i + 1][c] - path[i][c]) * (x - i as f32))
+        };
+        let heading = |s: f32| {
+            let (a, b) = (at(s - 0.012), at(s + 0.012));
+            (b[1] - a[1]).atan2(b[0] - a[0])
+        };
+        let ring = |k: usize| k as f32 / 110.0;
+        (0..110)
+            .filter(|k| at(ring(*k))[3] > 0.5 / 13.0)
+            .map(|k| {
+                let d = (heading(ring(k + 1)) - heading(ring(k))).to_degrees();
+                ((d + 540.0).rem_euclid(360.0) - 180.0).abs()
+            })
+            .enumerate()
+            .fold((0.0, 0.0), |best, (k, d)| if d > best.0 { (d, ring(k)) } else { best })
+    }
+
+    #[test]
+    fn a_limb_goes_round_its_bends() {
+        use crate::config::Style;
+        use crate::theme::MascotLook;
+        use crate::ui::mascot3d::{scene, shape::MeshId};
+        use crate::ui::play::stories::{Stage, ready_in, shot};
+        use crate::ui::play::{state::Beat, testing::shape, trigger::ALL};
+        let mut cut = Vec::new();
+        for story in ALL.into_iter().filter(|s| ready_in(*s, MascotLook::LampuTidur)) {
+            let look = CatLook { mascot: story.mascot(), style: MascotLook::LampuTidur, ..CatLook::default() };
+            for style in [Style::Notch, Style::Pill] {
+                let s = shape(style, 190.0, 34.0);
+                let mut worst = (0.0, 0.0, 0.0);
+                for i in 1..(story.secs() * 20.0) as u32 {
+                    let beat = Beat { spread: 1.0, alpha: 1.0, t: i as f32 / 20.0, cut_at: None };
+                    let parts = shot(story, &Stage::idle(style, s, beat, look, true)).parts;
+                    let all = pictures(&parts, Rect { x: s.x, y: s.y, w: s.w, h: s.h }, 2.0);
+                    let shots = scene::story(&shotlist(&all, look, 2.0));
+                    let limbs = shots.iter().flat_map(|s| &s.figures).filter(|f| f.draws.iter().any(|d| d.geo == scene::Geo::Mesh(MeshId::Limb)));
+                    for (turn, at) in limbs.map(|f| sharpest(&f.paths[0])) {
+                        if turn > worst.0 {
+                            worst = (turn, at, beat.t);
+                        }
+                    }
+                }
+                println!("{story:?} {style:?}: {:.0} degrees at {:.2} of its length, {:.2} s", worst.0, worst.1, worst.2);
+                if worst.0 > 60.0 {
+                    cut.push((story, style, worst));
+                }
+            }
+        }
+        assert!(cut.is_empty(), "sawn off where they turn: {cut:?}");
+    }
+
+    #[test]
+    fn a_bend_leaves_the_suckers_where_they_are() {
+        use crate::theme::MascotLook;
+        use crate::ui::mascot3d::{scene, shape::MeshId};
+        use crate::ui::play::art::octopus::arm;
+        let look = CatLook { mascot: Mascot::Octopus, style: MascotLook::LampuTidur, ..CatLook::default() };
+        // Right for 50, then back over itself for 40.
+        let line: Vec<(f32, f32)> = (0..=90).map(|i| (200.0 + if i < 50 { i as f32 } else { 100.0 - i as f32 }, 30.0)).collect();
+        let part = part(Layer::Back, 1.0, Draw::Group { at: (0.0, 0.0), rot_deg: 0.0, scale: (1.0, 1.0), pivot: (0.0, 0.0), items: arm(&line, look, 1, 1.0, 0.0) });
+        let shots = scene::story(&shotlist(&cuts(&[part]), look, 2.0));
+        let fig = &shots[0].figures[0];
+        let mut far = Vec::new();
+        for d in fig.draws.iter().filter(|d| d.geo == scene::Geo::Mesh(MeshId::Sucker)) {
+            for n in 0..d.instances {
+                let at = (d.part.suck[0] + d.part.suck[1] * n as f32) * 111.0;
+                let (a, b) = (fig.paths[0][at as usize], fig.paths[0][(at as usize + 1).min(111)]);
+                let x = (a[0] + (b[0] - a[0]) * at.fract()) * 13.0;
+                // The half of the mesh past the bend is the way back.
+                far.push(if at > 60.0 { x - 210.0 } else { 90.0 - (x - 200.0) });
+            }
+        }
+        far.sort_by(f32::total_cmp);
+        assert_eq!(far.len(), 38, "{far:?}");
+        for (n, d) in far.iter().enumerate() {
+            assert!((d - (1.5 + 2.3 * n as f32)).abs() < 0.35, "{n}: {d} of {far:?}");
+        }
     }
 
     #[test]

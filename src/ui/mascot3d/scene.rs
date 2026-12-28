@@ -916,25 +916,82 @@ const SUCKER_START: f32 = 1.5;
 const SUCKER_EVERY: f32 = 2.3;
 const SUCKER_END: f32 = 1.2;
 
-fn limb(fig: &mut Figure, look: CatLook, path: &[(f32, f32)], width: &[f32], kind: LimbKind, item: &Item) {
+/// A corner sharper than this (radians) gets a round end: a tube's rings flip
+/// over there, which leaves it sawn off.
+const CORNER: f32 = 0.6;
+/// How far along the mesh a corner of `turn` radians goes: a ring about every
+/// 22 degrees, and as many as `tailFrame` in `common.hlsl` looks over for the
+/// way a ring faces.
+fn bend(turn: f32) -> f32 {
+    turn.abs() / std::f32::consts::FRAC_PI_8 / 111.0 + 0.024
+}
+
+/// One straight stretch of a limb between its corners: where it starts and
+/// ends along the path in dip, and along the mesh from 0 to 1.
+struct Stretch {
+    dip: (f32, f32),
+    mesh: (f32, f32),
+}
+
+/// `path` as x, y and width, each corner made a turn on the spot too small to
+/// see, with where each point is along the mesh, and the stretches between
+/// the corners. A turn has rings of its own, so they go round it.
+fn rounded(path: &[(f32, f32)], width: &[f32]) -> (Vec<[f32; 3]>, Vec<f32>, Vec<Stretch>) {
+    const STEPS: usize = 12;
+    const STEP: f32 = 0.004;
+    let way = |i: usize| (path[i].0 - path[i - 1].0, path[i].1 - path[i - 1].1);
+    let turn = |i: usize| {
+        let ((ax, ay), (bx, by)) = (way(i), way((i + 1).min(path.len() - 1)));
+        Some((ax * by - ay * bx).atan2(ax * bx + ay * by)).filter(|t| t.abs() > CORNER)
+    };
+    let long: f32 = (1..path.len()).map(|i| way(i).0.hypot(way(i).1)).sum();
+    let turns: f32 = (1..path.len()).filter_map(turn).map(bend).sum();
+    // Dip to mesh along a stretch; the corners take the rest.
+    let k = (1.0 - turns).max(0.5) / long;
+    let mut points = vec![[path[0].0, path[0].1, width[0]]];
     let mut at = vec![0.0f32];
-    for p in path.windows(2) {
-        at.push(at[at.len() - 1] + (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1));
+    let (mut dip, mut mesh, mut start, mut stretches) = (0.0, 0.0, (0.0, 0.0), Vec::new());
+    for i in 1..path.len() {
+        let (dx, dy) = way(i);
+        dip += dx.hypot(dy);
+        mesh += dx.hypot(dy) * k;
+        let (mut x, mut y) = path[i];
+        points.push([x, y, width[i]]);
+        at.push(mesh);
+        let Some(turn) = turn(i) else { continue };
+        stretches.push(Stretch { dip: (start.0, dip), mesh: (start.1, mesh) });
+        for n in 0..STEPS {
+            let a = dy.atan2(dx) + turn * (n as f32 + 0.5) / STEPS as f32;
+            (x, y) = (x + STEP * a.cos(), y + STEP * a.sin());
+            mesh += bend(turn) / STEPS as f32;
+            points.push([x, y, width[i]]);
+            at.push(mesh);
+        }
+        start = (dip, mesh);
     }
-    let long = at[at.len() - 1];
-    if long <= 0.0 || width.len() != path.len() {
+    stretches.push(Stretch { dip: (start.0, dip), mesh: (start.1, mesh) });
+    (points, at, stretches)
+}
+
+fn limb(fig: &mut Figure, look: CatLook, path: &[(f32, f32)], width: &[f32], kind: LimbKind, item: &Item) {
+    if path.len() < 2 || width.len() != path.len() {
+        return;
+    }
+    let (path, at, stretches) = rounded(path, width);
+    let (long, mesh) = (stretches[stretches.len() - 1].dip.1, at[at.len() - 1]);
+    if long <= 0.0 {
         return;
     }
     let mut points = [[0f32; 4]; 112];
     let mut i = 0;
     for (k, out) in points.iter_mut().enumerate() {
         let s = k as f32 / 111.0;
-        while i + 2 < path.len() && at[i + 1] < s * long {
+        while i + 2 < path.len() && at[i + 1] < s * mesh {
             i += 1;
         }
-        let f = ((s * long - at[i]) / (at[i + 1] - at[i]).max(1e-6)).clamp(0.0, 1.0);
+        let f = ((s * mesh - at[i]) / (at[i + 1] - at[i]).max(1e-6)).clamp(0.0, 1.0);
         let mix = |a: f32, b: f32| a + (b - a) * f;
-        let (x, y) = (mix(path[i].0, path[i + 1].0), mix(path[i].1, path[i + 1].1));
+        let [x, y, w] = std::array::from_fn(|c| mix(path[i][c], path[i + 1][c]));
         // A curled tip lies over its own arm; a tail starts behind the body.
         let z = match kind {
             LimbKind::Tail { over: false, .. } => -0.22 + 0.1 * s,
@@ -942,7 +999,7 @@ fn limb(fig: &mut Figure, look: CatLook, path: &[(f32, f32)], width: &[f32], kin
             LimbKind::Arm { .. } => 0.12 * s * s,
         };
         let p = m4::point(&item.world, [x / UNIT, -y / UNIT, z]);
-        *out = [p[0], p[1], p[2], mix(width[i], width[i + 1]) / 2.0 / UNIT];
+        *out = [p[0], p[1], p[2], w / 2.0 / UNIT];
     }
     fig.paths.push(points);
     fig.cb.tail_l = long;
@@ -954,9 +1011,20 @@ fn limb(fig: &mut Figure, look: CatLook, path: &[(f32, f32)], width: &[f32], kin
     fig.draws.push(Draw { geo: Geo::Mesh(MeshId::Limb), part: base, instances: 1, path: Some(0), casts: true });
     if let LimbKind::Arm { side, flush } = kind {
         fig.cb.flush = flush;
-        let count = ((long - SUCKER_END - SUCKER_START) / SUCKER_EVERY).ceil().max(0.0);
-        let suck = [1.0 - SUCKER_START / long, -SUCKER_EVERY / long, f32::from(side) * 0.85, 0.62];
-        let part = PartCb { mat: mat::LIMB_SUCKERS, suck, ..base };
-        fig.draws.push(Draw { geo: Geo::Mesh(MeshId::Sucker), part, instances: count as u32, path: Some(0), casts: false });
+        // The suckers `n` with their place back from the tip in each stretch.
+        let end = (long - SUCKER_START) / SUCKER_EVERY;
+        let count = (end - SUCKER_END / SUCKER_EVERY).ceil().max(0.0);
+        for s in stretches {
+            let first = (end - s.dip.1 / SUCKER_EVERY).ceil().max(0.0);
+            let last = (end - s.dip.0 / SUCKER_EVERY).ceil().min(count);
+            if first >= last {
+                continue;
+            }
+            let k = (s.mesh.1 - s.mesh.0) / (s.dip.1 - s.dip.0) / mesh;
+            let from = s.mesh.1 / mesh - (s.dip.1 - (long - SUCKER_START - SUCKER_EVERY * first)) * k;
+            let suck = [from, -SUCKER_EVERY * k, f32::from(side) * 0.85, 0.62];
+            let part = PartCb { mat: mat::LIMB_SUCKERS, suck, ..base };
+            fig.draws.push(Draw { geo: Geo::Mesh(MeshId::Sucker), part, instances: (last - first) as u32, path: Some(0), casts: false });
+        }
     }
 }
