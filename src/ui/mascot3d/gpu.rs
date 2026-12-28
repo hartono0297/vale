@@ -444,8 +444,10 @@ impl Gpu {
                 let mesh = self.mesh(mesh)?;
                 self.meshes.insert(MeshId::Figure(f.part), mesh);
             }
-            let list = fixed(&self.device, &f.fur, D3D11_BIND_VERTEX_BUFFER)?;
-            self.figure_fur.insert(f.part, Blades { list, count: f.fur.len() as u32, quill });
+            if !f.fur.is_empty() {
+                let list = fixed(&self.device, &f.fur, D3D11_BIND_VERTEX_BUFFER)?;
+                self.figure_fur.insert(f.part, Blades { list, count: f.fur.len() as u32, quill });
+            }
         }
         Ok(())
     }

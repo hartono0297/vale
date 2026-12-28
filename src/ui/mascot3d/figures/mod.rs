@@ -9,9 +9,10 @@ mod octopus;
 
 use windows_numerics::Matrix3x2;
 
-use super::scene::{Item, M4, Piece, m4};
+use super::scene::{Item, LimbKind, M4, Piece, Shotlist, m4};
 use super::shape::{Blade, Mesh};
 use crate::theme::Mascot;
+use crate::ui::cat_style::CatLook;
 use crate::ui::geometry::{ROBOT_COMPACT, Rect, WINDOW_H, WINDOW_W};
 use crate::ui::play::stories::{Draw, HEAD_PIVOT, Layer, Part, PAINT_ORDER, group_matrix, head_matrix, path_box, union};
 use crate::ui::play::trigger::Story;
@@ -28,12 +29,15 @@ pub enum FigurePart {
     CatBody,
     /// Only fur: its tube is the shared limb.
     CatTail,
+    /// The octopus's head without the foot its sitting arms hide.
+    Mantle,
 }
 
 impl FigurePart {
     pub fn mascot(self) -> Mascot {
         match self {
             FigurePart::CatBody | FigurePart::CatTail => Mascot::Cat,
+            FigurePart::Mantle => Mascot::Octopus,
         }
     }
 }
@@ -50,6 +54,7 @@ pub struct FigureMesh {
 pub fn build(m: Mascot) -> Vec<FigureMesh> {
     match m {
         Mascot::Cat => cat::build(),
+        Mascot::Octopus => octopus::build(),
         _ => Vec::new(),
     }
 }
@@ -116,7 +121,35 @@ pub fn pictures(parts: &[Part], face: Rect, px_per_dip: f32) -> Vec<Cut<'_>> {
         c.rect = steady(common(c.rect, Rect { x: 0.0, y: 0.0, w: WINDOW_W, h: WINDOW_H }), px_per_dip);
     }
     out.retain(|c| c.rect.w > 0.0 && c.rect.h > 0.0);
+    stack_arms(&mut out);
     out
+}
+
+/// An arm painted later lies over the ones before it, as the flat ones do;
+/// one that shows behind the island and on it is at one depth in both.
+fn stack_arms(cuts: &mut [Cut]) {
+    let mut paths: Vec<Vec<(f32, f32)>> = Vec::new();
+    for item in cuts.iter().flat_map(|c| &c.items) {
+        if let Piece::Limb { path, kind: LimbKind::Arm { .. }, .. } = &item.piece && !paths.contains(path) {
+            paths.push(path.clone());
+        }
+    }
+    for item in cuts.iter_mut().flat_map(|c| &mut c.items) {
+        if let Piece::Limb { path, .. } = &item.piece && let Some(i) = paths.iter().position(|p| p == path) {
+            item.world[14] = 0.1 * (i as f32 + 1.0 - paths.len() as f32);
+        }
+    }
+}
+
+/// What the card draws for `cuts`.
+pub fn shotlist(cuts: &[Cut], look: CatLook, px_per_dip: f32) -> Shotlist {
+    Shotlist {
+        pictures: cuts.iter().map(|c| (c.rect, c.items.clone())).collect(),
+        look,
+        px_per_dip,
+        // One smoothing for the whole story, whatever a moment covers.
+        half: px_per_dip > 1.5,
+    }
 }
 
 /// `draw` is the mascot's own: solid pieces and heads, nothing flat.
@@ -257,6 +290,20 @@ mod tests {
             part(Layer::Back, 1.0, paw(260.0)),
         ];
         assert_eq!(runs(&parts), [vec![0, 2], vec![1]]);
+    }
+
+    #[test]
+    fn a_later_arm_lies_over_the_ones_before() {
+        use crate::ui::play::art::octopus::arm;
+        let look = CatLook { mascot: Mascot::Octopus, style: crate::theme::MascotLook::BuluAsli, ..CatLook::default() };
+        let (low, high) = ([(200.0, 30.0), (260.0, 30.0)], [(230.0, 10.0), (230.0, 38.0)]);
+        let of = |layer, path: &[(f32, f32)]| {
+            let items = arm(path, look, 1, 1.0, 0.0);
+            part(layer, 1.0, Draw::Group { at: (0.0, 0.0), rot_deg: 0.0, scale: (1.0, 1.0), pivot: (0.0, 0.0), items })
+        };
+        let parts = [of(Layer::Back, &low), of(Layer::Back, &high), of(Layer::Wrap(None), &low), of(Layer::Wrap(None), &high)];
+        let depths: Vec<Vec<f32>> = cuts(&parts).iter().map(|c| c.items.iter().map(|i| i.world[14]).collect()).collect();
+        assert_eq!(depths, [[-0.1, 0.0], [-0.1, 0.0]]);
     }
 
     #[test]

@@ -69,7 +69,7 @@ use super::geometry::{
     rec_saved_regions, sticky_reminder_regions, toast_slot_parts, update_offer_regions,
 };
 use super::icons::{Icon, IconSet};
-use super::mascot3d::{self, figures, scene::Shotlist};
+use super::mascot3d::{self, figures};
 use super::motion::{StripFrame, Transit};
 use super::geometry::{
     NOTCH_H_MAX, ShapeKind, face_area, face_content_wearing, face_idle_layout, face_scale, glass_shoulder,
@@ -4293,14 +4293,7 @@ impl Renderer {
         if cuts.is_empty() {
             return Vec::new();
         }
-        let list = Shotlist {
-            pictures: cuts.iter().map(|c| (c.rect, c.items.clone())).collect(),
-            look,
-            px_per_dip: self.scale,
-            // One smoothing for the whole story, whatever a moment covers.
-            half: self.scale > 1.5,
-        };
-        let pictures = mascot3d::figures(&list).unwrap_or_default();
+        let pictures = mascot3d::figures(&figures::shotlist(&cuts, look, self.scale)).unwrap_or_default();
         cuts.into_iter().zip(pictures).map(|(cut, picture)| StoryPicture { cut, picture }).collect()
     }
 

@@ -482,7 +482,8 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
     };
     let mut put = |d: (Geo, PartCb, u32, Option<usize>, bool)| add(d.0, d.1, d.2, d.3, d.4);
 
-    put((Geo::Mesh(MeshId::Head(m)), base, 1, None, true));
+    let skull = if m == Mascot::Octopus && s.bare { MeshId::Figure(FigurePart::Mantle) } else { MeshId::Head(m) };
+    put((Geo::Mesh(skull), base, 1, None, true));
     if arms.is_some() {
         put((Geo::Mesh(MeshId::Arm), PartCb { mat: mat::ARMS, ..base }, if small { 6 } else { 8 }, arms, true));
         if !small {
