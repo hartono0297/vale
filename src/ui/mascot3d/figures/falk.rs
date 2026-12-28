@@ -21,7 +21,7 @@ use crate::ui::mascot3d::shape::{Blade, MeshId, Sculpt, V3, add, blade, dot, ell
 use crate::ui::play::art::falk::{BELLY, FOOT, PRIM, RIM, SHOULDER, TAIL, WingPose, bones, lerp, lerp2, tone, toward};
 use crate::ui::play::trigger::Story;
 
-pub const READY: &[Story] = &[Story::Kelelawar, Story::MalingAngka];
+pub const READY: &[Story] = &[Story::Kelelawar, Story::MalingAngka, Story::TerbangKeliling];
 
 type Pt = (f32, f32);
 
@@ -34,6 +34,8 @@ pub enum Bird {
     Feet,
     /// `front` wraps before the head.
     Wing { side: i8, now: WingPose, before: WingPose, front: bool },
+    /// One let go, its middle at the origin, pointing right.
+    Feather { light: bool },
 }
 
 /// Dip per unit.
@@ -201,6 +203,11 @@ pub fn tail(spread: f32) -> Vec<Quill> {
     vec![plume(-1.4, 18.0, 0.0), plume(1.4, 18.0, 0.0), plume(0.0, 19.5, 0.5)]
 }
 
+fn loose(light: bool) -> Vec<Quill> {
+    let light = if light { 1.0 } else { 0.7 };
+    vec![Quill { root: [-3.6, 0.0, 0.0], tip: [3.6, 0.0, 0.0], n: norm([0.0, 0.35, 1.0]), wid: 1.9, light, odd: false }]
+}
+
 /// The box the ink of `quills` stays in, dip.
 fn reach(quills: &[Quill]) -> Rect {
     let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
@@ -220,6 +227,7 @@ impl Bird {
             Bird::Body | Bird::Feet => Vec::new(),
             Bird::Tail { spread } => tail(spread),
             Bird::Wing { side, now, before, front } => wing(side, now, before, front),
+            Bird::Feather { light } => loose(light),
         }
     }
 
@@ -269,7 +277,7 @@ impl Bird {
                 }
             }
             Bird::Tail { .. } => tones(tone(ink, RIM), tone(ink, TAIL)),
-            Bird::Wing { .. } => tones(mix(tone(ink, RIM), 0, 0.1), tone(ink, PRIM)),
+            Bird::Wing { .. } | Bird::Feather { .. } => tones(mix(tone(ink, RIM), 0, 0.1), tone(ink, PRIM)),
         }
         fig.quills = self.quills().iter().map(Quill::blade).collect();
         if !fig.quills.is_empty() {

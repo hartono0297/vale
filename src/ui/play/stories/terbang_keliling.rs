@@ -12,7 +12,9 @@ use std::f32::consts::TAU;
 use super::{Draw, Ease, HEAD_PIVOT, Layer, MascotShot, Part, Shot, Slot, Stage, blinks, bump, kept, kf, lerp, ring};
 use crate::ui::geometry::{Rect, ShapeRect};
 use crate::ui::mascot::CrestPose;
-use crate::ui::play::art::falk::{BirdPose, WingPose, bird_at, bird_parts, falk_coat, plume};
+use crate::ui::cat_style::CatLook;
+use crate::ui::mascot3d::figures::falk::Bird;
+use crate::ui::play::art::falk::{BirdPose, WingPose, bird_at, bird_parts, falk_coat, plume, solid};
 use crate::ui::play::art::tube::{along, catmull_rom, measure};
 use crate::ui::play::state::spread_offsets;
 use crate::ui::play::trigger::Story;
@@ -308,19 +310,25 @@ fn chirp_marks(head: Pt) -> Draw {
 
 /// A feather let go at `from` at `p0`, drifting down, swaying and turning
 /// (the mockup's `drift`), and how much of it shows: 2.4 s, faded in over
-/// 0.1 s and out over the last 0.6.
-fn feather(t: f32, from: f32, p0: Pt, rgb: u32, rim: u32) -> Option<(Draw, f32)> {
+/// 0.1 s and out over the last 0.6. A `light` one is a primary, the other a
+/// secondary.
+fn feather(t: f32, from: f32, p0: Pt, light: bool, look: CatLook) -> Option<(Draw, f32)> {
     let d = t - from;
     if !(0.0..=2.4).contains(&d) {
         return None;
     }
     let sway = TAU * 0.85 * d;
     let at = (p0.0 + 6.0 * sway.sin() + 4.0 * d, p0.1 + 9.0 * d + 3.0 * d * d);
-    let items = vec![
-        Draw::Fill { path: plume((-3.2, 0.0), 0.0, 6.8, 3.2), rgb: rim },
-        Draw::Fill { path: plume((-3.0, 0.0), 0.0, 6.2, 2.4), rgb },
-        Draw::Stroke { path: vec![Seg::Move(-3.0, 0.0), Seg::Line(2.0, 0.0)], rgb: rim, width: 0.35 },
-    ];
+    let items = if look.style.is_3d() {
+        vec![solid(Bird::Feather { light })]
+    } else {
+        let c = falk_coat(look.falk);
+        vec![
+            Draw::Fill { path: plume((-3.2, 0.0), 0.0, 6.8, 3.2), rgb: c.rim },
+            Draw::Fill { path: plume((-3.0, 0.0), 0.0, 6.2, 2.4), rgb: if light { c.prim } else { c.sec } },
+            Draw::Stroke { path: vec![Seg::Move(-3.0, 0.0), Seg::Line(2.0, 0.0)], rgb: c.rim, width: 0.35 },
+        ]
+    };
     let draw = Draw::Group { at, rot_deg: 70.0 + 40.0 * (sway + 0.8).sin(), scale: (1.0, 1.0), pivot: (0.0, 0.0), items };
     Some((draw, clamp01((2.4 - d) / 0.6) * clamp01(d / 0.1)))
 }
@@ -355,14 +363,13 @@ pub fn shot(stage: &Stage) -> Shot {
     // The bird fades over the wind-down's first 0.6; an empty slot fades its
     // head back in from 0.4; a slot head already showing goes home from 0.6.
     let (fly, back, stay) = (kept(a, 0.0, 0.6), kept(a, 0.4, 1.0), kept(a, 0.6, 1.0));
-    let coat = falk_coat(look.falk);
     let fl = Flight::new(s, home);
     let mut front = Vec::new();
 
     // A feather from the loop and one from the landing flare, in front; the
     // second is gone before the end.
-    for (from, off, rgb) in [(2.8, (0.0, -6.0), coat.prim), (6.75, (6.0, 2.0), coat.sec)] {
-        if let Some((draw, op)) = feather(t, from, add(fl.at(from), off), rgb, coat.rim) {
+    for (from, off, light) in [(2.8, (0.0, -6.0), true), (6.75, (6.0, 2.0), false)] {
+        if let Some((draw, op)) = feather(t, from, add(fl.at(from), off), light, look) {
             let end = if from > 6.0 { clamp01((7.85 - t) / 0.4) } else { 1.0 };
             let alpha = op * end * fly;
             if alpha > 0.0 {
