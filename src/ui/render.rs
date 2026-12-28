@@ -12453,7 +12453,7 @@ mod tests {
                 let paint = |r: &mut Renderer, accessory: CatAccessory, falk: bool| {
                     let look = CatLook { mascot: Mascot::Falk, falk: color, accessory, ..CatLook::default() };
                     r.cat.set(look);
-                    let fig = bird_at((s.x + s.w + 60.0, s.y + s.h + 55.0), rot, 1.0, 1.0, vec![bird(&pose, color)]);
+                    let fig = bird_at((s.x + s.w + 60.0, s.y + s.h + 55.0), rot, 1.0, 1.0, vec![bird(&pose, look)]);
                     let b = fig.bounds();
                     let parts = if falk { vec![Part { layer: Layer::Back, draw: fig, alpha: 1.0 }] } else { Vec::new() };
                     let play = PlayFrame { parts, ..play_frame(0.0) };

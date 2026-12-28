@@ -402,7 +402,7 @@ pub fn shot(stage: &Stage) -> Shot {
     }
 
     if let Some(b) = bird.filter(|_| shown > 0.0) {
-        let parts = bird_parts(&b.pose, look.falk);
+        let parts = bird_parts(&b.pose, look);
         let mut body = vec![parts.tail];
         body.extend(parts.body);
         body.extend(parts.feet);
