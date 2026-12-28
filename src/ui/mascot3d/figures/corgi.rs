@@ -16,7 +16,7 @@ use crate::ui::mascot3d::shape::{
 use crate::ui::play::art::corgi::{BodyPose, RumpPose, joints};
 use crate::ui::play::trigger::Story;
 
-pub const READY: &[Story] = &[Story::Zoomies];
+pub const READY: &[Story] = &[Story::Zoomies, Story::AmbilAngka];
 
 /// A length of the flat grid in units.
 const fn g(v: f64) -> f64 {
