@@ -19,6 +19,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -138,6 +139,8 @@ const KEPT_BYTES: usize = 8 << 20;
 trait Maker {
     type Card: Card;
     fn start(&self, task: Task<Self::Card>) -> Receiver<Done<Self::Card>>;
+    /// Returns when every worker is done.
+    fn join(&self);
     fn now(&self) -> Instant;
 }
 
@@ -148,15 +151,16 @@ trait Card {
     fn draw(&mut self, shots: &[scene::Shot]) -> WinResult<Vec<Vec<u8>>>;
 }
 
-/// This PC.
-struct Pc;
+/// This PC, and the workers that may still be on its card.
+#[derive(Default)]
+struct Pc(RefCell<Vec<JoinHandle<()>>>);
 
 impl Maker for Pc {
     type Card = Gpu;
 
     fn start(&self, task: Task<Gpu>) -> Receiver<Done<Gpu>> {
         let (done, work) = channel();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let built = match task {
                 Task::Open(m) => opened(m).map(Built::Card),
                 Task::Shapes(m) => Ok(Built::Shapes(shape::build(m))),
@@ -171,7 +175,16 @@ impl Maker for Pc {
                 notify();
             }
         });
+        let mut workers = self.0.borrow_mut();
+        workers.retain(|w| !w.is_finished());
+        workers.push(worker);
         work
+    }
+
+    fn join(&self) {
+        for worker in self.0.take() {
+            let _ = worker.join();
+        }
     }
 
     fn now(&self) -> Instant {
@@ -274,8 +287,6 @@ struct Engine<M: Maker = Pc> {
     gpu: Option<M::Card>,
     /// The worker, and the mascot it is for.
     building: Option<(Mascot, Receiver<Done<M::Card>>)>,
-    /// The worker that closes the card before.
-    closing: Option<Receiver<Done<M::Card>>>,
     /// The mascot last asked for.
     asked: Option<Mascot>,
     /// Most recently used last.
@@ -285,7 +296,7 @@ struct Engine<M: Maker = Pc> {
 }
 
 thread_local! {
-    static ENGINE: RefCell<Engine> = RefCell::new(Engine::new(Pc));
+    static ENGINE: RefCell<Engine> = RefCell::new(Engine::new(Pc::default()));
 }
 
 /// The look and the mascot in the settings: at start and on every change. The
@@ -391,7 +402,6 @@ impl<M: Maker> Engine<M> {
             failed: 0,
             gpu: None,
             building: None,
-            closing: None,
             asked: None,
             kept: Vec::new(),
             #[cfg(test)]
@@ -401,7 +411,7 @@ impl<M: Maker> Engine<M> {
 
     fn free(&mut self) {
         if let Some(card) = self.gpu.take() {
-            self.closing = Some(self.maker.start(Task::Close(card)));
+            self.maker.start(Task::Close(card));
         }
         self.building = None;
         self.asked = None;
@@ -426,12 +436,9 @@ impl<M: Maker> Engine<M> {
 
     fn release(&mut self) {
         self.gpu = None;
-        let building = self.building.take().map(|(_, work)| work);
-        // A worker still on a card when the process ends could crash the exit.
-        for work in building.into_iter().chain(self.closing.take()) {
-            let _ = work.recv();
-        }
         self.free();
+        // A worker still on a card when the process ends could crash the exit.
+        self.maker.join();
     }
 
     fn choose(&mut self, look: MascotLook, mascot: Mascot, on: bool) {
@@ -757,6 +764,10 @@ mod tests {
             let (done, work) = channel();
             self.0.tasks.borrow_mut().push((task, done));
             work
+        }
+
+        fn join(&self) {
+            self.finish();
         }
 
         fn now(&self) -> Instant {
@@ -1392,6 +1403,16 @@ mod tests {
             assert_eq!(shot.ss, ss, "{side}");
             assert_eq!(shot.stage.unwrap().res, [(side * ss) as f32; 2], "{side}");
         }
+    }
+
+    #[test]
+    fn the_end_waits_for_every_worker() {
+        let (fake, mut e) = paper();
+        e.choose(BULU, Mascot::Cat, true);
+        assert!(e.picture(&of(BULU, Mascot::Cat)).is_none(), "a card is being opened");
+        e.choose(DATAR, Mascot::Cat, true);
+        e.release();
+        assert!(fake.0.tasks.borrow().is_empty(), "nobody wants the card, but a worker is on it");
     }
 
     #[test]
