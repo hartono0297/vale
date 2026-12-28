@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::theme::{Mascot, MascotLook, MascotPlay};
+use crate::ui::mascot3d::Status;
 use crate::ui::play::stories::ready_in;
 
 /// An automatic story only plays once the owner has been idle this long: any
@@ -136,6 +137,12 @@ pub fn pool(mascot: Mascot, clock_on: bool, style: MascotLook) -> Vec<Story> {
 /// `pool` is not empty, without building it (read on every frame of a play).
 pub fn has_ready(mascot: Mascot, clock_on: bool, style: MascotLook) -> bool {
     ALL.into_iter().any(|s| playable(s, mascot, clock_on, style))
+}
+
+/// Whether a story can be drawn: in a 3D look none starts before the mascot
+/// is there. One already `playing` goes on.
+pub fn drawable(style: MascotLook, status: Status, playing: bool) -> bool {
+    !style.is_3d() || playing || status == Status::Ready
 }
 
 /// Never returns `last`, unless it is the pool's only story. `roll` is a
@@ -295,6 +302,19 @@ mod tests {
         }
         assert!(has_ready(Mascot::Falk, true, MascotLook::Datar));
         assert!(has_ready(Mascot::Corgi, false, MascotLook::Datar));
+    }
+
+    #[test]
+    fn it_waits_for_ready() {
+        for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+            for status in [Status::Off, Status::Preparing, Status::Unsupported] {
+                assert!(!drawable(style, status, false), "{style:?} {status:?}");
+                // One that runs is not ended by it.
+                assert!(drawable(style, status, true), "{style:?} {status:?}");
+            }
+            assert!(drawable(style, Status::Ready, false), "{style:?}");
+        }
+        assert!(drawable(MascotLook::Datar, Status::Off, false));
     }
 
     #[test]
