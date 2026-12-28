@@ -8,6 +8,7 @@
 
 mod accessory;
 pub mod coat;
+pub mod figures;
 mod gpu;
 pub mod pose;
 pub mod scene;
@@ -763,7 +764,7 @@ mod tests {
                         let card = Built::Card(Sheet(self.clone(), vec![m]));
                         (m, if self.0.broken.get() { Err(windows::core::Error::empty()) } else { Ok(card) })
                     }
-                    Task::Shapes(m) => (m, Ok(Built::Shapes(MascotMesh { mascot: m, head: empty(), fur: Vec::new(), extra: Vec::new() }))),
+                    Task::Shapes(m) => (m, Ok(Built::Shapes(MascotMesh { mascot: m, head: empty(), fur: Vec::new(), extra: Vec::new(), figure: Vec::new() }))),
                     Task::Tidy(Sheet(fake, _), m) => (m, Ok(Built::Card(Sheet(fake, vec![m])))),
                     Task::Close(_) => return None,
                 };
@@ -1434,6 +1435,53 @@ mod tests {
         }
     }
 
+    /// Every picture of the 3D stories holds what it shows: no ink on an edge
+    /// that is not the window's, the island's or a clip's.
+    #[test]
+    fn a_storys_pictures_cut_nothing_off() {
+        use crate::config::Style;
+        use crate::ui::geometry::{Rect, WINDOW_H, WINDOW_W};
+        use crate::ui::play::state::Beat;
+        use crate::ui::play::stories::{Layer, Stage as At, ready_in, shot};
+        if !hardware() {
+            return;
+        }
+        for story in crate::ui::play::trigger::ALL {
+            let look = CatLook { mascot: story.mascot(), style: MascotLook::BuluAsli, ..CatLook::default() };
+            if !ready_in(story, look.style) {
+                continue;
+            }
+            for i in 1..24 {
+                let t = story.secs() * i as f32 / 24.0;
+                let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
+                let st = At::idle(Style::Notch, s, Beat { spread: 1.0, alpha: 1.0, t, cut_at: None }, look, true);
+                let shot = shot(story, &st);
+                let face = Rect { x: s.x, y: s.y, w: s.w, h: s.h };
+                let cuts: Vec<_> = figures::pictures(&shot.parts, face, 1.0)
+                    .into_iter()
+                    .filter(|c| c.clip.is_none() && matches!(c.layer, Layer::Back | Layer::Inside | Layer::Front))
+                    .collect();
+                if cuts.is_empty() {
+                    continue;
+                }
+                let pictures = cuts.iter().map(|c| (c.rect, c.items.clone())).collect();
+                let drawn = told(&scene::Shotlist { pictures, look, px_per_dip: 1.0, half: true });
+                for (c, p) in cuts.iter().zip(&drawn) {
+                    let a = |x: u32, y: u32| p.bgra[((y * p.w + x) * 4 + 3) as usize];
+                    let edges = [
+                        (c.rect.x > 0.0, (0..p.h).map(|y| a(0, y)).max()),
+                        (c.rect.x + c.rect.w < WINDOW_W, (0..p.h).map(|y| a(p.w - 1, y)).max()),
+                        (c.rect.y > 0.0, (0..p.w).map(|x| a(x, 0)).max()),
+                        (c.rect.y + c.rect.h < WINDOW_H, (0..p.w).map(|x| a(x, p.h - 1)).max()),
+                    ];
+                    for (side, (open, most)) in edges.into_iter().enumerate() {
+                        assert!(!open || most < Some(40), "{story:?} t={t} side {side}: {most:?} in {:?}", c.rect);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_storys_large_targets_are_let_go_after_it() {
         if !hardware() {
@@ -1469,6 +1517,59 @@ mod tests {
             }
             let cell = ((210.0 * px_per_dip) as u32, (80.0 * px_per_dip) as u32);
             sheet(&format!("hug-{}.png", (px_per_dip * 100.0) as u32), 2, cell, &all);
+        }
+    }
+
+    /// The 3D stories at 200% in both looks, the slot's head included: 20
+    /// moments a second over the whole story. Run it as `mascot3d_speed`.
+    #[test]
+    #[ignore = "measures; run alone in release"]
+    fn mascot3d_story_speed() {
+        use super::figures::{pictures, shotlist};
+        use crate::config::Style;
+        use crate::ui::play::state::Play;
+        use crate::ui::play::stories::{MascotShot, Slot, Stage as Scene, ready_in, shot};
+        use crate::ui::play::{testing::shape, trigger::ALL};
+        if !hardware() {
+            return;
+        }
+        let s = shape(Style::Notch, 190.0, 34.0);
+        let face = crate::ui::geometry::Rect { x: s.x, y: s.y, w: s.w, h: s.h };
+        println!("{:<13} {:<10} {:>7} {:>7} {:>7}", "story", "look", "median", "p95", "most");
+        for story in ALL.into_iter().filter(|s| ready_in(*s, MascotLook::BuluAsli)) {
+            for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
+                let start = Instant::now();
+                let mut took = Vec::new();
+                for i in 0..(story.secs() * 40.0) as u32 {
+                    // Twice over: the first pass also makes the targets.
+                    let t = i as f32 / 20.0 % story.secs();
+                    let beat = Play::start(story, start).beat(start + Duration::from_secs_f32(t));
+                    let now = shot(story, &Scene::idle(Style::Notch, s, beat, look, true));
+                    let cuts = pictures(&now.parts, face, 2.0);
+                    let list = shotlist(&cuts, look, 2.0);
+                    let m = match now.slot {
+                        Slot::App => Some(MascotShot::REST),
+                        Slot::Story(m) => Some(m).filter(|m| m.alpha > 0.0),
+                        Slot::Empty => None,
+                    };
+                    let head = m.map(|m| Request { look, expr: m.expr, pose: m.pose(Pose::default()), unit_px: 52.0, frac: (0.0, 0.0), stage: None });
+                    if i == 0 {
+                        head.iter().for_each(|h| drop(drawn(h)));
+                    }
+                    let from = Instant::now();
+                    if !cuts.is_empty() {
+                        figures(&list).expect("ready");
+                    }
+                    head.iter().for_each(|h| drop(picture(h).expect("ready")));
+                    if !cuts.is_empty() {
+                        took.push(from.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+                took.sort_by(f64::total_cmp);
+                let at = |k: usize| took[k * (took.len() - 1) / 100];
+                println!("{:<13} {:<10} {:>7.2} {:>7.2} {:>7.2}", format!("{story:?}"), style.name(), at(50), at(95), at(100));
+            }
         }
     }
 

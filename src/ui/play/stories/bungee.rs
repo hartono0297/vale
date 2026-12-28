@@ -188,7 +188,7 @@ pub fn shot(stage: &Stage) -> Shot {
     // The tip holds the lip as the island moves.
     let m = rigid(style, s, &out.deform);
     let line = rope((lip.0 * m.M11 + lip.1 * m.M21 + m.M31, lip.0 * m.M12 + lip.1 * m.M22 + m.M32));
-    let hold = arm(&curl(&line, 3.2, 7.0, 10, 0.0), look.octopus, 1, rope_width(plen(&line) / ROPE), 0.0);
+    let hold = arm(&curl(&line, 3.2, 7.0, 10, 0.0), look, 1, rope_width(plen(&line) / ROPE), 0.0);
 
     // The free arms: streaming up behind a fall, tucked while it rises, wide
     // open for the ta-da.
@@ -205,7 +205,7 @@ pub fn shot(stage: &Stage) -> Shot {
             - o * tada * 62.0;
         let bend = -side * lerp(110.0, 30.0, up.clamp(0.0, 1.0)) - side * tada * 40.0;
         let line = chain(r.0, r.1, ang.to_radians(), lerp(13.0, 15.5, tada), 18, |q| (bend * q.powf(1.5) * 2.0).to_radians());
-        arms.extend(arm(&line, look.octopus, -side as i8, 0.95, 0.0));
+        arms.extend(arm(&line, look, -side as i8, 0.95, 0.0));
     }
 
     // The face in the app's own expressions: the mockup's round eyes are

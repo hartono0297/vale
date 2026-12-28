@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::{Interface, Result, s};
 
 use super::coat::TILE;
+use super::figures::FigurePart;
 use super::scene::{Figure, FigureCb, Geo, PartCb, Path, Shot, StageCb};
 use super::shape::{self, Blade, MascotMesh, Mesh, MeshId, Vertex};
 use crate::theme::Mascot;
@@ -131,6 +132,8 @@ pub struct Gpu {
     meshes: HashMap<MeshId, MeshBuf>,
     fur: HashMap<Mascot, Blades>,
     extra: HashMap<Mascot, Blades>,
+    /// The fur of the stories' bodies.
+    figure_fur: HashMap<FigurePart, Blades>,
     /// Most recently used last.
     targets: Vec<Targets>,
     /// Draws left until the driver is told to let go of dropped targets.
@@ -347,6 +350,7 @@ impl Gpu {
             meshes: HashMap::new(),
             fur: HashMap::new(),
             extra: HashMap::new(),
+            figure_fur: HashMap::new(),
             targets: Vec::new(),
             trim_in: 0,
             #[cfg(test)]
@@ -370,9 +374,14 @@ impl Gpu {
     /// driver keeps for them. Takes a moment: for a worker.
     pub fn keep_only(&mut self, m: Option<Mascot>) -> Result<()> {
         self.targets.clear();
-        self.meshes.retain(|id, _| !matches!(id, MeshId::Head(other) if Some(*other) != m));
+        self.meshes.retain(|id, _| match id {
+            MeshId::Head(other) => Some(*other) == m,
+            MeshId::Figure(part) => Some(part.mascot()) == m,
+            _ => true,
+        });
         self.fur.retain(|other, _| Some(*other) == m);
         self.extra.retain(|other, _| Some(*other) == m);
+        self.figure_fur.retain(|part, _| Some(part.mascot()) == m);
         self.trim()?;
         std::thread::sleep(LET_GO);
         self.trim()
@@ -428,6 +437,16 @@ impl Gpu {
                 let count = list.len() as u32;
                 let list = fixed(&self.device, list, D3D11_BIND_VERTEX_BUFFER)?;
                 into.insert(m.mascot, Blades { list, count, quill });
+            }
+        }
+        for f in &m.figure {
+            if let Some(mesh) = &f.mesh {
+                let mesh = self.mesh(mesh)?;
+                self.meshes.insert(MeshId::Figure(f.part), mesh);
+            }
+            if !f.fur.is_empty() {
+                let list = fixed(&self.device, &f.fur, D3D11_BIND_VERTEX_BUFFER)?;
+                self.figure_fur.insert(f.part, Blades { list, count: f.fur.len() as u32, quill });
             }
         }
         Ok(())
@@ -551,10 +570,15 @@ impl Gpu {
                     let vs = if shadow { &self.sh.mesh_depth } else { &self.sh.mesh.0 };
                     (m, (&self.suckers, size_of::<[f32; 4]>()), d.instances, &self.mesh_layout, vs, &self.sh.mesh.1)
                 }
-                Geo::Fur(m, _) | Geo::Extra(m) => {
-                    let from = if matches!(d.geo, Geo::Extra(_)) { &self.extra } else { &self.fur };
-                    let Some(b) = from.get(&m) else { continue };
-                    let count = if let Geo::Fur(_, share) = d.geo { b.count * share / 1000 } else { b.count };
+                Geo::Fur(..) | Geo::Extra(_) | Geo::FigureFur(..) => {
+                    let (blades, share) = match d.geo {
+                        Geo::Fur(m, share) => (self.fur.get(&m), share),
+                        Geo::Extra(m) => (self.extra.get(&m), 1000),
+                        Geo::FigureFur(part, share) => (self.figure_fur.get(&part), share),
+                        Geo::Mesh(_) => continue,
+                    };
+                    let Some(b) = blades else { continue };
+                    let count = b.count * share / 1000;
                     let vs = if shadow { &self.sh.blade_depth } else { &self.sh.blade.0 };
                     let strip = &self.strips[usize::from(b.quill)];
                     (strip, (&b.list, size_of::<Blade>()), count, &self.blade_layout, vs, &self.sh.blade.1)

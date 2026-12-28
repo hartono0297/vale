@@ -12,7 +12,7 @@ use std::f32::consts::{PI, TAU};
 use super::{Draw, Ease, Layer, MascotShot, Part, Shot, Slot, Stage, blinks, island_box, kept, kf, lerp, rim_pt, ring};
 use crate::config::Style;
 use crate::ui::geometry::{ROBOT_COMPACT, corner_radius};
-use crate::ui::play::art::cat::{CAT_SC, slim_tail, small_paw, tail};
+use crate::ui::play::art::cat::{CAT_SC, bitten_tail, slim_tail, small_paw, tail};
 use crate::ui::play::art::tube::{along, catmull_rom, curl, plen};
 use crate::ui::play::shape::{Deform, lip_dent, rigid};
 use crate::ui::play::trigger::Story;
@@ -173,7 +173,7 @@ pub fn shot(stage: &Stage) -> Shot {
         let toward = (lerp(b2.0, mouth.0, 0.7), lerp(b2.1, mouth.1, 0.7));
         let d = catmull_rom(&[(end(-8.0), bottom - 3.0), (end(0.0), bottom - 2.5), b2, toward, mouth], 8);
         let line = curl(&along(&d, plen(&d) * bite, 20), 1.5, 4.0, 8, 0.0);
-        out.parts.push(figure(Layer::Back, tail(&line, &slim_tail(0.42), look), play));
+        out.parts.push(figure(Layer::Back, bitten_tail(&line, &slim_tail(0.42), look), play));
     }
     out.parts.extend(paws);
     out
@@ -197,6 +197,26 @@ mod tests {
     crate::ui::play::stories::story_contract_tests!(Story::PetakUmpet, shot);
 
     const SIZES: [(f32, f32); 3] = crate::ui::play::stories::CONTRACT_SIZES;
+
+    #[test]
+    fn only_the_tail_in_its_mouth_is_over_its_face() {
+        use crate::theme::MascotLook;
+        use crate::ui::mascot3d::scene::{LimbKind, Piece};
+        let over = |t| {
+            let mut st = stage(Style::Notch, 190.0, 34.0, Beat { spread: 1.0, alpha: 1.0, t, cut_at: None }, true);
+            st.look.style = MascotLook::BuluAsli;
+            let parts = shot(&st).parts;
+            let tail = parts.iter().find_map(|p| match &p.draw {
+                Draw::Group { items, .. } => items.iter().find_map(|d| match d {
+                    Draw::Solid { piece: Piece::Limb { kind: LimbKind::Tail { over, .. }, .. }, .. } => Some(*over),
+                    _ => None,
+                }),
+                _ => None,
+            });
+            tail
+        };
+        assert_eq!([over(4.9), over(5.9), over(6.5)], [Some(false), Some(true), None]);
+    }
 
     /// The idle island `w` x `h` with the cat, the clock on or off.
     fn stage(style: Style, w: f32, h: f32, beat: Beat, clock: bool) -> Stage {

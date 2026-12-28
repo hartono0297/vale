@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::theme::{Mascot, MascotLook, MascotPlay};
+use crate::ui::mascot3d::Status;
 use crate::ui::play::stories::ready_in;
 
 /// An automatic story only plays once the owner has been idle this long: any
@@ -138,6 +139,12 @@ pub fn has_ready(mascot: Mascot, clock_on: bool, style: MascotLook) -> bool {
     ALL.into_iter().any(|s| playable(s, mascot, clock_on, style))
 }
 
+/// Whether a story can be drawn: in a 3D look none starts before the mascot
+/// is there. One already `playing` goes on.
+pub fn drawable(style: MascotLook, status: Status, playing: bool) -> bool {
+    !style.is_3d() || playing || status == Status::Ready
+}
+
 /// Never returns `last`, unless it is the pool's only story. `roll` is a
 /// random number from the caller, so the choice is deterministic in it. The
 /// pool is not empty: the gates keep a mascot without one from starting.
@@ -232,6 +239,7 @@ pub fn cooldown(preset: MascotPlay) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::mascot3d::figures;
 
     #[test]
     fn the_presence_window_is_fifteen_seconds_to_five_minutes() {
@@ -297,12 +305,26 @@ mod tests {
     }
 
     #[test]
-    fn no_story_is_ready_in_a_3d_look() {
+    fn it_waits_for_ready() {
+        for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+            for status in [Status::Off, Status::Preparing, Status::Unsupported] {
+                assert!(!drawable(style, status, false), "{style:?} {status:?}");
+                // One that runs is not ended by it.
+                assert!(drawable(style, status, true), "{style:?} {status:?}");
+            }
+            assert!(drawable(style, Status::Ready, false), "{style:?}");
+        }
+        assert!(drawable(MascotLook::Datar, Status::Off, false));
+    }
+
+    #[test]
+    fn a_3d_look_plays_only_the_stories_with_figures() {
         for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
             for &m in Mascot::ALL {
                 for clock_on in [true, false] {
-                    assert!(pool(m, clock_on, style).is_empty(), "{m:?} {style:?}");
-                    assert!(!has_ready(m, clock_on, style), "{m:?} {style:?}");
+                    let want: Vec<Story> = owned(m, clock_on).into_iter().filter(|s| figures::ready(*s)).collect();
+                    assert_eq!(pool(m, clock_on, style), want, "{m:?} {style:?}");
+                    assert_eq!(has_ready(m, clock_on, style), !want.is_empty(), "{m:?} {style:?}");
                 }
             }
         }

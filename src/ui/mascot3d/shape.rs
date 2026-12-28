@@ -7,6 +7,7 @@
 //! up, z toward the viewer. The origin is grid (32, 40).
 
 use super::accessory::{self, Worn};
+use super::figures::{self, FigureMesh, FigurePart};
 use crate::theme::Mascot;
 
 pub type V3 = [f64; 3];
@@ -46,12 +47,12 @@ pub fn sstep(a: f64, b: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn smin(a: f64, b: f64, k: f64) -> f64 {
+pub(super) fn smin(a: f64, b: f64, k: f64) -> f64 {
     let h = (k - (a - b).abs()).max(0.0) / k;
     a.min(b) - h * h * k * 0.25
 }
 
-fn smax(a: f64, b: f64, k: f64) -> f64 {
+pub(super) fn smax(a: f64, b: f64, k: f64) -> f64 {
     -smin(-a, -b, k)
 }
 
@@ -73,7 +74,7 @@ impl Rng {
 }
 
 /// An ellipsoid at `c` with radii `r`.
-fn ell(p: V3, c: V3, r: V3) -> f64 {
+pub(super) fn ell(p: V3, c: V3, r: V3) -> f64 {
     let q = sub(p, c);
     let k0 = len([q[0] / r[0], q[1] / r[1], q[2] / r[2]]);
     let k1 = len([q[0] / (r[0] * r[0]), q[1] / (r[1] * r[1]), q[2] / (r[2] * r[2])]);
@@ -81,7 +82,7 @@ fn ell(p: V3, c: V3, r: V3) -> f64 {
 }
 
 /// A cone from `a` (radius `r1`) to `b` (radius `r2`) with round ends.
-fn rcone(p: V3, a: V3, b: V3, r1: f64, r2: f64) -> f64 {
+pub(super) fn rcone(p: V3, a: V3, b: V3, r1: f64, r2: f64) -> f64 {
     let sign = |v: f64| if v == 0.0 { 0.0 } else { v.signum() };
     let ba = sub(b, a);
     let l2 = dot(ba, ba);
@@ -106,13 +107,13 @@ fn rcone(p: V3, a: V3, b: V3, r1: f64, r2: f64) -> f64 {
 /// One sculpted shape: its box, the distance to it, and what a point of it
 /// belongs to (left ear, right ear, inside of an ear, the folded flap).
 pub struct Sculpt {
-    lo: V3,
-    hi: V3,
+    pub lo: V3,
+    pub hi: V3,
     pub d: fn(V3) -> f64,
-    tag: fn(V3) -> [f64; 4],
+    pub tag: fn(V3) -> [f64; 4],
 }
 
-fn no_tag(_: V3) -> [f64; 4] {
+pub(super) fn no_tag(_: V3) -> [f64; 4] {
     [0.0; 4]
 }
 
@@ -284,6 +285,7 @@ pub struct Blade {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MeshId {
     Head(Mascot),
+    Figure(FigurePart),
     Beak,
     Nose,
     Paw,
@@ -331,6 +333,8 @@ pub struct MascotMesh {
     pub fur: Vec<Blade>,
     /// The falk's crest, the cat's whiskers.
     pub extra: Vec<Blade>,
+    /// Its body for the stories.
+    pub figure: Vec<FigureMesh>,
 }
 
 fn to32(v: V3) -> [f32; 3] {
@@ -342,7 +346,7 @@ fn to64(v: [f32; 3]) -> V3 {
 }
 
 /// Surface nets: one point per cell the surface passes, then joined.
-fn polygonize(sh: &Sculpt, cell: f64) -> Mesh {
+pub(super) fn polygonize(sh: &Sculpt, cell: f64) -> Mesh {
     let n = [0, 1, 2].map(|i| ((sh.hi[i] - sh.lo[i]) / cell).ceil() as usize + 1);
     let [nx, ny, nz] = n;
     let id = |i: usize, j: usize, k: usize| i + nx * (j + ny * k);
@@ -552,18 +556,18 @@ fn strip(seg: u32, ring: u32) -> Mesh {
 }
 
 /// A random point on a mesh.
-struct Spot {
-    p: V3,
-    n: V3,
-    tag: [f64; 4],
-    ao: f64,
-    r: f64,
-    r2: f64,
+pub(super) struct Spot {
+    pub p: V3,
+    pub n: V3,
+    pub tag: [f64; 4],
+    pub ao: f64,
+    pub r: f64,
+    pub r2: f64,
 }
 
 /// `count` points spread evenly over the mesh in a random order, so any
 /// prefix is even too; only those `keep` accepts.
-fn scatter(m: &Mesh, count: usize, seed: u32, keep: impl Fn(V3) -> bool) -> Vec<Spot> {
+pub(super) fn scatter(m: &Mesh, count: usize, seed: u32, keep: impl Fn(V3) -> bool) -> Vec<Spot> {
     let mut r = Rng::new(seed);
     let mut sum = 0.0;
     let cum: Vec<f32> = m
@@ -614,7 +618,7 @@ fn comb(p: V3, n: V3, c: V3, down: f64, up: f64) -> V3 {
     norm(sub(d, mul(n, dot(d, n))))
 }
 
-fn blade(s: &Spot, dir: V3, len: f64, wid: f64) -> Blade {
+pub(super) fn blade(s: &Spot, dir: V3, len: f64, wid: f64) -> Blade {
     Blade {
         pos: to32(s.p),
         nor: to32(s.n),
@@ -732,7 +736,7 @@ pub fn build(m: Mascot) -> MascotMesh {
         Mascot::Octopus => (Vec::new(), Vec::new()),
         Mascot::Corgi => (corgi_fur(&head), Vec::new()),
     };
-    MascotMesh { mascot: m, head, fur, extra }
+    MascotMesh { mascot: m, head, fur, extra, figure: figures::build(m) }
 }
 
 #[cfg(test)]

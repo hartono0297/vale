@@ -154,7 +154,7 @@ use crate::ui::play::gate::{Env, instant_stop, may_start, must_stop};
 use crate::ui::play::state::Play;
 use crate::ui::play::stories::{self, Stage};
 use crate::ui::play::trigger::{
-    HOUR_RETRY, HOUR_WINDOW, Moment, PRESENCE_MIN, Story, cooldown, has_ready, pick,
+    HOUR_RETRY, HOUR_WINDOW, Moment, PRESENCE_MIN, Story, cooldown, drawable, has_ready, pick,
     wait_for,
 };
 use crate::ui::settings_layout::{CardId, MonitorRow};
@@ -2687,7 +2687,8 @@ impl App {
             asleep,
             recording: hotkeys::any_recording(self.rec.active(), self.screen.recording()),
             clock_on: self.config.idle_clock,
-            has_story: has_ready(self.config.mascot, self.config.idle_clock, mascot3d::shown()),
+            has_story: has_ready(self.config.mascot, self.config.idle_clock, mascot3d::shown())
+                && drawable(mascot3d::shown(), mascot3d::status(), self.play.is_some()),
             working: self.typing_shape(now),
             mascot_changed: self
                 .play

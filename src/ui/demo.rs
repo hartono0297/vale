@@ -1221,6 +1221,7 @@ fn octopus_arms(style: Style, shape: ShapeRect, coat: OctopusColor) -> Vec<Part>
         let r = rim(style, shape, u);
         (r.x + r.nx * off, r.y + r.ny * off)
     };
+    let look = CatLook { mascot: Mascot::Octopus, octopus: coat, ..CatLook::default() };
     let mut parts = Vec::new();
     for (way, ang, wm, side) in [
         ([(0.68, -5.0), (0.78, 3.4), (0.86, 3.4), (0.92, 3.0), (0.95, 2.6)], 1.6, 1.0, 1),
@@ -1229,7 +1230,7 @@ fn octopus_arms(style: Style, shape: ShapeRect, coat: OctopusColor) -> Vec<Part>
         let way: Vec<_> = way.iter().map(|&(u, off)| hug(u, off)).collect();
         let d = catmull_rom(&way, 8);
         let path = curl(&along(&d, plen(&d), 30), ang, 9.0, 12, 0.0);
-        for draw in octopus::arm(&path, coat, side, wm, 0.0) {
+        for draw in octopus::arm(&path, look, side, wm, 0.0) {
             parts.push(Part { layer: Layer::Back, draw, alpha: 1.0 });
         }
     }
