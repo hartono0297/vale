@@ -191,7 +191,10 @@ pub fn shot(stage: &Stage) -> Shot {
     let face = MascotShot { expr, glance: (0.0, -0.4 * 2.2), blink: blinks(t, &[3.3]) > 0.25, flush, ..MascotShot::REST };
     let head = mantle(m, 2.0 * (TAU * 0.6 * t).sin(), k / msy.sqrt() * (1.0 + hug * 0.08), k * msy, &face);
     let below_top = vec![Seg::Move(0.0, s.y), Seg::Line(WINDOW_W, s.y), Seg::Line(WINDOW_W, WINDOW_H), Seg::Line(0.0, WINDOW_H), Seg::Close];
-    back.push(Part { layer: Layer::Back, draw: Draw::Clipped { clip: below_top, items: vec![head] }, alpha: play });
+    // Below the top edge a solid mantle needs no cut, so it is one picture
+    // with its arms.
+    let draw = if look.style.is_3d() && head.bounds().y >= s.y { head } else { Draw::Clipped { clip: below_top, items: vec![head] } };
+    back.push(Part { layer: Layer::Back, draw, alpha: play });
     out.parts.extend(back);
     out.parts.extend(wrap);
     out
@@ -214,6 +217,26 @@ mod tests {
 
     const SIZES: [(f32, f32); 3] = crate::ui::play::stories::CONTRACT_SIZES;
     const SECS: f32 = 7.8;
+
+    #[test]
+    fn its_mantle_and_arms_are_one_picture_behind() {
+        use crate::theme::MascotLook;
+        use crate::ui::geometry::Rect;
+        use crate::ui::mascot3d::figures::pictures;
+        for style in [Style::Notch, Style::Pill] {
+            for (w, h) in SIZES {
+                for t in [3.0, 3.7, 4.3, 5.0, 5.6] {
+                    let mut st = stage(style, w, h, Beat { spread: 1.0, alpha: 1.0, t, cut_at: None }, true);
+                    st.look.style = MascotLook::LampuTidur;
+                    let s = st.shape;
+                    let parts = shot(&st).parts;
+                    let all = pictures(&parts, Rect { x: s.x, y: s.y, w: s.w, h: s.h }, 2.0);
+                    let layers: Vec<Layer> = all.iter().map(|c| c.layer).collect();
+                    assert_eq!(layers, [Layer::Back, Layer::Wrap(None)], "{style:?} {w}x{h} t={t}");
+                }
+            }
+        }
+    }
 
     /// The idle island `w` x `h` with the octopus in `coat`, the clock on or off.
     fn stage_in(style: Style, w: f32, h: f32, beat: Beat, clock: bool, coat: OctopusColor) -> Stage {
