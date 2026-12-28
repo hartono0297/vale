@@ -5,7 +5,7 @@ use super::{FigureMesh, FigurePart};
 use crate::ui::mascot3d::shape::{Sculpt, V3, ell, no_tag, polygonize, smin};
 use crate::ui::play::trigger::Story;
 
-pub const READY: &[Story] = &[Story::Bungee];
+pub const READY: &[Story] = &[Story::Bungee, Story::PenasaranJam];
 
 const MANTLE: Sculpt = Sculpt { lo: [-0.80, -0.40, -0.76], hi: [0.80, 1.08, 0.76], d: mantle_d, tag: no_tag };
 
