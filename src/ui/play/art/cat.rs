@@ -171,7 +171,7 @@ fn figure(pose: &CatPose, look: CatLook) -> Vec<Draw> {
         // The mockup's `tl.puff || 1`.
         let style = slim_tail(if t.puff == 0.0 { 1.0 } else { t.puff });
         out.extend(if solid {
-            solid_limb(&p, &style, LimbKind::Tail { dk: pose.dk })
+            solid_limb(&p, &style, LimbKind::Tail { dk: pose.dk, over: false })
         } else {
             striped(&p, &style, c.fur, c.shade, rim)
         });
@@ -260,10 +260,19 @@ pub fn small_paw(look: CatLook) -> Draw {
 /// shade, the Black cat's rim round it. Never darkened by the island.
 pub fn tail(p: &[(f32, f32)], style: &LimbStyle, look: CatLook) -> Vec<Draw> {
     if look.style.is_3d() {
-        return solid_limb(p, style, LimbKind::Tail { dk: 0.0 });
+        return solid_limb(p, style, LimbKind::Tail { dk: 0.0, over: false });
     }
     let head = look.head_rgb();
     striped(p, style, head, tone(head, SHADE), look.rim())
+}
+
+/// `tail` with its tip in the cat's mouth: in a 3D look over the face, which
+/// hides one behind it.
+pub fn bitten_tail(p: &[(f32, f32)], style: &LimbStyle, look: CatLook) -> Vec<Draw> {
+    if look.style.is_3d() {
+        return solid_limb(p, style, LimbKind::Tail { dk: 0.0, over: true });
+    }
+    tail(p, style, look)
 }
 
 /// `style`'s tube about `p` in `fur`, its stripes and tip in `shade`, and

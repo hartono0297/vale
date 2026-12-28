@@ -12,7 +12,7 @@ use crate::ui::mascot3d::shape::{
 };
 use crate::ui::play::trigger::Story;
 
-pub const READY: &[Story] = &[Story::SyalEkor, Story::BantalAngka];
+pub const READY: &[Story] = &[Story::SyalEkor, Story::BantalAngka, Story::PetakUmpet];
 
 /// What it sits on: grid 86.
 const FLOOR: f64 = -1.4375;
@@ -99,7 +99,7 @@ pub fn tail(fig: &mut Figure, look: CatLook, item: &Item, long: f32) {
 /// The flat paw is 7.2 by 4.8 grid units.
 pub fn paw(fig: &mut Figure, look: CatLook, item: &Item) {
     let ink = coat(look);
-    let place = m4::mul(&item.world, &m4::s(0.5, 0.4, 0.5));
+    let place = m4::mul(&item.world, &m4::s(0.75, 0.6, 0.75));
     let part = PartCb { tint: linear(ink.c[0]), ..PartCb::of(mat::PAW, place, item.alpha) };
     fig.draws.push(Draw { geo: Geo::Mesh(MeshId::Paw), part, instances: 1, path: None, casts: true });
 }

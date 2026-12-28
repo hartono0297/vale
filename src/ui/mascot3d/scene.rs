@@ -754,8 +754,9 @@ pub enum Piece {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LimbKind {
-    /// The cat's tail, `dk` deep in the dark.
-    Tail { dk: f32 },
+    /// The cat's tail, `dk` deep in the dark, behind its body or `over` its
+    /// face.
+    Tail { dk: f32, over: bool },
     /// An octopus arm; its suckers are on `side` of the path.
     Arm { side: i8, flush: f32 },
 }
@@ -934,13 +935,17 @@ fn limb(fig: &mut Figure, look: CatLook, path: &[(f32, f32)], width: &[f32], kin
         let mix = |a: f32, b: f32| a + (b - a) * f;
         let (x, y) = (mix(path[i].0, path[i + 1].0), mix(path[i].1, path[i + 1].1));
         // A curled tip lies over its own arm; a tail starts behind the body.
-        let z = if matches!(kind, LimbKind::Tail { .. }) { -0.22 + 0.1 * s } else { 0.12 * s * s };
+        let z = match kind {
+            LimbKind::Tail { over: false, .. } => -0.22 + 0.1 * s,
+            LimbKind::Tail { over: true, .. } => 1.0,
+            LimbKind::Arm { .. } => 0.12 * s * s,
+        };
         let p = m4::point(&item.world, [x / UNIT, -y / UNIT, z]);
         *out = [p[0], p[1], p[2], mix(width[i], width[i + 1]) / 2.0 / UNIT];
     }
     fig.paths.push(points);
     fig.cb.tail_l = long;
-    if let LimbKind::Tail { dk } = kind {
+    if let LimbKind::Tail { dk, .. } = kind {
         darken(&mut fig.cb, look, dk);
         return figures::cat::tail(fig, look, item, long);
     }
