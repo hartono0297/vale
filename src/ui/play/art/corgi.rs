@@ -11,8 +11,11 @@
 
 use std::f32::consts::PI;
 
-use crate::ui::mascot::{CorgiInk, mix};
-use crate::ui::play::stories::{Draw, MascotShot, circle_segs};
+use crate::ui::cat_style::CatLook;
+use crate::ui::geometry::Rect;
+use crate::ui::mascot::{CorgiInk, corgi_ink, mix};
+use crate::ui::mascot3d::scene::Piece;
+use crate::ui::play::stories::{Draw, MascotShot, circle_segs, union};
 use crate::ui::robot::Seg;
 
 /// The island floor on the grid: the feet rest on it.
@@ -147,15 +150,20 @@ pub fn body_clip() -> Vec<Seg> {
 
 /// One leg from its hip `(x0, y0)`: thigh angle `a` (degrees from straight
 /// down, positive toward the rear), knee bend `b` (the shin folds back);
-/// 7.5 + 7.5 units, round ends, the sock on the last half of the shin.
-fn leg(x0: f32, y0: f32, a: f32, b: f32, col: u32, sock: u32) -> [Draw; 2] {
+/// 7.5 + 7.5 units: its hip, knee and foot.
+fn leg_joints(x0: f32, y0: f32, a: f32, b: f32) -> [(f32, f32); 3] {
     let (ra, rb) = (a.to_radians(), (a + b).to_radians());
     let knee = (x0 - 7.5 * ra.sin(), y0 + 7.5 * ra.cos());
     let foot = (knee.0 - 7.5 * rb.sin(), knee.1 + 7.5 * rb.cos());
+    [(x0, y0), knee, foot]
+}
+
+/// A flat leg: round ends, the sock on the last half of the shin.
+fn leg([hip, knee, foot]: [(f32, f32); 3], col: u32, sock: u32) -> [Draw; 2] {
     let mid = (knee.0 + (foot.0 - knee.0) * 0.5, knee.1 + (foot.1 - knee.1) * 0.5);
     [
         Draw::Stroke {
-            path: vec![Seg::Move(x0, y0), Seg::Line(knee.0, knee.1), Seg::Line(mid.0, mid.1)],
+            path: vec![Seg::Move(hip.0, hip.1), Seg::Line(knee.0, knee.1), Seg::Line(mid.0, mid.1)],
             rgb: col,
             width: 8.0,
         },
@@ -171,15 +179,23 @@ fn gait_of(p: &BodyPose, off: f32) -> (f32, f32) {
     (p.gait * a * q.sin(), p.gait * b * (-q.cos()).max(0.0))
 }
 
-/// The sheet's `body`: nine items, bottom first: the far rear leg (upper,
-/// sock), the far front leg (upper, sock), shaded; the torso `Group` (the
-/// rump with its wagging tail stub, the bean, the Merle patches and the
-/// whites cut to the body, tilted by the poses and breathing); the near
-/// rear leg and the near front leg (upper, sock).
-pub fn body(p: &BodyPose, ink: CorgiInk) -> Vec<Draw> {
+/// Where a pose puts the body, on the grid, for the flat one and the 3D one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Joints {
+    /// Hip, knee and foot of the far rear, far front, near rear and near
+    /// front leg.
+    pub legs: [[(f32, f32); 3]; 4],
+    /// The torso's drop (down positive) and its tilt about (8, 56), degrees.
+    pub lift: f32,
+    pub tilt_deg: f32,
+    /// How much taller a breath makes it, about y 62.
+    pub breath: f32,
+    /// The tail stub's turn about (-35, 46), degrees.
+    pub wag_deg: f32,
+}
+
+pub fn joints(p: &BodyPose) -> Joints {
     let r = rig(p);
-    let far = mix(ink.head, 0x000000, 0.2);
-    let far_sock = mix(ink.white, 0x000000, 0.12);
     let (nf, ff, nr, fr) = (gait_of(p, 0.0), gait_of(p, PI), gait_of(p, PI), gait_of(p, 0.0));
     let front_a = |a: f32| a - 80.0 * r.f_p - 42.0 * p.bow;
     let rear_a = |a: f32| a + 88.0 * r.r_p - 58.0 * p.sit;
@@ -188,10 +204,30 @@ pub fn body(p: &BodyPose, ink: CorgiInk) -> Vec<Draw> {
     // `FLOOR_Y`, about 10 units of leg under the belly.
     let y_f = 55.0 + r.bob + r.front_drop;
     let y_r = 55.0 + r.bob + r.rear_drop;
-    let ty = r.bob + (r.front_drop + r.rear_drop) / 2.0 - 3.0;
-    let breath = (1.0 - p.gait) * 0.012 * (p.t / 0.65).sin();
     let fast = 22.0 * (p.t / 0.085).sin();
-    let wag_deg = if p.wag { fast } else { 6.0 * (p.t / 0.4).sin() * (1.0 - p.gait) + fast * p.gait };
+    Joints {
+        legs: [
+            leg_joints(-15.0, y_r, rear_a(fr.0), rear_b(fr.1)),
+            leg_joints(33.0, y_f, front_a(ff.0), ff.1 * (1.0 - r.f_p)),
+            leg_joints(-23.0, y_r, rear_a(nr.0), rear_b(nr.1)),
+            leg_joints(25.0, y_f, front_a(nf.0), nf.1 * (1.0 - r.f_p)),
+        ],
+        lift: r.bob + (r.front_drop + r.rear_drop) / 2.0 - 3.0,
+        tilt_deg: r.tilt_deg,
+        breath: (1.0 - p.gait) * 0.012 * (p.t / 0.65).sin(),
+        wag_deg: if p.wag { fast } else { 6.0 * (p.t / 0.4).sin() * (1.0 - p.gait) + fast * p.gait },
+    }
+}
+
+/// The sheet's `body`: nine items, bottom first: the far rear leg (upper,
+/// sock), the far front leg (upper, sock), shaded; the torso `Group` (the
+/// rump with its wagging tail stub, the bean, the Merle patches and the
+/// whites cut to the body, tilted by the poses and breathing); the near
+/// rear leg and the near front leg (upper, sock).
+pub fn body(p: &BodyPose, ink: CorgiInk) -> Vec<Draw> {
+    let j = joints(p);
+    let far = mix(ink.head, 0x000000, 0.2);
+    let far_sock = mix(ink.white, 0x000000, 0.12);
 
     let rump = Draw::Group {
         at: (-14.0, 60.0),
@@ -201,7 +237,7 @@ pub fn body(p: &BodyPose, ink: CorgiInk) -> Vec<Draw> {
         items: vec![
             Draw::Group {
                 at: (-35.0, 46.0),
-                rot_deg: wag_deg,
+                rot_deg: j.wag_deg,
                 scale: (1.0, 1.0),
                 pivot: (-35.0, 46.0),
                 items: vec![Draw::Ellipse { c: (-39.0, 43.5), r: (5.6, 4.6), rgb: ink.head }],
@@ -230,23 +266,23 @@ pub fn body(p: &BodyPose, ink: CorgiInk) -> Vec<Draw> {
         ],
     });
     let torso_group = Draw::Group {
-        at: (8.0, 56.0 + ty),
-        rot_deg: r.tilt_deg,
+        at: (8.0, 56.0 + j.lift),
+        rot_deg: j.tilt_deg,
         scale: (1.0, 1.0),
         pivot: (8.0, 56.0),
         items: vec![Draw::Group {
             at: (8.0, 62.0),
             rot_deg: 0.0,
-            scale: (1.0, 1.0 + breath),
+            scale: (1.0, 1.0 + j.breath),
             pivot: (8.0, 62.0),
             items: inner,
         }],
     };
 
-    let [far_rear, far_rear_sock] = leg(-15.0, y_r, rear_a(fr.0), rear_b(fr.1), far, far_sock);
-    let [far_front, far_front_sock] = leg(33.0, y_f, front_a(ff.0), ff.1 * (1.0 - r.f_p), far, far_sock);
-    let [near_rear, near_rear_sock] = leg(-23.0, y_r, rear_a(nr.0), rear_b(nr.1), ink.head, ink.white);
-    let [near_front, near_front_sock] = leg(25.0, y_f, front_a(nf.0), nf.1 * (1.0 - r.f_p), ink.head, ink.white);
+    let [far_rear, far_rear_sock] = leg(j.legs[0], far, far_sock);
+    let [far_front, far_front_sock] = leg(j.legs[1], far, far_sock);
+    let [near_rear, near_rear_sock] = leg(j.legs[2], ink.head, ink.white);
+    let [near_front, near_front_sock] = leg(j.legs[3], ink.head, ink.white);
     vec![
         far_rear,
         far_rear_sock,
@@ -302,21 +338,28 @@ pub fn mouth_point(f: &Figure) -> (f32, f32) {
 /// `GROW_PIVOT`; the head never turns or mirrors, only its look follows the
 /// facing, and its ears take the trot's swing on top of `head.ear_flap`.
 /// The body's own fade as it grows (`(2 grow).clamp(0, 1)`) is the
-/// caller's part alpha.
-pub fn figure_items(f: &Figure, ink: CorgiInk) -> (Draw, Draw) {
+/// caller's part alpha. In a 3D look the body turns behind the head in
+/// place of the mirroring.
+pub fn figure_items(f: &Figure, look: CatLook) -> (Draw, Draw) {
     let gs = grow_scale(f.grow);
-    let body = Draw::Group {
-        at: (32.0, 0.0),
-        rot_deg: 0.0,
-        scale: (f.face, 1.0),
-        pivot: (32.0, 0.0),
-        items: vec![Draw::Group {
-            at: GROW_PIVOT,
+    let flat = body(&f.pose, corgi_ink(look.corgi));
+    let body = if look.style.is_3d() {
+        let chin = (32.0 + (GROW_PIVOT.0 - 32.0) * f.face, GROW_PIVOT.1);
+        let ink = boxed(&flat);
+        // Mirrored about the head, and its depth as it turns.
+        let (a, b) = (32.0 + (ink.x - 32.0) * f.face, 32.0 + (ink.x + ink.w - 32.0) * f.face);
+        let deep = DEEP * (1.0 - f.face * f.face).max(0.0).sqrt();
+        let bounds = Rect { x: a.min(b) - deep, w: (b - a).abs() + 2.0 * deep, ..ink };
+        let items = vec![Draw::Solid { piece: Piece::CorgiBody { pose: f.pose, face: f.face }, bounds }];
+        Draw::Group { at: chin, rot_deg: 0.0, scale: (gs, gs), pivot: chin, items }
+    } else {
+        Draw::Group {
+            at: (32.0, 0.0),
             rot_deg: 0.0,
-            scale: (gs, gs),
-            pivot: GROW_PIVOT,
-            items: body(&f.pose, ink),
-        }],
+            scale: (f.face, 1.0),
+            pivot: (32.0, 0.0),
+            items: vec![Draw::Group { at: GROW_PIVOT, rot_deg: 0.0, scale: (gs, gs), pivot: GROW_PIVOT, items: flat }],
+        }
     };
     let follow = head_follow(&f.pose);
     let head = Draw::Head {
@@ -328,6 +371,14 @@ pub fn figure_items(f: &Figure, ink: CorgiInk) -> (Draw, Draw) {
         },
     };
     (body, head)
+}
+
+/// Half the 3D body's thickness, grid units.
+const DEEP: f32 = 14.0;
+
+/// The box round all of `items`.
+fn boxed(items: &[Draw]) -> Rect {
+    items.iter().map(Draw::bounds).reduce(union).expect("a drawing")
 }
 
 /// The rump stuck in a hole (Pantat di lubang): `wig` (-1 to 1) wags the
@@ -362,8 +413,17 @@ fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<Seg> {
 /// down. In order: the left and the right hind leg (each a `Group` turning
 /// about its hip (x, 22): the leg a round-capped stroke, its sock an
 /// ellipse), the back, the two haunches, the Merle patches (Merle only),
-/// the whites, the tail stub's `Group` last.
-pub fn rump(p: &RumpPose, ink: CorgiInk) -> Vec<Draw> {
+/// the whites, the tail stub's `Group` last. In a 3D look all of it is one
+/// piece.
+pub fn rump(p: &RumpPose, look: CatLook) -> Vec<Draw> {
+    let flat = flat_rump(p, corgi_ink(look.corgi));
+    if look.style.is_3d() {
+        return vec![Draw::Solid { piece: Piece::CorgiRump { pose: *p }, bounds: boxed(&flat) }];
+    }
+    flat
+}
+
+fn flat_rump(p: &RumpPose, ink: CorgiInk) -> Vec<Draw> {
     let leg = |x: f32, angle: f32| Draw::Group {
         at: (x, 22.0),
         rot_deg: angle,
@@ -402,6 +462,10 @@ mod tests {
     use super::*;
     use crate::theme::CorgiColor;
     use crate::ui::mascot::{corgi_ink, mix};
+
+    fn wearing(corgi: CorgiColor) -> CatLook {
+        CatLook { corgi, ..CatLook::default() }
+    }
 
     fn close(a: f32, b: f32) {
         assert!((a - b).abs() < 1e-4, "{a} != {b}")
@@ -609,7 +673,7 @@ mod tests {
         assert_eq!(grow_scale(1.0), 1.0);
         assert!((grow_scale(0.5) - 1.016_25).abs() < 1e-5);
         assert!((0..=1000).all(|i| grow_scale(i as f32 / 1000.0) <= 1.035));
-        let (b, _) = figure_items(&fig(1.0, 0.0, BodyPose::STAND), corgi_ink(CorgiColor::Jeruk));
+        let (b, _) = figure_items(&fig(1.0, 0.0, BodyPose::STAND), wearing(CorgiColor::Jeruk));
         let Draw::Group { items, .. } = &b else { panic!() };
         assert!(matches!(items[0], Draw::Group { at, pivot, scale, .. } if at == GROW_PIVOT && pivot == GROW_PIVOT && (scale.0 - 0.35).abs() < 1e-5 && scale.0 == scale.1));
     }
@@ -617,7 +681,7 @@ mod tests {
     #[test]
     fn the_body_turns_under_a_front_facing_head() {
         for (face, x) in [(1.0, 36.0), (0.0, 32.0), (-1.0, 28.0), (-0.5, 30.0)] {
-            let (b, h) = figure_items(&fig(face, 1.0, BodyPose::STAND), corgi_ink(CorgiColor::Jeruk));
+            let (b, h) = figure_items(&fig(face, 1.0, BodyPose::STAND), wearing(CorgiColor::Jeruk));
             assert!(matches!(b, Draw::Group { at, pivot, scale, rot_deg, .. } if at == (32.0, 0.0) && pivot == (32.0, 0.0) && scale == (face, 1.0) && rot_deg == 0.0), "{face}");
             let Draw::Head { at, shot } = h else { panic!() };
             assert!((at.0 - x).abs() < 1e-5 && (at.1 - 40.0).abs() < 1e-5, "{face}: {at:?}");
@@ -631,7 +695,7 @@ mod tests {
     fn the_head_follows_the_trot_and_its_ears_swing() {
         let p = BodyPose { phase: std::f32::consts::FRAC_PI_2, gait: 1.0, speed: 1.0, ..BodyPose::STAND };
         let f = fig(1.0, 1.0, p);
-        let (_, h) = figure_items(&f, corgi_ink(CorgiColor::Jeruk));
+        let (_, h) = figure_items(&f, wearing(CorgiColor::Jeruk));
         let Draw::Head { at, shot } = h else { panic!() };
         assert!((at.1 - (40.0 - 0.504_586)).abs() < 1e-4, "{at:?}");
         assert!((shot.ear_flap - (5.0 - 3.894_183)).abs() < 1e-4, "{}", shot.ear_flap);
@@ -653,7 +717,7 @@ mod tests {
 
     #[test]
     fn the_hind_legs_paddle_in_turns() {
-        let ink = corgi_ink(CorgiColor::Jeruk);
+        let ink = wearing(CorgiColor::Jeruk);
         let r = rump(&RumpPose { paddle: std::f32::consts::FRAC_PI_2, ..RumpPose::default() }, ink);
         assert!((leg_of(&r[0]).0 - 34.0).abs() < 1e-4 && (leg_of(&r[1]).0 + 34.0).abs() < 1e-4);
         let r = rump(&RumpPose::default(), ink);
@@ -665,7 +729,7 @@ mod tests {
 
     #[test]
     fn a_kick_stretches_the_legs_by_five() {
-        let ink = corgi_ink(CorgiColor::Jeruk);
+        let ink = wearing(CorgiColor::Jeruk);
         let bottom = |k: f32| {
             let r = rump(&RumpPose { kick: k, ..RumpPose::default() }, ink);
             let (_, items) = leg_of(&r[0]);
@@ -678,7 +742,7 @@ mod tests {
 
     #[test]
     fn the_tail_stub_wags_with_the_wiggle() {
-        let ink = corgi_ink(CorgiColor::Jeruk);
+        let ink = wearing(CorgiColor::Jeruk);
         for (wig, rot, cy) in [(0.0, 0.0, 33.5), (1.0, 30.0, 35.0), (-0.5, -15.0, 34.25)] {
             let r = rump(&RumpPose { wig, ..RumpPose::default() }, ink);
             let Draw::Group { rot_deg, pivot, items, .. } = r.last().unwrap() else { panic!() };
@@ -692,7 +756,7 @@ mod tests {
         for c in CorgiColor::ALL.iter().copied() {
             let ink = corgi_ink(c);
             let mut rgb = Vec::new();
-            rump(&RumpPose::default(), ink).iter().for_each(|d| fills(d, &mut rgb));
+            rump(&RumpPose::default(), wearing(c)).iter().for_each(|d| fills(d, &mut rgb));
             assert!(rgb.contains(&ink.head) && rgb.contains(&ink.white), "{c:?}");
             assert_eq!(ink.patch.is_some_and(|p| rgb.contains(&p)), ink.patch.is_some(), "{c:?}");
         }

@@ -14,6 +14,7 @@ use crate::theme::{CatAccessory, Mascot, MascotLook};
 use crate::ui::cat_style::{CatLook, EYES_DARK};
 use crate::ui::geometry::Rect;
 use crate::ui::mascot::mix;
+use crate::ui::play::art::corgi::{BodyPose, RumpPose};
 use crate::ui::play::stories::MascotShot;
 use crate::ui::robot::{CREAM, Pose};
 
@@ -751,6 +752,11 @@ pub enum Piece {
     CatBody { dk: f32 },
     /// One small paw, its middle at the origin.
     CatPaw,
+    /// The corgi from the side without its head, on the head's own grid,
+    /// turned to `face` (1 right, -1 left) behind it.
+    CorgiBody { pose: BodyPose, face: f32 },
+    /// Its rump from behind, the top of its back at the origin.
+    CorgiRump { pose: RumpPose },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -851,7 +857,32 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
         cb.key_p = std::array::from_fn(|i| KEY_AT[i] + at[i]);
         Figure { cb, paths: Vec::new(), draws: Vec::new() }
     };
+    // Seen straight on, as a limb is, so its paws are where the flat ones are.
+    let straight_on = || {
+        let depth = |z: f32| {
+            let p = m4::point(&lens, [0.0, 0.0, z - CAM[2]]);
+            p[2] / p[3]
+        };
+        let mut cb = figure_cb(list.look, &Pose3::REST, true);
+        cb.vp = m4::mul(
+            &m4::t(-middle[0] / hw, -middle[1] / hh, depth(0.0)),
+            &m4::s(1.0 / hw, 1.0 / hh, (depth(0.3) - depth(-0.3)) / 0.6),
+        );
+        cb.cam = [middle[0], middle[1], 60.0];
+        cb.key_p = std::array::from_fn(|i| key[i] as f32 * 60.0 + [middle[0], middle[1], 0.0][i]);
+        Figure { cb, paths: Vec::new(), draws: Vec::new() }
+    };
     let mut fig = match &item.piece {
+        Piece::CorgiBody { pose, face } => {
+            let mut fig = straight_on();
+            figures::corgi::body(&mut fig, list.look, item, pose, *face);
+            fig
+        }
+        Piece::CorgiRump { pose } => {
+            let mut fig = straight_on();
+            figures::corgi::rump(&mut fig, list.look, item, pose);
+            fig
+        }
         Piece::CatBody { dk } => {
             let mut fig = in_front(&Pose3::REST);
             darken(&mut fig.cb, list.look, *dk);

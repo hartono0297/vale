@@ -341,7 +341,7 @@ use super::render::{
 };
 use super::play::shape::{Deform, Dent};
 use super::play::state::{Beat, spread_offsets};
-use super::mascot::{CrestPose, corgi_ink};
+use super::mascot::CrestPose;
 use super::play::art::cat::{CatPose, Paw, Tail, cat_at};
 use super::play::art::corgi::{BodyPose, Figure, figure_items};
 use super::play::art::falk::{BirdPose, WingPose, bird, bird_at, bird_parts};
@@ -1400,7 +1400,7 @@ fn demo_play(
             let beat = Beat { spread: 0.0, ..beat };
             let u = ROBOT_COMPACT / GRID;
             let f = Figure { face: 1.0, grow: 1.0, pose: BodyPose::STAND, head_dy: 0.0, head: MascotShot::REST };
-            let (body, head) = figure_items(&f, corgi_ink(cat.corgi));
+            let (body, head) = figure_items(&f, cat);
             // Standing on the screen beside the island's right end, below its lip.
             let at = (shape.x + shape.w + 20.0, shape.y + shape.h + 6.0);
             let mut shot = stories::Shot::rest(style, shape);
