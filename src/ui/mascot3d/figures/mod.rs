@@ -3,7 +3,7 @@
 //! frame's parts become pictures.
 
 pub mod cat;
-mod corgi;
+pub mod corgi;
 mod falk;
 mod octopus;
 
@@ -31,6 +31,15 @@ pub enum FigurePart {
     CatTail,
     /// The octopus's head without the foot its sitting arms hide.
     Mantle,
+    /// The corgi from the side: its barrel, its hips, its tail stub, and the
+    /// upper and the lower half every leg has.
+    CorgiTorso,
+    CorgiHips,
+    CorgiTail,
+    CorgiLeg,
+    CorgiFoot,
+    /// Its rump from behind.
+    CorgiSeat,
 }
 
 impl FigurePart {
@@ -38,6 +47,9 @@ impl FigurePart {
         match self {
             FigurePart::CatBody | FigurePart::CatTail => Mascot::Cat,
             FigurePart::Mantle => Mascot::Octopus,
+            FigurePart::CorgiTorso | FigurePart::CorgiHips | FigurePart::CorgiTail | FigurePart::CorgiLeg | FigurePart::CorgiFoot | FigurePart::CorgiSeat => {
+                Mascot::Corgi
+            }
         }
     }
 }
@@ -55,6 +67,7 @@ pub fn build(m: Mascot) -> Vec<FigureMesh> {
     match m {
         Mascot::Cat => cat::build(),
         Mascot::Octopus => octopus::build(),
+        Mascot::Corgi => corgi::build(),
         _ => Vec::new(),
     }
 }
@@ -174,7 +187,7 @@ fn add(draw: &Draw, m: &Matrix3x2, unit: f32, out: &mut Vec<Item>) {
             put(Piece::Limb { path, width: width.iter().map(|w| w * size).collect(), kind: *kind }, m4::ID);
         }
         Draw::Solid { piece, .. } => {
-            let at = if *piece == Piece::CatPaw { (0.0, 0.0) } else { HEAD_PIVOT };
+            let at = if matches!(piece, Piece::CatPaw | Piece::CorgiRump { .. }) { (0.0, 0.0) } else { HEAD_PIVOT };
             put(piece.clone(), on_grid(m, at, unit));
         }
         Draw::Group { at, rot_deg, scale, pivot, items } => {

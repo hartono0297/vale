@@ -71,7 +71,7 @@ const SHARE: f32 = 120.0;
 const FULLER: (f32, f32) = (0.85, 2.2);
 
 /// Adds the skin `part` and, in the furry look, `fur` over it.
-fn furred(fig: &mut Figure, look: CatLook, mesh: MeshId, part: PartCb, fur: FigurePart, share: f32) {
+pub(super) fn furred(fig: &mut Figure, look: CatLook, mesh: MeshId, part: PartCb, fur: FigurePart, share: f32) {
     let furry = look.style == MascotLook::BuluAsli;
     let path = (part.mat == mat::TAIL).then_some(0);
     let skin = PartCb { fur: f32::from(u8::from(furry)), ..part };
