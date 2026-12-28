@@ -30,7 +30,7 @@ const SWEEP: (f32, f32) = (4.62, 5.05);
 /// The last note, too hard: it knocks the minute's last digit over.
 const LAST: f32 = 5.6;
 /// The lit lip and edge, the mockup's `#F6D04A`.
-const LIGHT: u32 = 0xF6D04A;
+pub(crate) const LIGHT: u32 = 0xF6D04A;
 
 /// How far into the sweep's press the tail and the digits are. The mockup
 /// switches it on and off at once; here it eases over 60 ms each way, so

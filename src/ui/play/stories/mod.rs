@@ -938,7 +938,7 @@ pub(crate) fn same_timeline(flat: &Shot, solid: &Shot) -> Result<(), String> {
 
 /// The colours a 3D story's flat signs have.
 #[cfg(test)]
-const STILL_FLAT: [u32; 1] = [crate::ui::robot::CREAM];
+const STILL_FLAT: [u32; 2] = [crate::ui::robot::CREAM, piano_ekor::LIGHT];
 
 /// The tests every story passes, in its tests module:
 /// `story_contract_tests!(Story::X, shot)`, `shot` the story's
