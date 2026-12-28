@@ -531,7 +531,8 @@ impl<M: Maker> Engine<M> {
         }
         // In place of a new picture: in a skipped frame, or without a card.
         let last = self.kept.iter().rev().find(|(k, _)| Key { pose: key.pose, frac, ..*k } == key).map(|(_, p)| p.clone());
-        if self.pace.skip && last.is_some() {
+        // Settings, painted between the island's frames, skips none.
+        if self.pace.skip && self.pace.frame.is_some() && last.is_some() {
             return last;
         }
         let drawn = if ready {
@@ -1170,6 +1171,21 @@ mod tests {
         let before = fake.0.drawn.borrow().len();
         frames(&fake, &mut e, 5, false, &mut turn);
         assert_eq!(fake.0.drawn.borrow().len() - before, 5);
+    }
+
+    #[test]
+    fn only_the_islands_own_frames_are_skipped() {
+        let (fake, mut e, _) = ready(BULU);
+        let mut turn = 0.0;
+        fake.0.draw.set(Duration::from_millis(12));
+        frames(&fake, &mut e, 60, true, &mut turn);
+        // Settings paints between two of them, one drawn and one skipped.
+        for look in [0.8, 0.9] {
+            frames(&fake, &mut e, 1, true, &mut turn);
+            let before = fake.0.drawn.borrow().len();
+            e.picture(&turned(BULU, look));
+            assert_eq!(fake.0.drawn.borrow().len() - before, 1);
+        }
     }
 
     /// `n` frames of a story, a picture each, beside the everyday mascot at rest.
