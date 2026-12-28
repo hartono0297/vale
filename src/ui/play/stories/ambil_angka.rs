@@ -11,7 +11,6 @@ use std::f32::consts::PI;
 
 use super::corgi_cast::{Cast, Lane, cast, lane, seg, walk};
 use super::{DIGIT_X, Draw, Ease, Layer, MascotShot, Part, Shot, Stage, blinks, bump, kept, kf, lerp, toward_rest};
-use crate::ui::mascot::corgi_ink;
 use crate::ui::play::art::corgi::{BodyPose, FLOOR_Y, Figure, HEAD_DX};
 use crate::ui::play::shape::rigid;
 use crate::ui::play::trigger::Story;
@@ -204,7 +203,7 @@ pub fn shot(stage: &Stage) -> Shot {
         head_dy: 0.0,
         head: face(t, look_x),
     };
-    let cue = cast(&mut out, &lane, &m, a, &Cast { show: show(t), x, lift: hop(t), fig }, corgi_ink(look.corgi));
+    let cue = cast(&mut out, &lane, &m, a, &Cast { show: show(t), x, lift: hop(t), fig }, look);
 
     let dk = kept(a, 0.0, 0.6);
     match digit(t, home, land, cue.mouth, cue.turn) {
@@ -222,6 +221,7 @@ mod tests {
     use crate::config::Style;
     use crate::theme::{CorgiColor, Mascot};
     use crate::ui::cat_style::CatLook;
+    use crate::ui::mascot::corgi_ink;
     use crate::ui::geometry::{IdleLayout, ROBOT_COMPACT, ShapeRect};
     use crate::ui::play::shape::is_rest;
     use crate::ui::play::state::Beat;
