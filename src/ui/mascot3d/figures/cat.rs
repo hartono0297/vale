@@ -12,7 +12,7 @@ use crate::ui::mascot3d::shape::{
 };
 use crate::ui::play::trigger::Story;
 
-pub const READY: &[Story] = &[];
+pub const READY: &[Story] = &[Story::SyalEkor];
 
 /// What it sits on: grid 86.
 const FLOOR: f64 = -1.4375;
