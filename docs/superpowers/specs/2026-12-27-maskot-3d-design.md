@@ -248,7 +248,9 @@ still misses, stop and ask the user. Never swap to flat.
 - **Remote Desktop with a hardware GPU** keeps 3D.
 - **A slower GPU:** when the 3D work of the last 30 animated frames averages
   over 10 ms, Vale goes one step down for the session: half smoothing, then
-  30 fps for the mascot.
+  30 fps for the mascot. A story has a count of its own: past the same limit
+  it uses half smoothing for the rest of that play, and the everyday mascot
+  stays as it was.
 
 ### Battery and motion settings
 

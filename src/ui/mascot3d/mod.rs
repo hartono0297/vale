@@ -212,13 +212,14 @@ impl Card for Gpu {
 }
 
 /// How well the graphics card keeps up. Two steps down, never up again: half
-/// smoothing, then a new picture of the mascot in every second frame only.
+/// smoothing, then a new picture of the mascot in every second frame only. A
+/// story has a count of its own, with the first step only.
 #[derive(Default)]
 struct Pace {
     steps: u8,
     /// What the last animated frames took to draw.
     took: VecDeque<Duration>,
-    /// The mascot's work in the frame being painted; `None` at rest.
+    /// The work in the frame being painted; `None` at rest.
     frame: Option<Duration>,
     skip: bool,
 }
@@ -232,7 +233,8 @@ impl Pace {
         self.skip = animated && self.steps == 2 && !self.skip;
     }
 
-    fn end(&mut self) {
+    /// Goes down `most` steps at most.
+    fn end(&mut self, most: u8) {
         // A frame that drew no new picture says nothing about the card.
         let Some(took) = self.frame.take().filter(|t| !t.is_zero()) else { return };
         self.took.push_back(took);
@@ -240,7 +242,7 @@ impl Pace {
             self.took.pop_front();
         }
         let sum: Duration = self.took.iter().sum();
-        if self.steps < 2 && self.took.len() == Self::FRAMES && sum > Self::LIMIT * Self::FRAMES as u32 {
+        if self.steps < most && self.took.len() == Self::FRAMES && sum > Self::LIMIT * Self::FRAMES as u32 {
             self.steps += 1;
             self.took.clear();
         }
@@ -261,6 +263,8 @@ struct Engine<M: Maker = Pc> {
     empty: bool,
     fade_from: Option<Instant>,
     pace: Pace,
+    /// The running story's own.
+    story_pace: Pace,
     unsupported: bool,
     /// Failures since the last picture.
     failed: u8,
@@ -325,6 +329,11 @@ pub fn end_frame() {
     ENGINE.with_borrow_mut(Engine::end_frame);
 }
 
+/// A story starts: how the one before was drawn says nothing about it.
+pub fn new_play() {
+    ENGINE.with_borrow_mut(Engine::new_play);
+}
+
 pub fn status() -> Status {
     ENGINE.with_borrow(Engine::status)
 }
@@ -367,6 +376,7 @@ impl<M: Maker> Engine<M> {
             empty: false,
             fade_from: None,
             pace: Pace::default(),
+            story_pace: Pace::default(),
             unsupported: false,
             failed: 0,
             gpu: None,
@@ -468,10 +478,16 @@ impl<M: Maker> Engine<M> {
 
     fn begin_frame(&mut self, animated: bool) {
         self.pace.begin(animated);
+        self.story_pace.begin(animated);
     }
 
     fn end_frame(&mut self) {
-        self.pace.end();
+        self.pace.end(2);
+        self.story_pace.end(1);
+    }
+
+    fn new_play(&mut self) {
+        self.story_pace = Pace::default();
     }
 
     fn has(&self, m: Mascot) -> bool {
@@ -502,7 +518,7 @@ impl<M: Maker> Engine<M> {
             if half {
                 shot.ss = 2;
             }
-            self.draw(&[shot])
+            self.draw(&[shot], false)
         } else {
             None
         };
@@ -529,9 +545,9 @@ impl<M: Maker> Engine<M> {
             self.missing(list.look.mascot);
             return None;
         }
-        let half = list.half || self.pace.steps > 0;
+        let half = list.half || self.pace.steps > 0 || self.story_pace.steps > 0;
         let shots = scene::story(&scene::Shotlist { half, ..list.clone() });
-        let Some(drawn) = self.draw(&shots) else {
+        let Some(drawn) = self.draw(&shots, true) else {
             self.missing(list.look.mascot);
             return None;
         };
@@ -598,10 +614,11 @@ impl<M: Maker> Engine<M> {
         }
     }
 
-    fn draw(&mut self, shots: &[scene::Shot]) -> Option<Vec<Vec<u8>>> {
+    fn draw(&mut self, shots: &[scene::Shot], story: bool) -> Option<Vec<Vec<u8>>> {
         let start = self.maker.now();
         let drawn = self.gpu.as_mut()?.draw(shots);
-        if let Some(took) = &mut self.pace.frame {
+        let pace = if story { &mut self.story_pace } else { &mut self.pace };
+        if let Some(took) = &mut pace.frame {
             *took += self.maker.now().saturating_duration_since(start);
         }
         if drawn.is_err() {
@@ -1114,6 +1131,55 @@ mod tests {
         let before = fake.0.drawn.borrow().len();
         frames(&fake, &mut e, 5, false, &mut turn);
         assert_eq!(fake.0.drawn.borrow().len() - before, 5);
+    }
+
+    /// `n` frames of a story, a picture each, beside the everyday mascot at rest.
+    fn story_frames(fake: &Fake, e: &mut Engine<Fake>, n: u32) {
+        for _ in 0..n {
+            e.begin_frame(true);
+            assert!(e.figures(&alone(Mascot::Cat, BULU, (64.0, 44.0), 1.0, false, 0.0)).is_some());
+            e.end_frame();
+            fake.wait(16);
+        }
+    }
+
+    #[test]
+    fn a_slow_story_counts_for_itself() {
+        let (fake, mut e) = paper();
+        e.choose(BULU, Mascot::Cat, true);
+        e.picture(&of(BULU, Mascot::Cat));
+        fake.finish();
+        e.arrived();
+        let mut turn = 0.0;
+        let last = || fake.0.drawn.borrow().last().map(|s| s.ss);
+        fake.0.draw.set(Duration::from_millis(12));
+        story_frames(&fake, &mut e, 30);
+        assert_eq!(last(), Some(4));
+        story_frames(&fake, &mut e, 1);
+        assert_eq!(last(), Some(2), "half smoothing for the rest of the play");
+        // One step only: a picture in every frame, however slow.
+        let before = fake.0.drawn.borrow().len();
+        story_frames(&fake, &mut e, 80);
+        assert_eq!((fake.0.drawn.borrow().len() - before, last()), (80, Some(2)));
+        // The everyday mascot is as it was, and counts from nothing.
+        frames(&fake, &mut e, 29, true, &mut turn);
+        assert_eq!(last(), Some(4));
+        // The next play starts fresh.
+        e.new_play();
+        story_frames(&fake, &mut e, 30);
+        assert_eq!(last(), Some(4));
+        story_frames(&fake, &mut e, 1);
+        assert_eq!(last(), Some(2));
+        // The everyday mascot's own slow frames still step it down, for good,
+        // and every story with it.
+        frames(&fake, &mut e, 2, true, &mut turn);
+        assert_eq!(last(), Some(2));
+        e.new_play();
+        fake.0.draw.set(Duration::from_millis(1));
+        story_frames(&fake, &mut e, 1);
+        assert_eq!(last(), Some(2));
+        frames(&fake, &mut e, 1, true, &mut turn);
+        assert_eq!(last(), Some(2));
     }
 
     #[test]

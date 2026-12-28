@@ -3017,6 +3017,7 @@ impl App {
             play: Play::start(story, now),
             shape: play_shape_of(self.config.style, self.notch_size(), self.config.mascot, mascot3d::shown()),
         });
+        mascot3d::new_play();
         self.play_clock_jumped = false;
         self.ensure_clock();
         // The timer that may have started it is spent.
