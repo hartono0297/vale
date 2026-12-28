@@ -224,8 +224,10 @@ finished; reading the picture back adds 0.64 to 0.70 ms):
 
 The last two rows are a deliberate worst case for a story in front of and behind
 the island: 210 x 76 dip, everything drawn twice, nothing shared. Full smoothing
-at 200% does not fit in a 16.7 ms frame, so **island-wide stories use half
-smoothing above 150% scale from the start** *(my call)*.
+at 200% does not fit in a 16.7 ms frame, and in the finished stories half looks
+the same at 100, 125 and 150% too, enlarged six times and in motion. So
+**stories use half smoothing at every scale** *(my call)*. The everyday mascot
+uses it above 150% only: on a smaller head the fur flickers more as it moves.
 
 **The limit:** on this Intel UHD at 200% scale, all 3D work of a story frame
 including the copy back takes at most **10 ms median and 13 ms at the 95th
@@ -248,9 +250,8 @@ still misses, stop and ask the user. Never swap to flat.
 - **Remote Desktop with a hardware GPU** keeps 3D.
 - **A slower GPU:** when the 3D work of the last 30 animated frames averages
   over 10 ms, Vale goes one step down for the session: half smoothing, then
-  30 fps for the mascot. A story has a count of its own: past the same limit
-  it uses half smoothing for the rest of that play, and the everyday mascot
-  stays as it was.
+  30 fps for the mascot. What a story draws does not count: it has half
+  smoothing already and a new picture in every frame.
 
 ### Battery and motion settings
 

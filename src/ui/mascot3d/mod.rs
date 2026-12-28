@@ -225,8 +225,8 @@ impl Card for Gpu {
 }
 
 /// How well the graphics card keeps up. Two steps down, never up again: half
-/// smoothing, then a new picture of the mascot in every second frame only. A
-/// story has a count of its own, with the first step only.
+/// smoothing, then a new picture of the mascot in every second frame only.
+/// What a story draws beside it does not count.
 #[derive(Default)]
 struct Pace {
     steps: u8,
@@ -246,8 +246,7 @@ impl Pace {
         self.skip = animated && self.steps == 2 && !self.skip;
     }
 
-    /// Goes down `most` steps at most.
-    fn end(&mut self, most: u8) {
+    fn end(&mut self) {
         // A frame that drew no new picture says nothing about the card.
         let Some(took) = self.frame.take().filter(|t| !t.is_zero()) else { return };
         self.took.push_back(took);
@@ -255,7 +254,7 @@ impl Pace {
             self.took.pop_front();
         }
         let sum: Duration = self.took.iter().sum();
-        if self.steps < most && self.took.len() == Self::FRAMES && sum > Self::LIMIT * Self::FRAMES as u32 {
+        if self.steps < 2 && self.took.len() == Self::FRAMES && sum > Self::LIMIT * Self::FRAMES as u32 {
             self.steps += 1;
             self.took.clear();
         }
@@ -276,8 +275,6 @@ struct Engine<M: Maker = Pc> {
     empty: bool,
     fade_from: Option<Instant>,
     pace: Pace,
-    /// The running story's own.
-    story_pace: Pace,
     /// A story is on the island, and whether a `tidy` waits for its end.
     playing: bool,
     untidy: bool,
@@ -343,7 +340,7 @@ pub fn end_frame() {
     ENGINE.with_borrow_mut(Engine::end_frame);
 }
 
-/// A story starts: how the one before was drawn says nothing about it.
+/// A story starts.
 pub fn new_play() {
     ENGINE.with_borrow_mut(Engine::new_play);
 }
@@ -395,7 +392,6 @@ impl<M: Maker> Engine<M> {
             empty: false,
             fade_from: None,
             pace: Pace::default(),
-            story_pace: Pace::default(),
             playing: false,
             untidy: false,
             unsupported: false,
@@ -500,16 +496,13 @@ impl<M: Maker> Engine<M> {
 
     fn begin_frame(&mut self, animated: bool) {
         self.pace.begin(animated);
-        self.story_pace.begin(animated);
     }
 
     fn end_frame(&mut self) {
-        self.pace.end(2);
-        self.story_pace.end(1);
+        self.pace.end();
     }
 
     fn new_play(&mut self) {
-        self.story_pace = Pace::default();
         self.playing = true;
     }
 
@@ -574,8 +567,7 @@ impl<M: Maker> Engine<M> {
             self.missing(list.look.mascot);
             return None;
         }
-        let half = list.half || self.pace.steps > 0 || self.story_pace.steps > 0;
-        let shots = scene::story(&scene::Shotlist { half, ..list.clone() });
+        let shots = scene::story(list);
         let Some(drawn) = self.draw(&shots, true) else {
             self.missing(list.look.mascot);
             return None;
@@ -646,8 +638,7 @@ impl<M: Maker> Engine<M> {
     fn draw(&mut self, shots: &[scene::Shot], story: bool) -> Option<Vec<Vec<u8>>> {
         let start = self.maker.now();
         let drawn = self.gpu.as_mut()?.draw(shots);
-        let pace = if story { &mut self.story_pace } else { &mut self.pace };
-        if let Some(took) = &mut pace.frame {
+        if let Some(took) = self.pace.frame.as_mut().filter(|_| !story) {
             *took += self.maker.now().saturating_duration_since(start);
         }
         if drawn.is_err() {
@@ -1203,14 +1194,14 @@ mod tests {
     fn story_frames(fake: &Fake, e: &mut Engine<Fake>, n: u32) {
         for _ in 0..n {
             e.begin_frame(true);
-            assert!(e.figures(&alone(Mascot::Cat, BULU, (64.0, 44.0), 1.0, false, 0.0)).is_some());
+            assert!(e.figures(&alone(Mascot::Cat, BULU, (64.0, 44.0), 1.0, 0.0)).is_some());
             e.end_frame();
             fake.wait(16);
         }
     }
 
     #[test]
-    fn a_slow_story_counts_for_itself() {
+    fn a_slow_story_says_nothing_about_the_everyday_mascot() {
         let (fake, mut e) = paper();
         e.choose(BULU, Mascot::Cat, true);
         e.picture(&of(BULU, Mascot::Cat));
@@ -1219,32 +1210,14 @@ mod tests {
         let mut turn = 0.0;
         let last = || fake.0.drawn.borrow().last().map(|s| s.ss);
         fake.0.draw.set(Duration::from_millis(12));
-        story_frames(&fake, &mut e, 30);
-        assert_eq!(last(), Some(4));
-        story_frames(&fake, &mut e, 1);
-        assert_eq!(last(), Some(2), "half smoothing for the rest of the play");
-        // One step only: a picture in every frame, however slow.
+        // A picture in every frame, however slow.
         let before = fake.0.drawn.borrow().len();
         story_frames(&fake, &mut e, 80);
-        assert_eq!((fake.0.drawn.borrow().len() - before, last()), (80, Some(2)));
+        assert_eq!(fake.0.drawn.borrow().len() - before, 80);
         // The everyday mascot is as it was, and counts from nothing.
         frames(&fake, &mut e, 29, true, &mut turn);
         assert_eq!(last(), Some(4));
-        // The next play starts fresh.
-        e.new_play();
-        story_frames(&fake, &mut e, 30);
-        assert_eq!(last(), Some(4));
-        story_frames(&fake, &mut e, 1);
-        assert_eq!(last(), Some(2));
-        // The everyday mascot's own slow frames still step it down, for good,
-        // and every story with it.
         frames(&fake, &mut e, 2, true, &mut turn);
-        assert_eq!(last(), Some(2));
-        e.new_play();
-        fake.0.draw.set(Duration::from_millis(1));
-        story_frames(&fake, &mut e, 1);
-        assert_eq!(last(), Some(2));
-        frames(&fake, &mut e, 1, true, &mut turn);
         assert_eq!(last(), Some(2));
     }
 
@@ -1406,6 +1379,13 @@ mod tests {
     }
 
     #[test]
+    fn a_large_head_takes_two_samples_each_way() {
+        for (unit_px, ss) in [(26.0, 4), (39.0, 4), (45.5, 2), (52.0, 2)] {
+            assert_eq!(scene::single(&Request { unit_px, ..notch() }).ss, ss, "{unit_px}");
+        }
+    }
+
+    #[test]
     fn the_end_waits_for_every_worker() {
         let (fake, mut e) = paper();
         e.choose(BULU, Mascot::Cat, true);
@@ -1479,7 +1459,7 @@ mod tests {
 
     /// One moment (0 to 1) of the octopus's hug (`peluk_pulau`): its arms and
     /// mantle behind the island, its arms again in front.
-    fn hug(style: MascotLook, px_per_dip: f32, half: bool, u: f32) -> scene::Shotlist {
+    fn hug(style: MascotLook, px_per_dip: f32, u: f32) -> scene::Shotlist {
         use crate::config::Style;
         use crate::ui::geometry::{Rect, ShapeRect};
         use crate::ui::play::art::octopus::root;
@@ -1533,11 +1513,11 @@ mod tests {
         let look = CatLook { mascot: Mascot::Octopus, style, ..CatLook::default() };
         let behind = Rect { x: s.x - 10.0, y: 0.0, w: s.w + 20.0, h: 80.0 };
         let face = Rect { x: s.x, y: 0.0, w: s.w, h: s.h };
-        scene::Shotlist { pictures: vec![(behind, back), (face, front)], look, px_per_dip, half }
+        scene::Shotlist { pictures: vec![(behind, back), (face, front)], look, px_per_dip }
     }
 
     /// One head in a picture of `size` dip.
-    fn alone(m: Mascot, style: MascotLook, size: (f32, f32), px_per_dip: f32, half: bool, u: f32) -> scene::Shotlist {
+    fn alone(m: Mascot, style: MascotLook, size: (f32, f32), px_per_dip: f32, u: f32) -> scene::Shotlist {
         use crate::ui::geometry::Rect;
         use crate::ui::play::stories::MascotShot;
         let shot = MascotShot { glance: (4.0 * u, 0.0), ..MascotShot::REST };
@@ -1545,7 +1525,7 @@ mod tests {
         let item = scene::Item { piece: scene::Piece::Head { shot }, world, alpha: 1.0 };
         let look = CatLook { mascot: m, style, ..CatLook::default() };
         let pictures = vec![(Rect { x: 0.0, y: 0.0, w: size.0, h: size.1 }, vec![item])];
-        scene::Shotlist { pictures, look, px_per_dip, half }
+        scene::Shotlist { pictures, look, px_per_dip }
     }
 
     fn told(list: &scene::Shotlist) -> Vec<Picture> {
@@ -1565,16 +1545,13 @@ mod tests {
         if !hardware() {
             return;
         }
-        for half in [false, true] {
-            let list = hug(MascotLook::BuluAsli, 1.0, half, 0.5);
-            let p = told(&list);
-            assert_eq!([(p[0].w, p[0].h), (p[1].w, p[1].h)], [(210, 80), (190, 34)]);
-            let alpha = |p: &Picture, x: u32, y: u32| p.bgra[((y * p.w + x) * 4 + 3) as usize];
-            // The mantle under the island's middle, an arm along its lip.
-            assert_eq!(alpha(&p[0], 105, 52), 255);
-            assert!((34..42).any(|y| alpha(&p[0], 45, y) > 200), "the long arm under the island");
-            assert_eq!(alpha(&p[1], 95, 10), 0, "nothing on the island's middle");
-        }
+        let p = told(&hug(MascotLook::BuluAsli, 1.0, 0.5));
+        assert_eq!([(p[0].w, p[0].h), (p[1].w, p[1].h)], [(210, 80), (190, 34)]);
+        let alpha = |p: &Picture, x: u32, y: u32| p.bgra[((y * p.w + x) * 4 + 3) as usize];
+        // The mantle under the island's middle, an arm along its lip.
+        assert_eq!(alpha(&p[0], 105, 52), 255);
+        assert!((34..42).any(|y| alpha(&p[0], 45, y) > 200), "the long arm under the island");
+        assert_eq!(alpha(&p[1], 95, 10), 0, "nothing on the island's middle");
     }
 
     /// `p` on the island: each pixel's colour and alpha.
@@ -1656,9 +1633,9 @@ mod tests {
             ("tail", tail, 0.0),
         ] {
             let world = if what == "tail" { scene::m4::ID } else { place((32.0, y), 0.0, (1.0, 1.0)) };
-            for (px_per_dip, half) in [(1.0, false), (2.0, true)] {
+            for px_per_dip in [1.0, 2.0] {
                 let pictures = vec![(Rect { x: 0.0, y: 0.0, w: 64.0, h: 44.0 }, vec![Item { piece: piece.clone(), world, alpha: 1.0 }])];
-                let p = told(&scene::Shotlist { pictures, look, px_per_dip, half });
+                let p = told(&scene::Shotlist { pictures, look, px_per_dip });
                 let share = marked(&p[0], px_per_dip as i32);
                 assert!(share >= 0.9, "the {what} at {px_per_dip}: {share}");
             }
@@ -1682,7 +1659,7 @@ mod tests {
                     let look = CatLook { color, style, ..notch().look };
                     let item = Item { piece: piece.clone(), world, alpha: 1.0 };
                     let pictures = vec![(Rect { x: 0.0, y: 0.0, w: 64.0, h: 44.0 }, vec![item])];
-                    told(&scene::Shotlist { pictures, look, px_per_dip: 1.0, half: false }).remove(0).bgra
+                    told(&scene::Shotlist { pictures, look, px_per_dip: 1.0 }).remove(0).bgra
                 };
                 assert_ne!(of(CatColor::Terracotta), of(CatColor::Black), "the {what} in {style:?}");
             }
@@ -1721,7 +1698,7 @@ mod tests {
                     continue;
                 }
                 let pictures = cuts.iter().map(|c| (c.rect, c.items.clone())).collect();
-                let drawn = told(&scene::Shotlist { pictures, look, px_per_dip: 1.0, half: true });
+                let drawn = told(&scene::Shotlist { pictures, look, px_per_dip: 1.0 });
                 for (c, p) in cuts.iter().zip(&drawn) {
                     let a = |x: u32, y: u32| p.bgra[((y * p.w + x) * 4 + 3) as usize];
                     let edges = [
@@ -1744,13 +1721,13 @@ mod tests {
             return;
         }
         let held = || ENGINE.with_borrow(|e| e.gpu.as_ref().unwrap().held());
-        let day = alone(Mascot::Octopus, MascotLook::BuluAsli, (64.0, 44.0), 1.0, false, 0.0);
+        let day = alone(Mascot::Octopus, MascotLook::BuluAsli, (64.0, 44.0), 1.0, 0.0);
         let first = told(&day);
         let everyday = held();
-        told(&hug(MascotLook::BuluAsli, 2.0, false, 0.5));
+        told(&hug(MascotLook::BuluAsli, 4.0, 0.5));
         assert!(held() > gpu::KEPT_BYTES, "the story needs more than is kept");
         told(&day);
-        assert_eq!(held(), everyday);
+        assert!(held() <= everyday, "{} of {everyday}", held());
         for _ in 0..gpu::TRIM_AFTER {
             assert!(told(&day)[0].bgra == first[0].bgra, "a story changes the pictures after it");
         }
@@ -1767,8 +1744,8 @@ mod tests {
         for px_per_dip in [1.0, 2.0] {
             let mut all = Vec::new();
             for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
-                for (half, u) in [(false, 0.0), (false, 0.5), (true, 0.5)] {
-                    all.extend(told(&hug(style, px_per_dip, half, u)).into_iter().map(Rc::new));
+                for u in [0.0, 0.5] {
+                    all.extend(told(&hug(style, px_per_dip, u)).into_iter().map(Rc::new));
                 }
             }
             let cell = ((210.0 * px_per_dip) as u32, (80.0 * px_per_dip) as u32);
@@ -1920,10 +1897,10 @@ mod tests {
         println!("private memory: {:.1} MB before", private());
         let mut held = Vec::new();
         for (what, list) in [
-            ("everyday at 100%", alone(Mascot::Octopus, fur, (64.0, 44.0), 1.0, false, 0.0)),
-            ("everyday at 200%", alone(Mascot::Octopus, fur, (64.0, 44.0), 2.0, false, 0.0)),
-            ("the hug at 200%, half", hug(fur, 2.0, true, 0.5)),
-            ("everyday at 200% after it", alone(Mascot::Octopus, fur, (64.0, 44.0), 2.0, false, 0.0)),
+            ("everyday at 100%", alone(Mascot::Octopus, fur, (64.0, 44.0), 1.0, 0.0)),
+            ("everyday at 200%", alone(Mascot::Octopus, fur, (64.0, 44.0), 2.0, 0.0)),
+            ("the hug at 200%", hug(fur, 2.0, 0.5)),
+            ("everyday at 200% after it", alone(Mascot::Octopus, fur, (64.0, 44.0), 2.0, 0.0)),
         ] {
             for _ in 0..FRAMES {
                 told(&list);
@@ -1936,27 +1913,25 @@ mod tests {
         for scene in ["idle 40x44", "everyday 64x44", "hug"] {
             for scale in [1.0f32, 2.0] {
                 for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
-                    for half in [false, true] {
-                        rows.push((scene, scale, style, half, false, Vec::new()));
-                    }
+                    rows.push((scene, scale, style, false, Vec::new()));
                 }
             }
         }
         // At the island's own pace the card may rest, and slow down, between
         // frames.
         for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
-            rows.push(("hug", 2.0, style, true, true, Vec::new()));
+            rows.push(("hug", 2.0, style, true, Vec::new()));
         }
-        let list = |scene: &str, scale: f32, style, half, u: f32| match scene {
-            "hug" => hug(style, scale, half, u),
-            "idle 40x44" => alone(Mascot::Cat, style, (40.0, 44.0), scale, half, u),
-            _ => alone(Mascot::Cat, style, (64.0, 44.0), scale, half, u),
+        let list = |scene: &str, scale: f32, style, u: f32| match scene {
+            "hug" => hug(style, scale, u),
+            "idle 40x44" => alone(Mascot::Cat, style, (40.0, 44.0), scale, u),
+            _ => alone(Mascot::Cat, style, (64.0, 44.0), scale, u),
         };
         for run in 0..5 {
-            for (scene, scale, style, half, paced, times) in &mut rows {
-                told(&list(scene, *scale, *style, *half, 0.0));
+            for (scene, scale, style, paced, times) in &mut rows {
+                told(&list(scene, *scale, *style, 0.0));
                 for i in 0..FRAMES {
-                    let l = list(scene, *scale, *style, *half, (i as f32 + run as f32 / 5.0) / FRAMES as f32);
+                    let l = list(scene, *scale, *style, (i as f32 + run as f32 / 5.0) / FRAMES as f32);
                     let start = Instant::now();
                     figures(&l).expect("ready");
                     let took = start.elapsed();
@@ -1969,12 +1944,12 @@ mod tests {
         }
         let name = unsafe { gpu::adapter().unwrap().GetDesc1() }.unwrap().Description;
         println!("{}", String::from_utf16_lossy(&name).trim_end_matches('\0'));
-        println!("{:<15} {:>5} {:<10} {:<5} {:<6} {:>7} {:>7}", "scene", "scale", "look", "smooth", "pace", "median", "p95");
-        for (scene, scale, style, half, paced, mut t) in rows {
+        println!("{:<15} {:>5} {:<10} {:<6} {:>7} {:>7}", "scene", "scale", "look", "pace", "median", "p95");
+        for (scene, scale, style, paced, mut t) in rows {
             t.sort_by(f64::total_cmp);
-            let (smooth, pace) = (if half { "half" } else { "full" }, if paced { "60 fps" } else { "" });
+            let pace = if paced { "60 fps" } else { "" };
             println!(
-                "{scene:<15} {:>4}% {:<10} {smooth:<6} {pace:<6} {:>7.2} {:>7.2}",
+                "{scene:<15} {:>4}% {:<10} {pace:<6} {:>7.2} {:>7.2}",
                 scale * 100.0,
                 style.name(),
                 t[t.len() / 2],

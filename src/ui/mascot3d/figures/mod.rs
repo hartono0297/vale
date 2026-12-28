@@ -164,13 +164,7 @@ fn stack_arms(cuts: &mut [Cut]) {
 
 /// What the card draws for `cuts`.
 pub fn shotlist(cuts: &[Cut], look: CatLook, px_per_dip: f32) -> Shotlist {
-    Shotlist {
-        pictures: cuts.iter().map(|c| (c.rect, c.items.clone())).collect(),
-        look,
-        px_per_dip,
-        // One smoothing for the whole story, whatever a moment covers.
-        half: px_per_dip > 1.5,
-    }
+    Shotlist { pictures: cuts.iter().map(|c| (c.rect, c.items.clone())).collect(), look, px_per_dip }
 }
 
 /// `draw` is the mascot's own: solid pieces and heads, nothing flat.
@@ -346,6 +340,17 @@ mod tests {
         let parts = [of(Layer::Back, &low), of(Layer::Back, &high), of(Layer::Wrap(None), &low), of(Layer::Wrap(None), &high)];
         let depths: Vec<Vec<f32>> = cuts(&parts).iter().map(|c| c.items.iter().map(|i| i.world[14]).collect()).collect();
         assert_eq!(depths, [[-0.15, 0.0], [-0.15, 0.0]]);
+    }
+
+    #[test]
+    fn a_story_takes_two_samples_each_way_at_every_scale() {
+        use crate::ui::mascot3d::scene;
+        let look = CatLook { style: crate::theme::MascotLook::BuluAsli, ..CatLook::default() };
+        let parts = [part(Layer::Front, 1.0, head(230.0))];
+        for px_per_dip in [1.0, 1.25, 1.5, 2.0] {
+            let samples: Vec<u32> = scene::story(&shotlist(&cuts(&parts), look, px_per_dip)).iter().map(|s| s.ss).collect();
+            assert_eq!(samples, [2], "at {px_per_dip}");
+        }
     }
 
     /// How far the tube of `path` turns between two rings of its mesh, in

@@ -373,8 +373,15 @@ pub fn single(req: &Request) -> Shot {
         }
         fig
     };
-    // A stage as small as Settings' would be all jagged edges.
-    let ss = if small { 4 } else { (240.0 / hf).ceil().clamp(1.0, 3.0) as u32 };
+    let ss = if !small {
+        // A stage as small as Settings' would be all jagged edges.
+        (240.0 / hf).ceil().clamp(1.0, 3.0) as u32
+    } else if req.unit_px > 1.5 * HEAD {
+        2
+    } else {
+        // With two the fur of a head this small flickers as it moves.
+        4
+    };
     Shot {
         w,
         h,
@@ -824,8 +831,6 @@ pub struct Shotlist {
     pub pictures: Vec<(Rect, Vec<Item>)>,
     pub look: CatLook,
     pub px_per_dip: f32,
-    /// Two samples each way per pixel in place of four.
-    pub half: bool,
 }
 
 /// Dip per unit in a story.
@@ -852,7 +857,8 @@ pub fn story(list: &Shotlist) -> Vec<Shot> {
             Shot {
                 w: w as u32,
                 h: h as u32,
-                ss: if list.half { 2 } else { 4 },
+                // Four look the same, even enlarged, and take twice as long.
+                ss: 2,
                 stage: None,
                 figures,
                 mirror: None,
