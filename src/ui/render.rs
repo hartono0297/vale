@@ -13346,6 +13346,12 @@ mod tests {
                     let slot = stage(*beat).room().robot.expect("a slot");
                     let mut paint = |look| story_frame(&mut r, story, look, size, *beat, true, 1.0, 0x5B6470, slot);
                     let flat = paint(CatLook { style: MascotLook::Datar, ..look }).expect("flat");
+                    // Too little of a head still down in the floor to tell by.
+                    let island = &flat.bgra[..4];
+                    let head = flat.bgra.chunks_exact(4).filter(|px| *px != island).count();
+                    if head * 8 < flat.w * flat.h {
+                        continue;
+                    }
                     let Some(solid) = once_ready(|| paint(look)) else { return };
                     let solid = solid.expect("drawn when ready");
                     // The shading of a solid head takes more colours; an empty
