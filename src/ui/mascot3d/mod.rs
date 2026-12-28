@@ -212,13 +212,14 @@ impl Card for Gpu {
 }
 
 /// How well the graphics card keeps up. Two steps down, never up again: half
-/// smoothing, then a new picture of the mascot in every second frame only.
+/// smoothing, then a new picture of the mascot in every second frame only. A
+/// story has a count of its own, with the first step only.
 #[derive(Default)]
 struct Pace {
     steps: u8,
     /// What the last animated frames took to draw.
     took: VecDeque<Duration>,
-    /// The mascot's work in the frame being painted; `None` at rest.
+    /// The work in the frame being painted; `None` at rest.
     frame: Option<Duration>,
     skip: bool,
 }
@@ -232,7 +233,8 @@ impl Pace {
         self.skip = animated && self.steps == 2 && !self.skip;
     }
 
-    fn end(&mut self) {
+    /// Goes down `most` steps at most.
+    fn end(&mut self, most: u8) {
         // A frame that drew no new picture says nothing about the card.
         let Some(took) = self.frame.take().filter(|t| !t.is_zero()) else { return };
         self.took.push_back(took);
@@ -240,7 +242,7 @@ impl Pace {
             self.took.pop_front();
         }
         let sum: Duration = self.took.iter().sum();
-        if self.steps < 2 && self.took.len() == Self::FRAMES && sum > Self::LIMIT * Self::FRAMES as u32 {
+        if self.steps < most && self.took.len() == Self::FRAMES && sum > Self::LIMIT * Self::FRAMES as u32 {
             self.steps += 1;
             self.took.clear();
         }
@@ -261,6 +263,8 @@ struct Engine<M: Maker = Pc> {
     empty: bool,
     fade_from: Option<Instant>,
     pace: Pace,
+    /// The running story's own.
+    story_pace: Pace,
     unsupported: bool,
     /// Failures since the last picture.
     failed: u8,
@@ -325,6 +329,11 @@ pub fn end_frame() {
     ENGINE.with_borrow_mut(Engine::end_frame);
 }
 
+/// A story starts: how the one before was drawn says nothing about it.
+pub fn new_play() {
+    ENGINE.with_borrow_mut(Engine::new_play);
+}
+
 pub fn status() -> Status {
     ENGINE.with_borrow(Engine::status)
 }
@@ -367,6 +376,7 @@ impl<M: Maker> Engine<M> {
             empty: false,
             fade_from: None,
             pace: Pace::default(),
+            story_pace: Pace::default(),
             unsupported: false,
             failed: 0,
             gpu: None,
@@ -468,10 +478,16 @@ impl<M: Maker> Engine<M> {
 
     fn begin_frame(&mut self, animated: bool) {
         self.pace.begin(animated);
+        self.story_pace.begin(animated);
     }
 
     fn end_frame(&mut self) {
-        self.pace.end();
+        self.pace.end(2);
+        self.story_pace.end(1);
+    }
+
+    fn new_play(&mut self) {
+        self.story_pace = Pace::default();
     }
 
     fn has(&self, m: Mascot) -> bool {
@@ -502,7 +518,7 @@ impl<M: Maker> Engine<M> {
             if half {
                 shot.ss = 2;
             }
-            self.draw(&[shot])
+            self.draw(&[shot], false)
         } else {
             None
         };
@@ -529,9 +545,9 @@ impl<M: Maker> Engine<M> {
             self.missing(list.look.mascot);
             return None;
         }
-        let half = list.half || self.pace.steps > 0;
+        let half = list.half || self.pace.steps > 0 || self.story_pace.steps > 0;
         let shots = scene::story(&scene::Shotlist { half, ..list.clone() });
-        let Some(drawn) = self.draw(&shots) else {
+        let Some(drawn) = self.draw(&shots, true) else {
             self.missing(list.look.mascot);
             return None;
         };
@@ -598,10 +614,11 @@ impl<M: Maker> Engine<M> {
         }
     }
 
-    fn draw(&mut self, shots: &[scene::Shot]) -> Option<Vec<Vec<u8>>> {
+    fn draw(&mut self, shots: &[scene::Shot], story: bool) -> Option<Vec<Vec<u8>>> {
         let start = self.maker.now();
         let drawn = self.gpu.as_mut()?.draw(shots);
-        if let Some(took) = &mut self.pace.frame {
+        let pace = if story { &mut self.story_pace } else { &mut self.pace };
+        if let Some(took) = &mut pace.frame {
             *took += self.maker.now().saturating_duration_since(start);
         }
         if drawn.is_err() {
@@ -1116,6 +1133,55 @@ mod tests {
         assert_eq!(fake.0.drawn.borrow().len() - before, 5);
     }
 
+    /// `n` frames of a story, a picture each, beside the everyday mascot at rest.
+    fn story_frames(fake: &Fake, e: &mut Engine<Fake>, n: u32) {
+        for _ in 0..n {
+            e.begin_frame(true);
+            assert!(e.figures(&alone(Mascot::Cat, BULU, (64.0, 44.0), 1.0, false, 0.0)).is_some());
+            e.end_frame();
+            fake.wait(16);
+        }
+    }
+
+    #[test]
+    fn a_slow_story_counts_for_itself() {
+        let (fake, mut e) = paper();
+        e.choose(BULU, Mascot::Cat, true);
+        e.picture(&of(BULU, Mascot::Cat));
+        fake.finish();
+        e.arrived();
+        let mut turn = 0.0;
+        let last = || fake.0.drawn.borrow().last().map(|s| s.ss);
+        fake.0.draw.set(Duration::from_millis(12));
+        story_frames(&fake, &mut e, 30);
+        assert_eq!(last(), Some(4));
+        story_frames(&fake, &mut e, 1);
+        assert_eq!(last(), Some(2), "half smoothing for the rest of the play");
+        // One step only: a picture in every frame, however slow.
+        let before = fake.0.drawn.borrow().len();
+        story_frames(&fake, &mut e, 80);
+        assert_eq!((fake.0.drawn.borrow().len() - before, last()), (80, Some(2)));
+        // The everyday mascot is as it was, and counts from nothing.
+        frames(&fake, &mut e, 29, true, &mut turn);
+        assert_eq!(last(), Some(4));
+        // The next play starts fresh.
+        e.new_play();
+        story_frames(&fake, &mut e, 30);
+        assert_eq!(last(), Some(4));
+        story_frames(&fake, &mut e, 1);
+        assert_eq!(last(), Some(2));
+        // The everyday mascot's own slow frames still step it down, for good,
+        // and every story with it.
+        frames(&fake, &mut e, 2, true, &mut turn);
+        assert_eq!(last(), Some(2));
+        e.new_play();
+        fake.0.draw.set(Duration::from_millis(1));
+        story_frames(&fake, &mut e, 1);
+        assert_eq!(last(), Some(2));
+        frames(&fake, &mut e, 1, true, &mut turn);
+        assert_eq!(last(), Some(2));
+    }
+
     #[test]
     fn a_fast_card_keeps_full_smoothing() {
         let (fake, mut e) = paper();
@@ -1435,6 +1501,118 @@ mod tests {
         }
     }
 
+    /// `p` on the island: each pixel's colour and alpha.
+    fn on_island(p: &Picture) -> Vec<(u32, u8)> {
+        use crate::ui::notch_colour::INK;
+        let blend = |px: &[u8]| {
+            let of = |i: usize| u32::from(px[i]) + (INK >> (8 * i) & 0xFF) * (255 - u32::from(px[3])) / 255;
+            (of(2).min(255) << 16 | of(1).min(255) << 8 | of(0).min(255), px[3])
+        };
+        p.bgra.chunks(4).map(blend).collect()
+    }
+
+    /// The share of `p`'s edge that stands out from the island at most `deep`
+    /// pixels away.
+    fn marked(p: &Picture, deep: i32) -> f32 {
+        use crate::ui::notch_colour::{INK, contrast};
+        let px = on_island(p);
+        let at = |x: i32, y: i32| ((0..p.w as i32).contains(&x) && (0..p.h as i32).contains(&y)).then(|| px[(y * p.w as i32 + x) as usize]);
+        let ink = |x: i32, y: i32| at(x, y).is_some_and(|(_, a)| a >= 128);
+        let (mut all, mut good) = (0, 0);
+        for (x, y) in (0..p.h as i32).flat_map(|y| (0..p.w as i32).map(move |x| (x, y))) {
+            if !ink(x, y) || [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|d| ink(x + d.0, y + d.1)) {
+                continue;
+            }
+            let mut near = (-deep..=deep).flat_map(|i| (-deep..=deep).map(move |j| (x + i, y + j)));
+            all += 1;
+            good += u32::from(near.any(|(x, y)| at(x, y).is_some_and(|(rgb, _)| contrast(rgb, INK) >= 3.0)));
+        }
+        good as f32 / all as f32
+    }
+
+    #[test]
+    fn a_black_cats_eyes_show_in_its_fur() {
+        use crate::theme::CatColor;
+        use crate::ui::notch_colour::contrast;
+        if !hardware() {
+            return;
+        }
+        let look = CatLook { color: CatColor::Black, ..notch().look };
+        for unit_px in [26.0, 52.0] {
+            for (expr, blink) in Expr::ALL.iter().flat_map(|e| [(*e, false), (*e, true)]) {
+                let p = drawn(&Request { look, expr, unit_px, pose: Pose { blink, ..Pose::default() }, ..notch() });
+                let px = on_island(&p);
+                let mut solid: Vec<u32> = px.iter().filter(|(_, a)| *a == 255).map(|(rgb, _)| *rgb).collect();
+                solid.sort_by(|a, b| contrast(*a, 0).total_cmp(&contrast(*b, 0)));
+                let fur = solid[solid.len() / 2];
+                // Not the pink nose.
+                let amber = |rgb: u32| (rgb >> 8 & 0xFF) > (rgb & 0xFF) + 20 && contrast(rgb, fur) >= 3.0;
+                let w = p.w as usize;
+                let columns: Vec<bool> = (0..w).map(|x| px.iter().skip(x).step_by(w).any(|(rgb, _)| amber(*rgb))).collect();
+                let eyes = columns.windows(2).filter(|c| !c[0] && c[1]).count();
+                assert_eq!(eyes, 2, "{expr:?}, blink {blink}, {unit_px} px on {fur:06X}: {columns:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_black_cat_shows_on_the_island() {
+        use crate::theme::CatColor;
+        use crate::ui::geometry::Rect;
+        use crate::ui::play::stories::MascotShot;
+        use scene::{Item, LimbKind, Piece, place};
+        if !hardware() {
+            return;
+        }
+        let look = CatLook { color: CatColor::Black, ..notch().look };
+        for unit_px in [26.0, 52.0] {
+            for expr in [Expr::Idle, Expr::Happy, Expr::Sleep] {
+                let share = marked(&drawn(&Request { look, expr, unit_px, ..notch() }), unit_px as i32 / 26);
+                assert!(share >= 0.9, "{expr:?} at {unit_px} px: {share}");
+            }
+        }
+        let path: Vec<(f32, f32)> = (0..30).map(|i| i as f32 / 29.0).map(|t| (12.0 + 40.0 * t, 38.0 - 26.0 * t * t)).collect();
+        let tail = Piece::Limb { width: vec![2.4; path.len()], path, kind: LimbKind::Tail { dk: 0.0, over: false } };
+        for (what, piece, y) in [
+            ("head", Piece::Head { shot: MascotShot::REST }, 25.0),
+            ("body", Piece::CatBody { dk: 0.0 }, 8.0),
+            ("paw", Piece::CatPaw, 22.0),
+            ("tail", tail, 0.0),
+        ] {
+            let world = if what == "tail" { scene::m4::ID } else { place((32.0, y), 0.0, (1.0, 1.0)) };
+            for (px_per_dip, half) in [(1.0, false), (2.0, true)] {
+                let pictures = vec![(Rect { x: 0.0, y: 0.0, w: 64.0, h: 44.0 }, vec![Item { piece: piece.clone(), world, alpha: 1.0 }])];
+                let p = told(&scene::Shotlist { pictures, look, px_per_dip, half });
+                let share = marked(&p[0], px_per_dip as i32);
+                assert!(share >= 0.9, "the {what} at {px_per_dip}: {share}");
+            }
+        }
+    }
+
+    /// Whatever a picture's last shape is, it is drawn and not the one before.
+    #[test]
+    fn a_picture_is_never_the_one_before() {
+        use crate::theme::CatColor;
+        use crate::ui::geometry::Rect;
+        use scene::{Item, LimbKind, Piece, place};
+        if !hardware() {
+            return;
+        }
+        let path: Vec<(f32, f32)> = (0..30).map(|i| (12.0 + i as f32, 10.0 + i as f32)).collect();
+        let tail = Piece::Limb { width: vec![4.0; path.len()], path, kind: LimbKind::Tail { dk: 0.0, over: false } };
+        for (what, piece, world) in [("body", Piece::CatBody { dk: 0.0 }, place((32.0, 8.0), 0.0, (1.0, 1.0))), ("tail", tail, scene::m4::ID)] {
+            for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                let of = |color: CatColor| {
+                    let look = CatLook { color, style, ..notch().look };
+                    let item = Item { piece: piece.clone(), world, alpha: 1.0 };
+                    let pictures = vec![(Rect { x: 0.0, y: 0.0, w: 64.0, h: 44.0 }, vec![item])];
+                    told(&scene::Shotlist { pictures, look, px_per_dip: 1.0, half: false }).remove(0).bgra
+                };
+                assert_ne!(of(CatColor::Terracotta), of(CatColor::Black), "the {what} in {style:?}");
+            }
+        }
+    }
+
     /// Every picture of the 3D stories holds what it shows: no ink on an edge
     /// that is not the window's, the island's or a clip's.
     #[test]
@@ -1447,7 +1625,9 @@ mod tests {
             return;
         }
         for story in crate::ui::play::trigger::ALL {
-            let look = CatLook { mascot: story.mascot(), style: MascotLook::BuluAsli, ..CatLook::default() };
+            // The Black cat is the widest: it has a rim.
+            let color = crate::theme::CatColor::Black;
+            let look = CatLook { mascot: story.mascot(), style: MascotLook::BuluAsli, color, ..CatLook::default() };
             if !ready_in(story, look.style) {
                 continue;
             }

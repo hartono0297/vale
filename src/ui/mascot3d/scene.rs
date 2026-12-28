@@ -10,7 +10,7 @@ use super::figures::{self, FigurePart, falk::Bird};
 use super::pose::{Eye, Pose3, pose3};
 use super::shape::{self, Blade, MeshId, V3, cross, dot, norm, sstep, sub};
 use super::{Request, Stage};
-use crate::theme::{CatAccessory, Mascot, MascotLook};
+use crate::theme::{CatAccessory, CatColor, Mascot, MascotLook};
 use crate::ui::cat_style::{CatLook, EYES_DARK};
 use crate::ui::geometry::Rect;
 use crate::ui::mascot::mix;
@@ -134,8 +134,10 @@ pub struct PartCb {
     pub head: M4,
     pub local: M4,
     /// Roughness, clear coat, light through, sheen.
+    /// Of a small eye: the light it gives off.
     pub mp: [f32; 4],
     pub tint: [f32; 3],
+    /// How far an eye is stretched, or a `solid` mesh stands out.
     pub pill: f32,
     pub mat: i32,
     pub part: i32,
@@ -144,6 +146,7 @@ pub struct PartCb {
     pub prof: f32,
     pub len_k: f32,
     pub wid_k: f32,
+    /// 1 draws it in `tint` alone, a mesh without any light.
     pub solid: f32,
     pub eye_g: [f32; 4],
     pub eye_cut: f32,
@@ -365,6 +368,9 @@ pub fn single(req: &Request) -> Shot {
     let figure = |mirror: f32, dens: f32| {
         let mut fig = Figure { cb: FigureCb { mirror, ..cb }, paths: Vec::new(), draws: Vec::new(), quills: Vec::new() };
         mascot(&mut fig, look, &s, &m4::ID, 1.0, dens, 2.0 / req.unit_px);
+        if small {
+            rim(&mut fig, look, 0.0, 2.0 / req.unit_px);
+        }
         fig
     };
     // A stage as small as Settings' would be all jagged edges.
@@ -431,6 +437,40 @@ fn small_eyes(m: Mascot, px: f32) -> Eyes {
 }
 
 const DARK: [f32; 3] = [0.012, 0.010, 0.010];
+
+/// The Black cat's flat `AMBER` and `RIM`, and the island's fill, as light
+/// that `look` in `post.hlsl` turns into those colours.
+const AMBER_LIGHT: [f32; 3] = [0.712, 0.331, 0.077];
+const RIM_LIGHT: [f32; 3] = [0.192, 0.155, 0.336];
+const ISLAND_LIGHT: [f32; 3] = [0.021, 0.012, 0.005];
+
+/// The cat whose near-black fur hides its eyes and edges on the island.
+fn black_fur(look: CatLook) -> bool {
+    look.style == MascotLook::BuluAsli && look.mascot == Mascot::Cat && look.color == CatColor::Black
+}
+
+/// Adds the Black cat's rim, as wide as the flat one's and at least a pixel
+/// (`px` units): every skin again, larger, with only its far side showing.
+/// `dk` deep in the dark.
+fn rim(fig: &mut Figure, look: CatLook, dk: f32, px: f32) {
+    /// Past the skin, in units: most of the fur, and the rim.
+    const FUR: f32 = 0.06;
+    const WIDE: f32 = 0.05;
+    if !black_fur(look) {
+        return;
+    }
+    let tint = mix3(RIM_LIGHT, ISLAND_LIGHT, 0.9 * dk.clamp(0.0, 1.0));
+    let skins = fig.draws.iter().filter_map(|d| {
+        let fur = match d.geo {
+            Geo::Mesh(MeshId::Head(_) | MeshId::Figure(_) | MeshId::Limb) => FUR,
+            Geo::Mesh(MeshId::Paw) => 0.0,
+            _ => return None,
+        };
+        Some(Draw { part: PartCb { solid: 1.0, tint, pill: fur + WIDE.max(px), ..d.part }, casts: false, ..d.clone() })
+    });
+    let rims: Vec<Draw> = skins.collect();
+    fig.draws.extend(rims);
+}
 
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
@@ -608,6 +648,7 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
     let eye_k = if small { 1.12 } else { 1.0 };
     let ek = e.rx * eye_k;
     let d = shape::head(m).d;
+    let amber = small && black_fur(look);
     let shut = s.open < 0.12 && !matches!(s.eye, Eye::Smile | Eye::Sleep);
     for side in [-1.0, 1.0] {
         let (x, y) = (f64::from(side * e.x + s.lx * 0.075), f64::from(e.y + s.ly * 0.055 + s.eye_dy));
@@ -619,14 +660,15 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
             m4::rx((-n[1].clamp(-1.0, 1.0).asin() * 0.7) as f32),
         ]);
         let arc = match s.eye {
-            _ if shut => Some((MeshId::Line, 1.0)),
+            _ if shut => Some((MeshId::Line, if amber { 1.8 } else { 1.0 })),
             Eye::Smile => Some((MeshId::Smile, 0.55 + 0.45 * s.open)),
             Eye::Sleep => Some((MeshId::Sleep, if small { 1.5 } else { 1.0 })),
             _ => None,
         };
         if let Some((id, tall)) = arc {
             let place = m4::all(&[on, m4::t(0.0, 0.0, 0.018), m4::s(eye_k, eye_k * tall, if small { 1.4 } else { 1.0 })]);
-            put(one(id, mat::HARD, DARK, [0.25, 0.9, 0.0, 0.0], place));
+            let (geo, part, n, path, casts) = one(id, mat::HARD, if amber { AMBER_LIGHT } else { DARK }, [0.25, 0.9, 0.0, 0.0], place);
+            put((geo, PartCb { solid: f32::from(u8::from(amber)), ..part }, n, path, casts));
             continue;
         }
         let (size, pill) = match s.eye {
@@ -636,7 +678,8 @@ fn mascot(fig: &mut Figure, look: CatLook, s: &Pose3, world: &M4, fade: f32, den
         };
         let place = m4::mul(&on, &m4::s(size[0], size[1] * s.open.clamp(0.14, 1.05), size[2]));
         let iris = scaled(linear(ink.iris), s.glow);
-        let (geo, part, n, path, casts) = one(MeshId::Ball, mat::EYE, iris, [0.0; 4], place);
+        let [r, g, b] = if amber { AMBER_LIGHT } else { [0.0; 3] };
+        let (geo, part, n, path, casts) = one(MeshId::Ball, mat::EYE, iris, [r, g, b, 0.0], place);
         put((geo, PartCb { pill, ..part }, n, path, casts));
     }
 
@@ -930,6 +973,11 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
             fig
         }
     };
+    let dk = match item.piece {
+        Piece::CatBody { dk } | Piece::Limb { kind: LimbKind::Tail { dk, .. }, .. } => dk,
+        _ => 0.0,
+    };
+    rim(&mut fig, list.look, dk, px);
     fig.cb.lvp = *lvp;
     fig.cb.wide = 1.0;
     fig

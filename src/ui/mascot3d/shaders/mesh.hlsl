@@ -49,7 +49,10 @@ Vary place(VsIn i) {
       v.vP = p; W = mul(uHead, mul(uLocal, float4(p, 1.))); float3x3 m3 = (float3x3)uLocal, mt = transpose(m3);
       float3 sc = float3(dot(mt[0], mt[0]), dot(mt[1], mt[1]), dot(mt[2], mt[2])); Nw = normalize(mul((float3x3)uHead, mul(m3, n / sc))); }
   }
-  v.vN = Nw; v.vW = W.xyz; if (uMirror > .5) W.y = 2. * uFloor - W.y; v.pos = mul(uVP, W); return v;
+  if (uSolid > .5) W.xyz += Nw * uPill;
+  v.vN = Nw; v.vW = W.xyz; if (uMirror > .5) W.y = 2. * uFloor - W.y; v.pos = mul(uVP, W);
+  if (uSolid > .5) v.pos.z += uPill * .16 * v.pos.w; // a rim lies behind its shape, also in a fold
+  return v;
 }
 
 Vary vs_mesh(VsIn i) { return place(i); }
@@ -57,12 +60,13 @@ float4 vs_mesh_depth(VsIn i) : SV_Position { return mul(uLVP, float4(place(i).vW
 
 float4 ps_mesh(Vary i) : SV_Target {
   if (uMirror > .5 && i.vW.y < uFloor + .002) discard;
+  if (uSolid > .5) return float4(uTint, 1.) * uFade; // unlit: the rim, a bright eye line
   float3 vP = i.vP, vW = i.vW, vL = i.vL; float4 vT = i.vT; float vO = i.vO; float2 frag = i.pos.xy;
   float3 N = normalize(i.vN), V = normalize(uCam - vW), Nc = N; if (uMirror > .5) V = normalize(float3(uCam.x, 2. * uFloor - uCam.y, uCam.z) - vW); if (dot(N, V) < 0. && uMat == 7) N = -N;
   Mat m; m.a = uTint; m.e = 0.; m.rough = uMP.x; m.clear = uMP.y; m.sss = uMP.z; m.sheen = uMP.w; m.ao = vO; m.thin = 0.; float3 dn = 0.; float4 tx = .5; float nv = max(dot(N, V), 0.);
   [branch] if (uMat == 1) { // the eye: black glass, lit from inside
     float y = clamp(vP.y / (1. + uPill), -1., 1.); float rr = length(float2(vL.x, y));
-    if (uSmall > .5) { float c0 = 1. - smoothstep(.30, .46, max(abs(vL.x + .34), abs(y - .60) * 1.7)); return float4(lerp(float3(.010, .008, .008), float3(1.5, 1.45, 1.4), c0 * step(0., vL.z)), 1.) * uFade; }
+    if (uSmall > .5) { float c0 = 1. - smoothstep(.30, .46, max(abs(vL.x + .34), abs(y - .60) * 1.7)); return float4(lerp(float3(.010, .008, .008) + uMP.xyz, float3(1.5, 1.45, 1.4), c0 * step(0., vL.z)), 1.) * uFade; }
     m.a = float3(.012, .010, .010); m.rough = .10; m.clear = 1.; m.sss = 0.;
     float ir = smoothstep(-.05, -.95, y) * smoothstep(1.02, .70, rr) * smoothstep(.0, .5, vL.z); m.e = uTint * ir * .42;
     float c1 = 1. - smoothstep(.26, .34, length(float2(vL.x + .30, (y - .46) * 1.25))), c2 = 1. - smoothstep(.10, .17, length(float2(vL.x - .34, (y + .40) * 1.3))); m.e += float3(1., .97, .92) * (c1 * 2.6 + c2 * 1.1) * step(0., vL.z);

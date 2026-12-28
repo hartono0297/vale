@@ -637,10 +637,14 @@ impl Gpu {
             let strides = [corner as u32, list.1 as u32];
             // The far side of a closed shape never shows, but costs as much. A
             // limb's rings and the shapes of `polygonize` turn opposite ways;
-            // the mirror turns both over.
+            // the mirror turns both over. Of a rim only the far side shows,
+            // past the shape in front of it.
+            let rim = d.part.solid > 0.5;
             let sides = match d.geo {
                 #[cfg(test)]
-                _ if self.both_sides => &self.raster,
+                _ if self.both_sides && !rim => &self.raster,
+                Geo::Mesh(MeshId::Limb) if rim => &self.no_front,
+                Geo::Mesh(MeshId::Head(_) | MeshId::Figure(_) | MeshId::Paw) if rim => &self.no_back,
                 Geo::Mesh(MeshId::Limb) if f.cb.mirror < 0.5 => &self.no_back,
                 Geo::Mesh(MeshId::Head(_) | MeshId::Figure(_)) if f.cb.mirror < 0.5 => &self.no_front,
                 _ => &self.raster,
@@ -687,6 +691,8 @@ impl Gpu {
         }
         self.view(w, h);
         shot.figures.iter().try_for_each(|f| self.figure(f, false))?;
+        // The passes over the whole picture have no far side to leave out.
+        unsafe { c.RSSetState(&self.raster) };
         if let (Some(cb), Some(st)) = (&shot.stage, &t.stage) {
             self.write(&self.slots[3], cb)?;
             unsafe {
