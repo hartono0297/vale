@@ -19,6 +19,8 @@ use crate::ui::mascot3d::coat::{coat, linear};
 use crate::ui::mascot3d::scene::{Draw, Figure, Geo, Item, M4, PartCb, m4, mat};
 use crate::ui::mascot3d::shape::{Blade, MeshId, Sculpt, V3, add, blade, dot, ell, mul, norm, polygonize, rcone, scatter, smin, sstep, sub};
 use crate::ui::play::art::falk::{BELLY, FOOT, PRIM, RIM, SHOULDER, TAIL, WingPose, bones, lerp, lerp2, tone, toward};
+use crate::ui::play::art::tube::{along, catmull_rom, plen};
+use crate::ui::play::stories::union;
 use crate::ui::play::trigger::Story;
 
 pub const READY: &[Story] = &[Story::Kelelawar, Story::MalingAngka, Story::TerbangKeliling];
@@ -109,7 +111,7 @@ pub fn build() -> Vec<FigureMesh> {
 }
 
 /// One feather: its root and its tip, the way its face looks, how wide it is,
-/// how light (0 the wing's dark tone, 1 the primaries').
+/// how light: 0 the body's tone, 1 the primaries', and below 0 toward the rim's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quill {
     pub root: [f32; 3],
@@ -117,14 +119,18 @@ pub struct Quill {
     pub n: V3,
     pub wid: f32,
     pub light: f32,
-    /// Every second one a shade off, as the flat wing's.
-    odd: bool,
 }
 
-/// How many feathers each row of a wing has, in `wing`'s order: the
-/// primaries, the hand's coverts, the secondaries, and the arm's coverts,
-/// each row shorter and over the one before.
-const ROWS: [usize; 6] = [7, 4, 6, 6, 6, 5];
+/// How many feathers each row of a wing has, in `wing`'s order, as the flat
+/// one: the primaries, the secondaries, and the coverts over them.
+const ROWS: [usize; 3] = [5, 4, 4];
+
+/// The bone's tube, dip wide at the shoulder and at the tip, and how far it
+/// lies over the body: its shoulder grows out of it.
+const BONE: (f32, f32) = (6.8, 3.6);
+const BONE_LIFT: (f32, f32) = (-1.6, 2.4);
+/// In front the wing clears the chin and the beak.
+const FRONT: f32 = 7.0;
 
 /// The body's roundness, which a wing lies on, and the open air beside it.
 fn drape((x, y): Pt) -> f32 {
@@ -134,7 +140,7 @@ fn drape((x, y): Pt) -> f32 {
 }
 
 /// A feather `len` long from `root` heading `deg`, `lift` over the body.
-fn laid(root: Pt, deg: f32, len: f32, wid: f32, lift: f32, light: f32, odd: bool) -> Quill {
+fn laid(root: Pt, deg: f32, len: f32, wid: f32, lift: f32, light: f32) -> Quill {
     let tip = toward(root, deg, len);
     let at = |p: Pt| [p.0, p.1, drape(p) + lift];
     let mid = lerp2(root, tip, 0.5);
@@ -144,50 +150,60 @@ fn laid(root: Pt, deg: f32, len: f32, wid: f32, lift: f32, light: f32, odd: bool
     // toward its tip, so its root catches the light.
     let (sin, cos) = deg.to_radians().sin_cos();
     let n = [-slope(E, 0.0) - 0.18 * cos, slope(0.0, E) + 0.18 * sin, 1.0].map(|v| f64::from(v.clamp(-1.2, 1.2)));
-    Quill { root: at(root), tip: at(tip), n: norm(n), wid, light, odd }
+    Quill { root: at(root), tip: at(tip), n: norm(n), wid, light }
 }
 
 /// The feathers of one wing, row by row (`ROWS`), each row from the shoulder
 /// out: the hand and its primaries as `before` had them, as the flat wing's.
 pub fn wing(side: i8, now: WingPose, before: WingPose, front: bool) -> Vec<Quill> {
     let (p, q) = (now, before);
-    let shoulder = (SHOULDER.0 * f32::from(side), SHOULDER.1);
-    let (sh, wr, tip) = bones(side, shoulder, now, before);
+    let (sh, wr, tip) = bones(side, (SHOULDER.0 * f32::from(side), SHOULDER.1), now, before);
     let m = |a: f32| if side > 0 { a } else { 180.0 - a };
-    // In front it clears the chin and the beak.
-    let over = if front { 7.0 } else { 0.0 };
-    // The bone is thick: the short coverts root ahead of it, away from where
-    // the long feathers point.
-    let ahead = |at: Pt, arm: f32, sweep: f32, by: f32| toward(at, m(arm - 90.0), by * sweep.to_radians().sin());
+    let over = if front { FRONT } else { 0.0 };
     let mut out = Vec::with_capacity(ROWS.iter().sum());
+    // (root, heading, length, width, lift, light), the flat plume's with its
+    // rim; the inner ones overlap, every second one a shade off.
     let mut row = |n: usize, each: &dyn Fn(f32) -> (Pt, f32, f32, f32, f32, f32)| {
         for i in 0..ROWS[n] {
-            let u = i as f32 / (ROWS[n] - 1) as f32;
-            let (root, deg, len, wid, lift, light) = each(u);
-            out.push(laid(root, m(deg), len, wid, over + lift, light, i % 2 == 1));
+            let (root, deg, len, wid, lift, light) = each(i as f32 / (ROWS[n] - 1) as f32);
+            let light = if i % 2 == 1 { light - 0.3 } else { light };
+            out.push(laid(root, m(deg), len + 0.5, wid + 0.8, over + lift, light));
         }
     };
-    let hand = q.arm + q.hand;
     row(0, &|u| {
-        let deg = hand + q.sweep * (1.0 - u * 0.86 * q.fan);
-        (lerp2(wr, tip, u * 0.85), deg, lerp(10.5, 13.6, u), lerp(5.4, 4.6, u), 0.7 - 0.6 * u, 1.0)
+        let deg = q.arm + q.hand + q.sweep * (1.0 - u * 0.86 * q.fan);
+        (lerp2(wr, tip, u * 0.85), deg, lerp(10.5, 13.6, u), lerp(5.0, 4.4, u), 0.7 - 0.6 * u, 1.0)
     });
     row(1, &|u| {
-        let deg = hand + q.sweep * (0.95 - u * 0.75 * q.fan);
-        (ahead(lerp2(wr, tip, u * 0.9), hand, q.sweep, 1.2), deg, lerp(6.0, 5.6, u), 4.4, 1.9 - 0.4 * u, 0.4)
+        (lerp2(sh, wr, 0.18 + 0.82 * u), p.arm + p.sweep + (u - 0.5) * 9.0 * p.fan, 9.0, 5.2, 1.4 - 0.5 * u, 0.5)
     });
-    row(2, &|u| {
-        (lerp2(sh, wr, 0.18 + 0.82 * u), p.arm + p.sweep + (u - 0.5) * 9.0 * p.fan, 9.0, 5.2, 1.5 - 0.5 * u, 0.7)
-    });
-    row(3, &|u| (lerp2(sh, wr, 0.05 + u), p.arm + p.sweep * 0.9, 6.4, 5.0, 2.3 - 0.4 * u, 0.25));
-    row(4, &|u| {
-        let root = ahead(lerp2(sh, wr, u), p.arm, p.sweep, lerp(1.8, 1.2, u));
-        (root, p.arm + p.sweep * 0.85, 5.0, 4.6, 2.9 - 0.4 * u, 0.5)
-    });
-    row(5, &|u| {
-        let root = ahead(lerp2(sh, wr, 0.9 * u), p.arm, p.sweep, lerp(3.4, 2.2, u));
-        (root, p.arm + p.sweep * 0.8, 3.9, 4.2, 3.4 - 0.4 * u, 0.75)
-    });
+    row(2, &|u| (lerp2(sh, wr, 0.28 + 0.77 * u), p.arm + p.sweep * 0.9, 6.2, 5.6, 2.1 - 0.5 * u, -0.25));
+    out
+}
+
+/// The wing's front edge, one tube from the shoulder over the wrist to the
+/// tip as the flat wing's: places in dip with their radius, round at both ends.
+pub fn bone(side: i8, now: WingPose, before: WingPose, front: bool) -> Vec<[f32; 4]> {
+    const CAP: usize = 8;
+    const LONG: usize = 48;
+    let (sh, wr, tip) = bones(side, (SHOULDER.0 * f32::from(side), SHOULDER.1), now, before);
+    let line = catmull_rom(&[sh, wr, tip], 12);
+    let line = along(&line, plen(&line), LONG);
+    let over = if front { FRONT } else { 0.0 };
+    let at = |p: Pt, u: f32, r: f32| [p.0, p.1, drape(p) + over + lerp(BONE_LIFT.0, BONE_LIFT.1, (u * 3.0).clamp(-0.5, 1.0)), r];
+    let radius = |u: f32| lerp(BONE.0, BONE.1, u.powf(1.1)) / 2.0;
+    // Past an end, a quarter turn at a time: short into the body, drawn out
+    // along the first feather.
+    let round = |end: Pt, next: Pt, u: f32, i: usize| {
+        let (sin, cos) = (i as f32 / CAP as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+        let (r, long) = (radius(u), lerp(0.6, 2.4, u));
+        let k = r * long * sin / (end.0 - next.0).hypot(end.1 - next.1);
+        let to = (end.0 + (end.0 - next.0) * k, end.1 + (end.1 - next.1) * k);
+        at(to, if u == 0.0 { -sin / 6.0 } else { 1.0 }, if i == CAP { 0.0 } else { r * cos })
+    };
+    let mut out: Vec<[f32; 4]> = (1..=CAP).rev().map(|i| round(line[0], line[1], 0.0, i)).collect();
+    out.extend(line.iter().enumerate().map(|(i, &p)| (p, i as f32 / LONG as f32)).map(|(p, u)| at(p, u, radius(u))));
+    out.extend((1..=CAP).map(|i| round(line[LONG], line[LONG - 1], 1.0, i)));
     out
 }
 
@@ -198,14 +214,14 @@ pub fn tail(spread: f32) -> Vec<Quill> {
         let root = (a * 0.6, -3.0);
         let tip = toward(root, deg, len);
         let n = norm([f64::from(a) * 0.15, 0.15, 1.0]);
-        Quill { root: [root.0, root.1, lift - 3.2], tip: [tip.0, tip.1, lift - 2.6], n, wid: 5.0, light: 0.8, odd: a == 0.0 }
+        Quill { root: [root.0, root.1, lift - 3.2], tip: [tip.0, tip.1, lift - 2.6], n, wid: 4.6, light: 1.0 }
     };
-    vec![plume(-1.4, 18.0, 0.0), plume(1.4, 18.0, 0.0), plume(0.0, 19.5, 0.5)]
+    vec![plume(-1.4, 18.6, 0.0), plume(1.4, 18.6, 0.0), plume(0.0, 20.1, 0.5)]
 }
 
 fn loose(light: bool) -> Vec<Quill> {
-    let light = if light { 1.0 } else { 0.7 };
-    vec![Quill { root: [-3.6, 0.0, 0.0], tip: [3.6, 0.0, 0.0], n: norm([0.0, 0.35, 1.0]), wid: 1.9, light, odd: false }]
+    let light = if light { 1.0 } else { 0.5 };
+    vec![Quill { root: [-3.6, 0.0, 0.0], tip: [3.6, 0.0, 0.0], n: norm([0.0, 0.35, 1.0]), wid: 3.2, light }]
 }
 
 /// The box the ink of `quills` stays in, dip.
@@ -236,7 +252,15 @@ impl Bird {
         match self {
             Bird::Body => Rect { x: -9.0, y: -20.5, w: 18.0, h: 21.5 },
             Bird::Feet => Rect { x: -5.0, y: -2.6, w: 10.0, h: 4.2 },
-            _ => reach(&self.quills()),
+            _ => {
+                let mut b = reach(&self.quills());
+                if let Bird::Wing { side, now, before, front } = self {
+                    for [x, y, _, r] in bone(side, now, before, front) {
+                        b = union(b, Rect { x: x - r - 1.0, y: y - r - 1.0, w: 2.0 * r + 2.0, h: 2.0 * r + 2.0 });
+                    }
+                }
+                b
+            }
         }
     }
 
@@ -245,8 +269,11 @@ impl Bird {
         let ink = coat(look).c[0];
         fig.cb.ear = [0.0, 0.0, 1.0, 0.0];
         fig.cb.c[5] = [0.0; 4];
-        let mut tones = |dark: u32, light: u32| {
-            for (c, rgb) in fig.cb.c.iter_mut().zip([dark, light]) {
+        // The third tone is what the shader ripples a limb with.
+        let mut tones = |own: u32, light: u32| {
+            // A lamp has no shade between the feathers, so its rims are darker.
+            let rim = mix(tone(ink, RIM), 0, if look.style == MascotLook::LampuTidur { 0.16 } else { 0.0 });
+            for (c, rgb) in fig.cb.c.iter_mut().zip([own, light, own, rim]) {
                 let [r, g, b] = unlit(rgb, look);
                 *c = [r, g, b, 1.0];
             }
@@ -276,13 +303,28 @@ impl Bird {
                     }
                 }
             }
-            Bird::Tail { .. } => tones(tone(ink, RIM), tone(ink, TAIL)),
-            Bird::Wing { .. } | Bird::Feather { .. } => tones(mix(tone(ink, RIM), 0, 0.1), tone(ink, PRIM)),
+            Bird::Tail { .. } => tones(ink, tone(ink, TAIL)),
+            Bird::Wing { .. } | Bird::Feather { .. } => tones(ink, tone(ink, PRIM)),
+        }
+        if let Bird::Wing { side, now, before, front } = self {
+            let all = bone(side, now, before, front);
+            let [o, up] = [0.0, 1.0].map(|y| m4::point(&item.world, [0.0, y, 0.0]));
+            let size = (up[0] - o[0]).hypot(up[1] - o[1]);
+            // The rest of the path's points stay on the tip, a hair apart.
+            let path = std::array::from_fn(|i| {
+                let [x, y, z, r] = all[i.min(all.len() - 1)];
+                let more = i.saturating_sub(all.len() - 1) as f32 * 1e-3;
+                let p = m4::point(&item.world, [x / UNIT + more * f32::from(side), -y / UNIT, z / UNIT]);
+                [p[0], p[1], p[2], r / UNIT * size]
+            });
+            fig.paths.push(path);
+            let part = PartCb::of(mat::LIMB, m4::ID, item.alpha);
+            fig.draws.push(Draw { geo: Geo::Mesh(MeshId::Limb), part, instances: 1, path: Some(0), casts: false });
         }
         fig.quills = self.quills().iter().map(Quill::blade).collect();
         if !fig.quills.is_empty() {
             let place = m4::mul(&item.world, &WING_IN.out());
-            let part = PartCb { prof: 1.0, ..PartCb::of(mat::HEAD, place, item.alpha) };
+            let part = PartCb { prof: 3.0, ..PartCb::of(mat::HEAD, place, item.alpha) };
             let instances = fig.quills.len() as u32;
             fig.draws.push(Draw { geo: Geo::Quills, part, instances, path: None, casts: true });
         }
@@ -312,10 +354,10 @@ impl Quill {
             pos: WING_IN.keep(root),
             nor: n.map(|v| v as f32),
             dir: mul(d, 1.0 / f64::from(WING_IN.size)).map(|v| v as f32),
-            tag: [self.light, 0.0, 0.0, 0.0],
+            tag: [self.light.max(0.0), (-self.light).max(0.0), 0.0, 0.0],
             len: long as f32,
-            wid: self.wid * 1.5 / UNIT,
-            r: if self.odd { 0.2 } else { 0.7 },
+            wid: self.wid / UNIT,
+            r: 0.5,
             ao: 1.0,
         }
     }
@@ -352,7 +394,7 @@ mod tests {
                         let (sh, wr, tip) = bones(side, shoulder, pose, pose);
                         for (n, count) in ROWS.into_iter().enumerate() {
                             // Out along the bone the row roots on.
-                            let (from, to) = if n < 2 { (wr, tip) } else { (sh, wr) };
+                            let (from, to) = if n < 1 { (wr, tip) } else { (sh, wr) };
                             let far = |q: &Quill| (q.root[0] - from.0) * (to.0 - from.0) + (q.root[1] - from.1) * (to.1 - from.1);
                             let row = &all[first(n)..first(n) + count];
                             assert!(row.windows(2).all(|w| far(&w[0]) < far(&w[1])), "{case}: row {n} is out of order");
@@ -362,6 +404,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_bone_is_the_flat_wings_tube() {
+        for (name, pose) in POSES {
+            for side in [1i8, -1] {
+                let all = bone(side, pose, pose, false);
+                let (sh, wr, tip) = bones(side, (SHOULDER.0 * f32::from(side), SHOULDER.1), pose, pose);
+                // As wide as the flat one there: 6.8 dip thinning to 3.6.
+                for (at, least, most) in [(sh, 3.2, 3.5), (wr, 2.2, 3.0), (tip, 1.6, 1.9)] {
+                    let near = |p: &&[f32; 4]| (p[0] - at.0).hypot(p[1] - at.1);
+                    let p = all.iter().min_by(|a, b| near(a).total_cmp(&near(b))).expect("a bone");
+                    assert!(near(&p) < 0.5 && (least..most).contains(&p[3]), "{name} side {side}: {p:?} at {at:?}");
+                }
+                let (first, last) = (all[0], all[all.len() - 1]);
+                assert!(first[3] == 0.0 && last[3] == 0.0, "{name} side {side}: an open end");
+            }
+        }
+    }
+
+    #[test]
+    fn the_tail_is_as_slim_as_the_flat_one() {
+        // Three plumes of 3.6 dip on rims of 4.6, apart when it fans.
+        let all = tail(0.0);
+        assert!(all.len() == 3 && all.iter().all(|q| q.wid <= 4.6), "{all:?}");
+        let fan = tail(16.0);
+        assert!((fan[0].tip[0] - fan[2].tip[0]).abs() > 4.6 && (fan[1].tip[0] - fan[2].tip[0]).abs() > 4.6, "{fan:?}");
     }
 
     #[test]
