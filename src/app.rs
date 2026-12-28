@@ -11967,8 +11967,8 @@ fn open_setup(hwnd: HWND, first_run: bool) {
     }
 }
 
-/// Settings or the setup window closed: the 3D mascots only they showed go,
-/// once neither is open.
+/// Settings or the setup window closed, or a story ended: what the 3D mascots
+/// took for it goes, once neither is open.
 fn tidy_mascots() {
     if !settings::is_open() && !setup::is_open() {
         mascot3d::tidy();

@@ -345,7 +345,7 @@ pub fn new_play() {
     ENGINE.with_borrow_mut(Engine::new_play);
 }
 
-/// The story is over. True when a `tidy` was put off for it.
+/// The story is over. True when it leaves something to `tidy`.
 pub fn end_play() -> bool {
     ENGINE.with_borrow_mut(Engine::end_play)
 }
@@ -370,8 +370,8 @@ pub fn figures(list: &scene::Shotlist) -> Option<Vec<Picture>> {
     ENGINE.with_borrow_mut(|e| e.figures(list))
 }
 
-/// A window that showed other mascots, or large ones, closed: only what the
-/// island draws stays.
+/// A window that showed other mascots, or large ones, closed, or a story
+/// ended: only what the island draws stays.
 pub fn tidy() {
     ENGINE.with_borrow_mut(Engine::tidy);
 }
@@ -567,6 +567,8 @@ impl<M: Maker> Engine<M> {
             self.missing(list.look.mascot);
             return None;
         }
+        // Up to 30 MB of targets, of no use to the mascot in its slot.
+        self.untidy = true;
         let shots = scene::story(list);
         let Some(drawn) = self.draw(&shots, true) else {
             self.missing(list.look.mascot);
@@ -1038,9 +1040,25 @@ mod tests {
         assert!(e.end_play(), "still to do");
         e.tidy();
         assert_eq!(fake.finish(), [Mascot::Cat]);
-        // Nothing closed during this one.
         e.arrived();
+        // Also when the story draws nothing of its own.
         e.new_play();
+        e.tidy();
+        assert!(e.end_play());
+        // Nothing closed during this one.
+        e.new_play();
+        assert!(!e.end_play());
+    }
+
+    #[test]
+    fn what_a_story_is_drawn_with_goes_after_it() {
+        let (fake, mut e, _) = ready(BULU);
+        e.new_play();
+        story_frames(&fake, &mut e, 1);
+        assert!(e.end_play());
+        // One that moves the head in the slot alone took nothing.
+        e.new_play();
+        frames(&fake, &mut e, 1, true, &mut 0.0);
         assert!(!e.end_play());
     }
 
