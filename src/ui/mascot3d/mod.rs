@@ -1566,6 +1566,10 @@ mod tests {
                         took.push(from.elapsed().as_secs_f64() * 1000.0);
                     }
                 }
+                // Maling angka draws the head in the slot alone.
+                if took.is_empty() {
+                    continue;
+                }
                 took.sort_by(f64::total_cmp);
                 let at = |k: usize| took[k * (took.len() - 1) / 100];
                 println!("{:<13} {:<10} {:>7.2} {:>7.2} {:>7.2}", format!("{story:?}"), style.name(), at(50), at(95), at(100));
