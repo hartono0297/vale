@@ -480,6 +480,8 @@ fn layer_runs() -> (&'static [Pass], &'static [Pass]) {
 struct Placing<'a> {
     clock: Option<(Rect, &'a str)>,
     pose: Option<Pose>,
+    /// Only the flat signs of its heads: a 3D picture has the rest.
+    signs: bool,
 }
 
 /// The idle layout as a play puts it: the mascot and the clock pushed to the
@@ -4234,6 +4236,7 @@ impl Renderer {
         let at = Placing {
             clock: play_layout(l, shape, Some(play)).clock.zip(frame.clock.as_deref()),
             pose: frame.robot.map(|r| r.pose),
+            signs: false,
         };
         let unit = super::geometry::ROBOT_COMPACT / GRID;
         let outside;
@@ -4269,6 +4272,11 @@ impl Renderer {
                 self.paint_part(part, alpha, unit, &at);
             } else if let Some(s) = solids.iter().find(|s| s.cut.parts[0] == i) {
                 self.paint_story_picture(s, alpha);
+                // A head's flat signs are not in its picture.
+                for &i in &s.cut.parts {
+                    let p = &play.parts[i];
+                    self.paint_draw(&p.draw, p.alpha * alpha, unit, &Placing { signs: true, ..at });
+                }
             }
             if cut.is_some() {
                 unsafe { target.rt.PopAxisAlignedClip() };
@@ -4460,7 +4468,12 @@ impl Renderer {
                     pose: shot.pose(base),
                 };
                 self.with_transform(head_matrix(*pivot, shot), || {
-                    self.paint_robot_at(area, robot, alpha)
+                    if at.signs {
+                        let a = alpha * self.mascot_alpha;
+                        self.robot.paint_signs(&target.rt, &target.brush, area, robot.expr, robot.pose, a, self.cat.get());
+                    } else {
+                        self.paint_robot_at(area, robot, alpha)
+                    }
                 });
             }
             Draw::Digit { index, at: to, rot_deg, home } => {
@@ -11563,7 +11576,7 @@ mod tests {
         // clock draws that character, under the same effect: no hop when it
         // takes over from the clock or hands back.
         let mut r = renderer();
-        let placing = Placing { clock: Some((clock_area(44.0), "14:32")), pose: None };
+        let placing = Placing { clock: Some((clock_area(44.0), "14:32")), pose: None, signs: false };
         for fx in [
             DigitFx::IDENTITY,
             DigitFx { ch: Some('5'), ..DigitFx::IDENTITY },
@@ -12533,7 +12546,7 @@ mod tests {
         // character exactly, in either typeface, at any scale.
         let mut r = renderer();
         let area = clock_area(44.0);
-        let placing = Placing { clock: Some((area, "14:32")), pose: None };
+        let placing = Placing { clock: Some((area, "14:32")), pose: None, signs: false };
         for ui in [UiFont::Sans, UiFont::Mono] {
             r.set_ui_font(ui).unwrap();
             for scale in [1.0, 1.5, 2.0] {
@@ -12564,7 +12577,7 @@ mod tests {
         let wide: Vec<u16> = "14:32".encode_utf16().collect();
         let line = r.layout(&wide, &r.fonts.clock, area.w, area.h).unwrap();
         let (_, _, c) = r.clock_char(&line, &wide, 4, area, None).unwrap();
-        let placing = Placing { clock: Some((area, "14:32")), pose: None };
+        let placing = Placing { clock: Some((area, "14:32")), pose: None, signs: false };
         for (dx, dy) in [(0.0, 0.0), (-20.0, 6.0)] {
             let moved = only(&mut r, 4, DigitFx { dx, dy, ..DigitFx::IDENTITY });
             let part = Draw::Digit { index: 4, at: (c.0 + dx, c.1 + dy), rot_deg: 0.0, home: c };
@@ -13294,11 +13307,27 @@ mod tests {
         behind: u32,
         crop: Rect,
     ) -> Option<Px> {
-        use crate::ui::mascot3d::{Status, status};
         use crate::ui::play::stories;
+        let stage = stories::Stage::idle(style, shape(style, w, h), beat, look, clock);
+        shot_frame(r, stories::shot(story, &stage), look, (style, w, h), beat, clock, fill, behind, crop)
+    }
+
+    /// `story_frame` of any `shot`.
+    #[allow(clippy::too_many_arguments)]
+    fn shot_frame(
+        r: &mut Renderer,
+        shot: Shot,
+        look: CatLook,
+        (style, w, h): (Style, f32, f32),
+        beat: Beat,
+        clock: bool,
+        fill: f32,
+        behind: u32,
+        crop: Rect,
+    ) -> Option<Px> {
+        use crate::ui::mascot3d::{Status, status};
         let s = shape(style, w, h);
-        let stage = stories::Stage::idle(style, s, beat, look, clock);
-        let play = PlayFrame::of(stories::shot(story, &stage), beat);
+        let play = PlayFrame::of(shot, beat);
         let robot = Some(RobotFrame { expr: Expr::Idle, pose: Pose::default() });
         r.cat.set(look);
         let clock = clock.then(|| "14:01".to_owned());
@@ -13366,6 +13395,76 @@ mod tests {
             for &m in Mascot::ALL {
                 s.spawn(move || ALL.into_iter().filter(|s| s.mascot() == m && ready_in(*s, MascotLook::BuluAsli)).for_each(one));
             }
+        });
+    }
+
+    /// The signs beside a story's head (thinking dots, a note, z, a heart)
+    /// are the flat ones in the 3D looks too.
+    #[test]
+    fn a_3d_storys_head_keeps_its_signs() {
+        use crate::theme::MascotLook;
+        use crate::ui::play::stories::{self, Slot, Stage, ready_in};
+        use crate::ui::play::trigger::{ALL, Story};
+        let size = (Style::Notch, 190.0, 34.0);
+        let crop = Rect { x: crate::ui::geometry::WINDOW_W / 2.0 - 150.0, y: 0.0, w: 300.0, h: 130.0 };
+        fn heads(draw: &mut Draw, f: &mut dyn FnMut(&mut Expr)) {
+            match draw {
+                Draw::Head { shot, .. } => f(&mut shot.expr),
+                Draw::Group { items, .. } | Draw::Clipped { items, .. } => items.iter_mut().for_each(|d| heads(d, f)),
+                _ => {}
+            }
+        }
+        fn faces(shot: &mut Shot, f: &mut dyn FnMut(&mut Expr)) {
+            if let Slot::Story(m) = &mut shot.slot {
+                f(&mut m.expr);
+            }
+            shot.parts.iter_mut().for_each(|p| heads(&mut p.draw, f));
+        }
+        let one = |story: Story| {
+            let mut r = renderer();
+            r.scale = 2.0;
+            let flat = CatLook { mascot: story.mascot(), style: MascotLook::Datar, ..CatLook::default() };
+            let at = |t: f32| {
+                let beat = Beat { spread: 1.0, alpha: 1.0, t, cut_at: None };
+                (beat, stories::shot(story, &Stage::idle(size.0, shape(size.0, size.1, size.2), beat, flat, true)))
+            };
+            // The middle moment of each face with a sign.
+            let mut signed: Vec<(Expr, Vec<f32>)> = Vec::new();
+            for t in (0..(story.secs() * 20.0) as u32).map(|i| i as f32 / 20.0) {
+                faces(&mut at(t).1, &mut |e| {
+                    if matches!(e, Expr::Music | Expr::Sing | Expr::Think | Expr::Sleep | Expr::Wave) {
+                        match signed.iter_mut().find(|(s, _)| s == e) {
+                            Some((_, ts)) => ts.push(t),
+                            None => signed.push((*e, vec![t])),
+                        }
+                    }
+                });
+            }
+            for (expr, ts) in signed {
+                let (beat, shot) = at(ts[ts.len() / 2]);
+                let mut paint = |shot, look| shot_frame(&mut r, shot, look, size, beat, true, 1.0, 0x5B6470, crop);
+                let with = paint(shot.clone(), flat).expect("flat");
+                let mut plain = shot;
+                faces(&mut plain, &mut |e| *e = Expr::Idle);
+                let without = paint(plain, flat).expect("flat");
+                // The cream of the sign on what is there without it.
+                let cream = |px: &[u8]| px[..3].iter().zip([0xE4u8, 0xED, 0xF4]).all(|(a, b)| a.abs_diff(b) < 40);
+                let signs: Vec<usize> = (0..with.w * with.h).map(|i| i * 4).filter(|&i| cream(&with.bgra[i..]) && !cream(&without.bgra[i..])).collect();
+                assert!(!signs.is_empty(), "{story:?} {expr:?} at {} s: no sign to look for", beat.t);
+                for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                    let look = CatLook { style, ..flat };
+                    let stage = Stage::idle(size.0, shape(size.0, size.1, size.2), beat, look, true);
+                    let Some(solid) = once_ready(|| paint(stories::shot(story, &stage), look)) else { return };
+                    let solid = solid.expect("drawn when ready");
+                    let kept = signs.iter().filter(|&&i| cream(&solid.bgra[i..])).count();
+                    assert_eq!(kept, signs.len(), "{story:?} {style:?} {expr:?} at {} s", beat.t);
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            let all: Vec<_> = ALL.into_iter().filter(|s| ready_in(*s, MascotLook::BuluAsli)).map(|story| (story, s.spawn(move || one(story)))).collect();
+            let lost: Vec<_> = all.into_iter().filter_map(|(story, t)| t.join().is_err().then_some(story)).collect();
+            assert!(lost.is_empty(), "{lost:?} lose a sign");
         });
     }
 

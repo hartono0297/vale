@@ -1868,6 +1868,24 @@ impl RobotPainter {
         unsafe { rt.SetTransform(&previous) };
     }
 
+    /// The signs of a story's head filling `area`, whose picture is drawn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_signs(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        area: Rect,
+        expr: Expr,
+        pose: Pose,
+        alpha: f32,
+        look: CatLook,
+    ) {
+        let mut previous = Matrix3x2::default();
+        unsafe { rt.GetTransform(&mut previous) };
+        self.signs(rt, brush, area, expr, pose, alpha, look, &previous);
+        unsafe { rt.SetTransform(&previous) };
+    }
+
     /// The flat cream signs beside a 3D head filling `area`, as `paint` has
     /// them. Leaves the target's transform changed.
     #[allow(clippy::too_many_arguments)]
