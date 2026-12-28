@@ -6,9 +6,9 @@
 
 use super::accessory;
 use super::coat::{coat, linear};
-use super::figures::{self, FigurePart};
+use super::figures::{self, FigurePart, falk::Bird};
 use super::pose::{Eye, Pose3, pose3};
-use super::shape::{self, MeshId, V3, cross, dot, norm, sstep, sub};
+use super::shape::{self, Blade, MeshId, V3, cross, dot, norm, sstep, sub};
 use super::{Request, Stage};
 use crate::theme::{CatAccessory, Mascot, MascotLook};
 use crate::ui::cat_style::{CatLook, EYES_DARK};
@@ -203,6 +203,8 @@ pub enum Geo {
     Extra(Mascot),
     /// `Fur`, of a story's body.
     FigureFur(FigurePart, u32),
+    /// The figure's own feathers (`Figure::quills`).
+    Quills,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +224,8 @@ pub struct Figure {
     pub cb: FigureCb,
     pub paths: Vec<Path>,
     pub draws: Vec<Draw>,
+    /// Feathers laid out for this frame, a wing's (`Geo::Quills`).
+    pub quills: Vec<Blade>,
 }
 
 /// The Settings stage's floor: `Stage` in `stage.hlsl`.
@@ -359,7 +363,7 @@ pub fn single(req: &Request) -> Shot {
     cb.key_p = KEY_AT;
     let dens = if small { 0.12 } else { (wf.min(hf) / 520.0).clamp(0.62, 1.0) };
     let figure = |mirror: f32, dens: f32| {
-        let mut fig = Figure { cb: FigureCb { mirror, ..cb }, paths: Vec::new(), draws: Vec::new() };
+        let mut fig = Figure { cb: FigureCb { mirror, ..cb }, paths: Vec::new(), draws: Vec::new(), quills: Vec::new() };
         mascot(&mut fig, look, &s, &m4::ID, 1.0, dens, 2.0 / req.unit_px);
         fig
     };
@@ -757,6 +761,8 @@ pub enum Piece {
     CorgiBody { pose: BodyPose, face: f32 },
     /// Its rump from behind, the top of its back at the origin.
     CorgiRump { pose: RumpPose },
+    /// A piece of the falk below its head, in dip from between its feet.
+    Bird(Bird),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -855,7 +861,7 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
         ]);
         cb.cam = std::array::from_fn(|i| CAM[i] + at[i]);
         cb.key_p = std::array::from_fn(|i| KEY_AT[i] + at[i]);
-        Figure { cb, paths: Vec::new(), draws: Vec::new() }
+        Figure { cb, paths: Vec::new(), draws: Vec::new(), quills: Vec::new() }
     };
     // Seen straight on, as a limb is, so its paws are where the flat ones are.
     let straight_on = || {
@@ -870,7 +876,7 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
         );
         cb.cam = [middle[0], middle[1], 60.0];
         cb.key_p = std::array::from_fn(|i| key[i] as f32 * 60.0 + [middle[0], middle[1], 0.0][i]);
-        Figure { cb, paths: Vec::new(), draws: Vec::new() }
+        Figure { cb, paths: Vec::new(), draws: Vec::new(), quills: Vec::new() }
     };
     let mut fig = match &item.piece {
         Piece::CorgiBody { pose, face } => {
@@ -901,7 +907,7 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
             mascot(&mut fig, list.look, &s, &item.world, item.alpha, 0.12, px / size);
             fig
         }
-        Piece::Limb { path, width, kind } => {
+        Piece::Limb { .. } | Piece::Bird(_) => {
             let mut cb = figure_cb(list.look, &Pose3::REST, true);
             // Seen straight on, so it lies exactly on its path; its depth
             // follows the heads' camera.
@@ -915,8 +921,12 @@ fn story_figure(list: &Shotlist, rect: &Rect, item: &Item, lvp: &M4, key: V3) ->
             cb.vp = vp;
             cb.cam = [middle[0], middle[1], 60.0];
             cb.key_p = std::array::from_fn(|i| key[i] as f32 * 60.0 + [middle[0], middle[1], 0.0][i]);
-            let mut fig = Figure { cb, paths: Vec::new(), draws: Vec::new() };
-            limb(&mut fig, list.look, path, width, *kind, item);
+            let mut fig = Figure { cb, paths: Vec::new(), draws: Vec::new(), quills: Vec::new() };
+            match &item.piece {
+                Piece::Limb { path, width, kind } => limb(&mut fig, list.look, path, width, *kind, item),
+                Piece::Bird(bird) => bird.draw(&mut fig, list.look, item),
+                _ => {}
+            }
             fig
         }
     };

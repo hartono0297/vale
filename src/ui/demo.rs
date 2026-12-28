@@ -1273,6 +1273,7 @@ fn falk_scene(hang: bool, style: Style, shape: ShapeRect, coat: FalkColor) -> st
         tail_spread: 0.0,
         tuck: false,
     };
+    let look = CatLook { mascot: Mascot::Falk, falk: coat, ..CatLook::default() };
     let mut shot = stories::Shot::rest(style, shape);
     shot.slot = Slot::Empty;
     let part = |layer, draw| Part { layer, draw, alpha: 1.0 };
@@ -1281,7 +1282,7 @@ fn falk_scene(hang: bool, style: Style, shape: ShapeRect, coat: FalkColor) -> st
         let room = spread_offsets(idle_layout_lead(shape, true, true, 0.0), shape, 1.0);
         let slot = room.robot.expect("the idle island has a mascot slot");
         let at = (slot.x + slot.w / 2.0 + 6.0, bottom + 0.4);
-        let b = bird_parts(&pose, coat);
+        let b = bird_parts(&pose, look);
         let mut back = vec![b.tail];
         back.extend(b.body);
         let mut front = b.feet;
@@ -1291,7 +1292,7 @@ fn falk_scene(hang: bool, style: Style, shape: ShapeRect, coat: FalkColor) -> st
         shot.parts.push(part(Layer::Front, bird_at(at, 180.0, 1.0, 1.0, front)));
     } else {
         let at = (shape.x + shape.w + 48.0, bottom + 46.0);
-        shot.parts.push(part(Layer::Back, bird_at(at, 0.0, 1.0, 1.0, vec![bird(&pose, coat)])));
+        shot.parts.push(part(Layer::Back, bird_at(at, 0.0, 1.0, 1.0, vec![bird(&pose, look)])));
     }
     shot
 }

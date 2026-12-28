@@ -12466,7 +12466,7 @@ mod tests {
                 let paint = |r: &mut Renderer, accessory: CatAccessory, falk: bool| {
                     let look = CatLook { mascot: Mascot::Falk, falk: color, accessory, ..CatLook::default() };
                     r.cat.set(look);
-                    let fig = bird_at((s.x + s.w + 60.0, s.y + s.h + 55.0), rot, 1.0, 1.0, vec![bird(&pose, color)]);
+                    let fig = bird_at((s.x + s.w + 60.0, s.y + s.h + 55.0), rot, 1.0, 1.0, vec![bird(&pose, look)]);
                     let b = fig.bounds();
                     let parts = if falk { vec![Part { layer: Layer::Back, draw: fig, alpha: 1.0 }] } else { Vec::new() };
                     let play = PlayFrame { parts, ..play_frame(0.0) };
@@ -13384,12 +13384,17 @@ mod tests {
                     if alpha < 0.3 {
                         continue;
                     }
-                    let slot = stage(*beat).room().robot.expect("a slot");
+                    let mut slot = stage(*beat).room().robot.expect("a slot");
+                    // Where a head that walks is.
+                    if let Slot::Story(m) = shot.slot {
+                        (slot.x, slot.y) = (slot.x + m.dx, (slot.y + m.dy).max(0.0));
+                    }
                     let mut paint = |look| story_frame(&mut r, story, look, size, *beat, true, 1.0, 0x5B6470, slot);
                     let flat = paint(CatLook { style: MascotLook::Datar, ..look }).expect("flat");
-                    // Too little of a head still down in the floor to tell by.
-                    let island = &flat.bgra[..4];
-                    let head = flat.bgra.chunks_exact(4).filter(|px| *px != island).count();
+                    // Too little of a head still down in the floor to tell by:
+                    // the rest is the island and what is behind it.
+                    let (island, behind) = (&flat.bgra[..3], [0x70, 0x64, 0x5B]);
+                    let head = flat.bgra.chunks_exact(4).filter(|px| px[..3] != *island && px[..3] != behind).count();
                     if head * 8 < flat.w * flat.h {
                         continue;
                     }

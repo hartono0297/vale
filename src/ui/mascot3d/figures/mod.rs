@@ -4,7 +4,7 @@
 
 pub mod cat;
 pub mod corgi;
-mod falk;
+pub mod falk;
 mod octopus;
 
 use windows_numerics::Matrix3x2;
@@ -40,6 +40,7 @@ pub enum FigurePart {
     CorgiFoot,
     /// Its rump from behind.
     CorgiSeat,
+    FalkBody,
 }
 
 impl FigurePart {
@@ -50,6 +51,7 @@ impl FigurePart {
             FigurePart::CorgiTorso | FigurePart::CorgiHips | FigurePart::CorgiTail | FigurePart::CorgiLeg | FigurePart::CorgiFoot | FigurePart::CorgiSeat => {
                 Mascot::Corgi
             }
+            FigurePart::FalkBody => Mascot::Falk,
         }
     }
 }
@@ -68,7 +70,7 @@ pub fn build(m: Mascot) -> Vec<FigureMesh> {
         Mascot::Cat => cat::build(),
         Mascot::Octopus => octopus::build(),
         Mascot::Corgi => corgi::build(),
-        _ => Vec::new(),
+        Mascot::Falk => falk::build(),
     }
 }
 
@@ -192,6 +194,8 @@ fn add(draw: &Draw, m: &Matrix3x2, unit: f32, out: &mut Vec<Item>) {
             let path = path.iter().map(|p| (p.0 * m.M11 + p.1 * m.M21 + m.M31, p.0 * m.M12 + p.1 * m.M22 + m.M32)).collect();
             put(Piece::Limb { path, width: width.iter().map(|w| w * size).collect(), kind: *kind }, m4::ID);
         }
+        // The bird's pieces are in dip from between its feet.
+        Draw::Solid { piece: piece @ Piece::Bird(_), .. } => put(piece.clone(), on_grid(m, (0.0, 0.0), ROBOT_COMPACT / GRID)),
         Draw::Solid { piece, .. } => {
             let at = if matches!(piece, Piece::CatPaw | Piece::CorgiRump { .. }) { (0.0, 0.0) } else { HEAD_PIVOT };
             put(piece.clone(), on_grid(m, at, unit));

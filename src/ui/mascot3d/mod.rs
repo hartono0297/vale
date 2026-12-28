@@ -1626,6 +1626,10 @@ mod tests {
                         shaded.push(pixels as f64);
                     }
                 }
+                // Maling angka draws the head in the slot alone.
+                if took.is_empty() {
+                    continue;
+                }
                 let at = |v: &mut Vec<f64>, k: usize| {
                     v.sort_by(f64::total_cmp);
                     v[k * (v.len() - 1) / 100]
