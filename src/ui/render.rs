@@ -9012,7 +9012,7 @@ mod tests {
 
     #[test]
     fn the_face_edge_holds_through_the_shrink() {
-        use crate::theme::{CatColor, MascotLook};
+        use crate::theme::CatColor;
         use crate::ui::geometry::{NotchSize, shape_sized};
         // A pale face: its surface-colour edge is the fill's, so it does not
         // dip while the pill's content fades in.
