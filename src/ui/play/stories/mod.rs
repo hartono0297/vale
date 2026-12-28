@@ -1058,10 +1058,7 @@ macro_rules! story_contract_tests {
             use $crate::ui::play::state::Beat;
             use $crate::ui::play::stories::{CONTRACT_SIZES, ready_in, same_timeline};
             for look in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
-                // Corgi and falk get theirs later.
-                if !ready_in($story, look) {
-                    continue;
-                }
+                assert!(ready_in($story, look), "{:?} has no 3D figures", $story);
                 for style in [Style::Notch, Style::Pill] {
                     for (w, h) in CONTRACT_SIZES {
                         for clock in contract_clocks() {
