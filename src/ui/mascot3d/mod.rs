@@ -265,6 +265,9 @@ struct Engine<M: Maker = Pc> {
     pace: Pace,
     /// The running story's own.
     story_pace: Pace,
+    /// A story is on the island, and whether a `tidy` waits for its end.
+    playing: bool,
+    untidy: bool,
     unsupported: bool,
     /// Failures since the last picture.
     failed: u8,
@@ -334,6 +337,11 @@ pub fn new_play() {
     ENGINE.with_borrow_mut(Engine::new_play);
 }
 
+/// The story is over. True when a `tidy` was put off for it.
+pub fn end_play() -> bool {
+    ENGINE.with_borrow_mut(Engine::end_play)
+}
+
 pub fn status() -> Status {
     ENGINE.with_borrow(Engine::status)
 }
@@ -377,6 +385,8 @@ impl<M: Maker> Engine<M> {
             fade_from: None,
             pace: Pace::default(),
             story_pace: Pace::default(),
+            playing: false,
+            untidy: false,
             unsupported: false,
             failed: 0,
             gpu: None,
@@ -400,6 +410,11 @@ impl<M: Maker> Engine<M> {
     }
 
     fn tidy(&mut self) {
+        // The card is away meanwhile, and a story's pictures are not kept.
+        if self.playing {
+            self.untidy = true;
+            return;
+        }
         let Some((_, m)) = self.chosen.filter(|(look, _)| look.is_3d() && self.on) else {
             return self.free();
         };
@@ -488,6 +503,12 @@ impl<M: Maker> Engine<M> {
 
     fn new_play(&mut self) {
         self.story_pace = Pace::default();
+        self.playing = true;
+    }
+
+    fn end_play(&mut self) -> bool {
+        self.playing = false;
+        std::mem::take(&mut self.untidy)
     }
 
     fn has(&self, m: Mascot) -> bool {
@@ -1000,6 +1021,24 @@ mod tests {
         assert_eq!((&card.1, fake.0.opened.get()), (&vec![Mascot::Cat], 1));
         assert!(e.kept.iter().all(|(k, _)| k.stage.is_none() && k.look.mascot == Mascot::Cat));
         assert_eq!((e.status(), e.fade(fake.now())), (Status::Ready, 1.0));
+    }
+
+    #[test]
+    fn a_settings_closed_during_a_story_is_tidied_after_it() {
+        let (fake, mut e, _) = ready(BULU);
+        settings_shown(&fake, &mut e);
+        e.new_play();
+        e.tidy();
+        // The card stays: a story has no kept picture to show without it.
+        story_frames(&fake, &mut e, 1);
+        assert_eq!(e.fade(fake.now()), 1.0);
+        assert!(e.end_play(), "still to do");
+        e.tidy();
+        assert_eq!(fake.finish(), [Mascot::Cat]);
+        // Nothing closed during this one.
+        e.arrived();
+        e.new_play();
+        assert!(!e.end_play());
     }
 
     #[test]

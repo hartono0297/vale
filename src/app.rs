@@ -3045,6 +3045,9 @@ impl App {
         if let Some(story) = out.finished {
             self.last_story = Some(story);
             self.last_play_at = Some(now);
+            if mascot3d::end_play() {
+                tidy_mascots();
+            }
             // The notch peek may run again: its poll restarts if it stopped.
             self.sync_pointer_watch(now);
         }
