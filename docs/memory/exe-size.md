@@ -643,6 +643,7 @@ No new crate or `windows` feature.
 |---|---|
 | v5.12.0 (GitHub release) | 6,844,928 |
 | a219377 (maskot-3d branch) | 7,342,592 (+497,664, +486.0 KiB, +7.27 %) |
+| v5.13.0 (GitHub release) | 7,332,352 (+487,424, +476.0 KiB, +7.12 %) |
 
 No new crate. One new `windows` feature, `Win32_Graphics_Direct3D_Fxc`, which
 only the tests use; Direct3D 11 was already in for the screen recording. The
