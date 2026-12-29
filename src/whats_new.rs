@@ -29,6 +29,29 @@ pub struct Entry {
 /// Newest first. Add the entry for a version before bumping it.
 pub static ENTRIES: &[Entry] = &[
     Entry {
+        version: "5.13.0",
+        id: &[
+            "Dua gaya 3D untuk maskot: Bulu asli dan Lampu tidur. Pilih di Pengaturan → Maskot → Gaya.",
+            "Berlaku untuk semua maskot, dan semua ceritanya ikut 3D.",
+            "Gaya Datar tetap bawaan. Kalau tidak kamu ganti, maskotnya sama seperti sebelumnya.",
+            "Gaya 3D butuh sekitar 20 MB memori tambahan, dan kartu grafis hanya saat maskot bergerak.",
+        ],
+        en: &[
+            "Two 3D styles for the mascot: Real fur and Night light. Pick in Settings → Mascot → Style.",
+            "They work for every mascot, and all the stories are in 3D too.",
+            "Flat stays the default. If you change nothing, the mascot looks the same as before.",
+            "3D takes about 20 MB more memory, and the graphics card only while the mascot moves.",
+        ],
+        go: &[(
+            0,
+            Go {
+                section: Section::Cat,
+                sticky: false,
+                row: Key::MascotLookLabel,
+            },
+        )],
+    },
+    Entry {
         version: "5.12.0",
         id: &[
             "Tambah acara di Kalender tanpa login Google. Acaranya disimpan di PC ini.",
