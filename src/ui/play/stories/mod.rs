@@ -1402,11 +1402,13 @@ mod tests {
     }
 
     #[test]
-    fn every_story_is_ready() {
+    fn every_story_is_ready_in_every_look() {
         // All thirteen have a timeline: each is in the pool and moves
         // something halfway through, its own mascot with the clock on.
         for story in crate::ui::play::trigger::ALL {
-            assert!(ready(story), "{story:?}");
+            for &style in MascotLook::ALL {
+                assert!(ready_in(story, style), "{story:?} in {style:?}");
+            }
             let look = CatLook { mascot: story.mascot(), ..Default::default() };
             let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
             let beat = Beat { spread: 1.0, alpha: 1.0, t: story.secs() / 2.0, cut_at: None };
