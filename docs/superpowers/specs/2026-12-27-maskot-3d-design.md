@@ -227,7 +227,8 @@ the island: 210 x 76 dip, everything drawn twice, nothing shared. Full smoothing
 at 200% does not fit in a 16.7 ms frame, and in the finished stories half looks
 the same at 100, 125 and 150% too, enlarged six times and in motion. So
 **stories use half smoothing at every scale** *(my call)*. The everyday mascot
-uses it above 150% only: on a smaller head the fur flickers more as it moves.
+uses it only where its head is wider than 39 px, which for the one in the notch
+is above 150%: on a smaller head the fur flickers more as it moves.
 
 **The limit:** on this Intel UHD at 200% scale, all 3D work of a story frame
 including the copy back takes at most **10 ms median and 13 ms at the 95th

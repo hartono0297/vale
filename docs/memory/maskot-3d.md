@@ -51,11 +51,12 @@ coats and poses; the numbers in the code are ported from it.
 - **Stories** ([[mascot-play]]) keep their beats, layers and clips; the art
   functions return `Draw::Solid` pieces and `figures::pictures` groups them.
 - **`mascot3d::tidy`** leaves only what the island draws. Settings, the setup
-  window and the end of a story call it.
-- **Smoothing** (`ss`, samples each way per pixel): stories 2, the everyday
-  head 4 up to 150 % scale and 2 above. When 30 moving pictures average over
-  10 ms, the everyday head goes to 2, then to every second frame, for the
-  session. Stories do not count for that.
+  window and the end of a story call it. The card is away meanwhile, 0.1 s at
+  least, and every place shows a picture it has kept.
+- **Smoothing** (`ss`, samples each way per pixel): stories 2; the everyday
+  head 4 while it is at most 39 px wide (in the notch: up to 150 % scale),
+  else 2. When 30 moving pictures average over 10 ms, it goes to 2, then to
+  every second frame, for the session. Stories do not count for that.
 
 ## Numbers (2026-12-29, i7-10510U, Intel UHD, 100 % scale, cat on Kaca)
 
@@ -97,6 +98,10 @@ idea left for that.
   sets the state it needs.
 - **Two branches that both changed a shader:** take both `.hlsl` changes, then
   compile. Never merge `.dxbc` or `hashes.txt` by hand.
+- **Tidy after the frame, not before.** Tidying at the end of a story took the
+  card away before the first frame without the story was drawn. A story cut
+  short in a squash had no kept picture of the resting head, so the mascot
+  blinked (made in a219377, fixed in ca01247: `end_frame` says when).
 - **Freed is not given back.** The driver keeps dropped targets until
   `IDXGIDevice3::Trim`, and a trim within the first three draws frees nothing.
 - **An everyday mascot and a story drawn in turn** at a large scale rebuild
@@ -111,6 +116,12 @@ idea left for that.
   19 times in two hours (`LiveKernelEvent` 141 in the Application log), at least
   7 of them under the engine's own tests. None since the driver of December
   2026 (31.0.101.2146). The cause was never proven.
+
+## Known and accepted
+
+A notice or a sticky note peek that needs the mascot at a size not kept yet,
+in the 0.1 s the card is away after a story, stays empty for that moment, and
+the island's mascot with it. Both fade in when the card is back.
 
 ## Not checked
 
