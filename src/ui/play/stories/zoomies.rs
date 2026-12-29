@@ -10,7 +10,6 @@ use std::f32::consts::TAU;
 
 use super::corgi_cast::{Cast, Lane, cast, lane, seg, walk};
 use super::{Ease, MascotShot, Shot, Stage, blinks, bump, island_box, kept, kf, lerp};
-use crate::ui::mascot::corgi_ink;
 use crate::ui::play::art::corgi::{BodyPose, Figure, HEAD_DX};
 use crate::ui::play::shape::{lip_dent, rigid};
 use crate::ui::play::trigger::Story;
@@ -130,7 +129,7 @@ pub fn shot(stage: &Stage) -> Shot {
     let m = rigid(style, s, &out.deform);
     let pose = BodyPose { phase: w.phase, gait: w.gait, speed: speed(t), sploot: sploot(t), wag: (4.9..6.3).contains(&t), t, ..BodyPose::STAND };
     let fig = Figure { face: w.face, grow: grow(t), pose, head_dy: pant(t), head: face(t) };
-    let cue = cast(&mut out, &lane, &m, a, &Cast { show: show(t), x, lift: 0.0, fig }, corgi_ink(look.corgi));
+    let cue = cast(&mut out, &lane, &m, a, &Cast { show: show(t), x, lift: 0.0, fig }, look);
     // Lying flat it presses the lip down under its chest.
     if sploot(t) > 0.0 {
         out.deform.dents.push(lip_dent(style, s, cue.head.0, 7.5, 1.4 * sploot(t) * settle));
@@ -144,6 +143,7 @@ mod tests {
     use super::*;
     use crate::theme::{CorgiColor, Mascot};
     use crate::ui::cat_style::CatLook;
+    use crate::ui::mascot::corgi_ink;
     use crate::ui::play::shape::is_rest;
     use crate::ui::play::state::Beat;
     use crate::ui::play::stories::{Draw, FRAME_FADE, Slot, figure_heads, wind_down_frames};

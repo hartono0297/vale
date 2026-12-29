@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
-use crate::theme::{Mascot, MascotPlay};
-use crate::ui::play::stories::ready;
+use crate::theme::{Mascot, MascotLook, MascotPlay};
+use crate::ui::mascot3d::Status;
+use crate::ui::play::stories::ready_in;
 
 /// An automatic story only plays once the owner has been idle this long: any
 /// sooner they are mid-keystroke.
@@ -115,9 +116,9 @@ fn owns(story: Story, mascot: Mascot, clock_on: bool) -> bool {
 }
 
 /// `story` is the mascot's to play now: it owns it and it is ready
-/// (`stories::ready`).
-fn playable(story: Story, mascot: Mascot, clock_on: bool) -> bool {
-    owns(story, mascot, clock_on) && ready(story)
+/// in `style` (`stories::ready_in`).
+fn playable(story: Story, mascot: Mascot, clock_on: bool, style: MascotLook) -> bool {
+    owns(story, mascot, clock_on) && ready_in(story, style)
 }
 
 /// Every story the mascot owns, ready or not, without the clock ones when
@@ -127,15 +128,21 @@ fn owned(mascot: Mascot, clock_on: bool) -> Vec<Story> {
     ALL.into_iter().filter(|s| owns(*s, mascot, clock_on)).collect()
 }
 
-/// The stories the mascot can play. Empty when none is ready, and then it
+/// The stories the mascot can play in `style`. Empty when none is ready, and then it
 /// never plays (`gate::Env::has_story`).
-pub fn pool(mascot: Mascot, clock_on: bool) -> Vec<Story> {
-    ALL.into_iter().filter(|s| playable(*s, mascot, clock_on)).collect()
+pub fn pool(mascot: Mascot, clock_on: bool, style: MascotLook) -> Vec<Story> {
+    ALL.into_iter().filter(|s| playable(*s, mascot, clock_on, style)).collect()
 }
 
 /// `pool` is not empty, without building it (read on every frame of a play).
-pub fn has_ready(mascot: Mascot, clock_on: bool) -> bool {
-    ALL.into_iter().any(|s| playable(s, mascot, clock_on))
+pub fn has_ready(mascot: Mascot, clock_on: bool, style: MascotLook) -> bool {
+    ALL.into_iter().any(|s| playable(s, mascot, clock_on, style))
+}
+
+/// Whether a story can be drawn: in a 3D look none starts before the mascot
+/// is there. One already `playing` goes on.
+pub fn drawable(style: MascotLook, status: Status, playing: bool) -> bool {
+    !style.is_3d() || playing || status == Status::Ready
 }
 
 /// Never returns `last`, unless it is the pool's only story. `roll` is a
@@ -144,11 +151,12 @@ pub fn has_ready(mascot: Mascot, clock_on: bool) -> bool {
 pub fn pick(
     mascot: Mascot,
     clock_on: bool,
+    style: MascotLook,
     last: Option<Story>,
     moment: Moment,
     roll: u32,
 ) -> Story {
-    pick_from(&pool(mascot, clock_on), mascot, last, moment, roll)
+    pick_from(&pool(mascot, clock_on, style), mascot, last, moment, roll)
 }
 
 /// `pick` from `pool`, the stories of `mascot`.
@@ -231,6 +239,7 @@ pub fn cooldown(preset: MascotPlay) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::mascot3d::figures;
 
     #[test]
     fn the_presence_window_is_fifteen_seconds_to_five_minutes() {
@@ -257,10 +266,10 @@ mod tests {
         // The real pool, ready stories only: the four clock stories drop out
         // and each mascot still has two to choose between.
         for &m in Mascot::ALL {
-            let pool = pool(m, false);
+            let pool = pool(m, false, MascotLook::Datar);
             assert!(pool.len() >= 2, "{m:?}: {pool:?}");
             assert!(pool.iter().all(|s| !s.needs_clock()), "{m:?}: {pool:?}");
-            assert!(has_ready(m, false), "{m:?}");
+            assert!(has_ready(m, false, MascotLook::Datar), "{m:?}");
         }
     }
 
@@ -268,8 +277,8 @@ mod tests {
     fn only_ready_stories_are_in_the_pool() {
         for &m in Mascot::ALL {
             for clock_on in [true, false] {
-                let want: Vec<Story> = owned(m, clock_on).into_iter().filter(|s| ready(*s)).collect();
-                assert_eq!(pool(m, clock_on), want, "{m:?} clock_on={clock_on}");
+                let want: Vec<Story> = owned(m, clock_on).into_iter().filter(|s| ready_in(*s, MascotLook::Datar)).collect();
+                assert_eq!(pool(m, clock_on, MascotLook::Datar), want, "{m:?} clock_on={clock_on}");
             }
         }
         // Derived, no per-mascot lists (P27): every story is ready, so the
@@ -277,10 +286,10 @@ mod tests {
         // with the clock off.
         for &m in Mascot::ALL {
             for clock_on in [true, false] {
-                assert_eq!(pool(m, clock_on), owned(m, clock_on), "{m:?} clock_on={clock_on}");
-                assert!(!pool(m, clock_on).is_empty(), "{m:?} clock_on={clock_on}");
+                assert_eq!(pool(m, clock_on, MascotLook::Datar), owned(m, clock_on), "{m:?} clock_on={clock_on}");
+                assert!(!pool(m, clock_on, MascotLook::Datar).is_empty(), "{m:?} clock_on={clock_on}");
             }
-            assert!(pool(m, false).iter().all(|s| !s.needs_clock()), "{m:?}");
+            assert!(pool(m, false, MascotLook::Datar).iter().all(|s| !s.needs_clock()), "{m:?}");
         }
     }
 
@@ -288,11 +297,37 @@ mod tests {
     fn has_ready_says_whether_the_pool_has_a_story() {
         for &m in Mascot::ALL {
             for clock_on in [true, false] {
-                assert_eq!(has_ready(m, clock_on), !pool(m, clock_on).is_empty(), "{m:?} clock_on={clock_on}");
+                assert_eq!(has_ready(m, clock_on, MascotLook::Datar), !pool(m, clock_on, MascotLook::Datar).is_empty(), "{m:?} clock_on={clock_on}");
             }
         }
-        assert!(has_ready(Mascot::Falk, true));
-        assert!(has_ready(Mascot::Corgi, false));
+        assert!(has_ready(Mascot::Falk, true, MascotLook::Datar));
+        assert!(has_ready(Mascot::Corgi, false, MascotLook::Datar));
+    }
+
+    #[test]
+    fn it_waits_for_ready() {
+        for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+            for status in [Status::Off, Status::Preparing, Status::Unsupported] {
+                assert!(!drawable(style, status, false), "{style:?} {status:?}");
+                // One that runs is not ended by it.
+                assert!(drawable(style, status, true), "{style:?} {status:?}");
+            }
+            assert!(drawable(style, Status::Ready, false), "{style:?}");
+        }
+        assert!(drawable(MascotLook::Datar, Status::Off, false));
+    }
+
+    #[test]
+    fn a_3d_look_plays_only_the_stories_with_figures() {
+        for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+            for &m in Mascot::ALL {
+                for clock_on in [true, false] {
+                    let want: Vec<Story> = owned(m, clock_on).into_iter().filter(|s| figures::ready(*s)).collect();
+                    assert_eq!(pool(m, clock_on, style), want, "{m:?} {style:?}");
+                    assert_eq!(has_ready(m, clock_on, style), !want.is_empty(), "{m:?} {style:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -511,9 +546,9 @@ mod tests {
         assert_eq!(owned(Mascot::Corgi, false), vec![Story::Zoomies, Story::PantatLubang]);
         assert_eq!(corgi.map(Story::secs), [8.6, 8.6, 7.6]);
         assert_eq!(Story::warm(Mascot::Corgi), Story::Zoomies);
-        assert_eq!(pool(Mascot::Corgi, true), corgi.to_vec());
-        assert_eq!(pool(Mascot::Corgi, false), vec![Story::Zoomies, Story::PantatLubang]);
-        assert!(has_ready(Mascot::Corgi, true) && has_ready(Mascot::Corgi, false));
+        assert_eq!(pool(Mascot::Corgi, true, MascotLook::Datar), corgi.to_vec());
+        assert_eq!(pool(Mascot::Corgi, false, MascotLook::Datar), vec![Story::Zoomies, Story::PantatLubang]);
+        assert!(has_ready(Mascot::Corgi, true, MascotLook::Datar) && has_ready(Mascot::Corgi, false, MascotLook::Datar));
     }
 
     #[test]

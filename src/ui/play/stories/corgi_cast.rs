@@ -12,7 +12,7 @@ use windows_numerics::Matrix3x2;
 use super::{Draw, HEAD_PIVOT, Layer, MascotShot, Part, Shot, Slot, group_matrix, kept};
 use crate::config::Style;
 use crate::ui::geometry::{IdleLayout, ShapeRect, corner_radius};
-use crate::ui::mascot::CorgiInk;
+use crate::ui::cat_style::CatLook;
 use crate::ui::play::art::corgi::{FLOOR_Y, Figure, HEAD_DX, figure_items, head_point, mouth_point};
 use crate::ui::robot::{Expr, GRID};
 
@@ -153,7 +153,7 @@ fn apply(m: &Matrix3x2, p: (f32, f32)) -> (f32, f32) {
 /// empty (or the resting head fading back in) and the figure stands from
 /// `lane.top` (its head on the slot head's) down to `lane.floor` as it
 /// grows, its body fading in by `2 grow`.
-pub(super) fn cast(out: &mut Shot, lane: &Lane, m: &Matrix3x2, a: f32, c: &Cast, ink: CorgiInk) -> Cue {
+pub(super) fn cast(out: &mut Shot, lane: &Lane, m: &Matrix3x2, a: f32, c: &Cast, look: CatLook) -> Cue {
     let u = lane.unit;
     let fig_k = kept(a, 0.15, 0.73);
     let ease = kept(a, 0.4, 1.0);
@@ -202,7 +202,7 @@ pub(super) fn cast(out: &mut Shot, lane: &Lane, m: &Matrix3x2, a: f32, c: &Cast,
     let world = apply(m, origin);
     let turn = m.M12.atan2(m.M11).to_degrees();
     let fig = Figure { head: h, ..c.fig };
-    let (body, head) = figure_items(&fig, ink);
+    let (body, head) = figure_items(&fig, look);
     let group = |item: Draw| Draw::Group { at: world, rot_deg: turn, scale: (u, u), pivot: (0.0, 0.0), items: vec![item] };
     if c.fig.grow > 0.0 {
         out.parts.push(Part { layer: Layer::Dark, draw: group(body), alpha: shown * (2.0 * c.fig.grow).clamp(0.0, 1.0) });
@@ -291,8 +291,6 @@ mod tests {
         }
     }
 
-    use crate::theme::CorgiColor;
-    use crate::ui::mascot::corgi_ink;
     use crate::ui::play::art::corgi::{BodyPose, Figure};
     use crate::ui::play::stories::{Draw, Layer, MascotShot, Shot, Slot, figure_heads};
     use crate::ui::robot::Expr;
@@ -318,7 +316,7 @@ mod tests {
     fn in_its_slot_the_figure_is_the_slot_head() {
         let (l, s) = lane_190();
         let mut out = Shot::rest(Style::Notch, s);
-        let cue = cast(&mut out, &l, &Matrix3x2::identity(), 1.0, &Cast { show: 0.5, x: l.left, lift: 0.0, fig: standing(0.0) }, corgi_ink(CorgiColor::Jeruk));
+        let cue = cast(&mut out, &l, &Matrix3x2::identity(), 1.0, &Cast { show: 0.5, x: l.left, lift: 0.0, fig: standing(0.0) }, CatLook::default());
         let Slot::Story(m) = out.slot else { panic!("{:?}", out.slot) };
         close(m.dx, 16.625);
         assert_eq!((m.dy, m.alpha), (0.0, 1.0));
@@ -334,7 +332,7 @@ mod tests {
     fn taken_over_the_slot_is_empty_and_the_body_stands_on_the_lip() {
         let (l, s) = lane_190();
         let mut out = Shot::rest(Style::Notch, s);
-        let cue = cast(&mut out, &l, &Matrix3x2::identity(), 1.0, &Cast { show: 1.0, x: l.left, lift: 0.0, fig: standing(1.0) }, corgi_ink(CorgiColor::Jeruk));
+        let cue = cast(&mut out, &l, &Matrix3x2::identity(), 1.0, &Cast { show: 1.0, x: l.left, lift: 0.0, fig: standing(1.0) }, CatLook::default());
         assert_eq!((out.slot, out.halo), (Slot::Empty, 0.0));
         assert_eq!(out.parts.iter().map(|p| p.alpha).collect::<Vec<_>>(), [1.0, 1.0]);
         close(cue.head.0, 256.625);
@@ -345,7 +343,7 @@ mod tests {
         close(b.y + b.h, 34.0);
         // Half grown, the body is half faded in.
         let mut half = Shot::rest(Style::Notch, s);
-        cast(&mut half, &l, &Matrix3x2::identity(), 1.0, &Cast { show: 1.0, x: l.left, lift: 0.0, fig: standing(0.25) }, corgi_ink(CorgiColor::Jeruk));
+        cast(&mut half, &l, &Matrix3x2::identity(), 1.0, &Cast { show: 1.0, x: l.left, lift: 0.0, fig: standing(0.25) }, CatLook::default());
         assert_eq!(half.parts[0].alpha, 0.5);
     }
 
@@ -355,7 +353,7 @@ mod tests {
         let mut out = Shot::rest(Style::Notch, s);
         out.deform.swing_deg = 2.0;
         let m = crate::ui::play::shape::rigid(Style::Notch, s, &out.deform);
-        let cue = cast(&mut out, &l, &m, 1.0, &Cast { show: 1.0, x: l.left, lift: 0.0, fig: standing(1.0) }, corgi_ink(CorgiColor::Jeruk));
+        let cue = cast(&mut out, &l, &m, 1.0, &Cast { show: 1.0, x: l.left, lift: 0.0, fig: standing(1.0) }, CatLook::default());
         close(cue.turn, 2.0);
         let (x, y) = (256.625, 20.1875);
         close(cue.head.0, x * m.M11 + y * m.M21 + m.M31);
@@ -371,7 +369,7 @@ mod tests {
                 let mut out = Shot::rest(Style::Notch, s);
                 let grow = if show < 1.0 { 0.0 } else { 1.0 };
                 let face = MascotShot { expr: Expr::Happy, ear_flap: 20.0, glance: (2.5, 0.0), ..MascotShot::REST };
-                cast(&mut out, &l, &Matrix3x2::identity(), alpha, &Cast { show, x: l.left, lift: 0.0, fig: Figure { head: face, ..standing(grow) } }, corgi_ink(CorgiColor::Jeruk));
+                cast(&mut out, &l, &Matrix3x2::identity(), alpha, &Cast { show, x: l.left, lift: 0.0, fig: Figure { head: face, ..standing(grow) } }, CatLook::default());
                 let slot = match out.slot {
                     Slot::Story(m) => m.alpha,
                     Slot::Empty => 0.0,

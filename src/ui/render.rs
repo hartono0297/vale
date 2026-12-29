@@ -1,12 +1,12 @@
 use windows::Win32::Foundation::{COLORREF, D2DERR_RECREATE_TARGET, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_ALTERNATE,
     D2D1_FILL_MODE_WINDING,
     D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND,
     D2D1_ELLIPSE,
     D2D1_COMBINE_MODE_UNION, D2D1_DASH_STYLE_DASH, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP,
@@ -69,6 +69,7 @@ use super::geometry::{
     rec_saved_regions, sticky_reminder_regions, toast_slot_parts, update_offer_regions,
 };
 use super::icons::{Icon, IconSet};
+use super::mascot3d::{self, figures};
 use super::motion::{StripFrame, Transit};
 use super::geometry::{
     NOTCH_H_MAX, ShapeKind, face_area, face_content_wearing, face_idle_layout, face_scale, glass_shoulder,
@@ -381,6 +382,12 @@ pub struct PlayFrame {
     pub parts: Vec<Part>,
 }
 
+/// A picture of a story's 3D figures, drawn in place of the parts of `cut`.
+struct StoryPicture<'a> {
+    cut: figures::Cut<'a>,
+    picture: mascot3d::Picture,
+}
+
 impl PlayFrame {
     /// The story's `shot` at `beat`.
     pub fn of(shot: Shot, beat: Beat) -> Self {
@@ -473,6 +480,8 @@ fn layer_runs() -> (&'static [Pass], &'static [Pass]) {
 struct Placing<'a> {
     clock: Option<(Rect, &'a str)>,
     pose: Option<Pose>,
+    /// Only the flat signs of its heads: a 3D picture has the rest.
+    signs: bool,
 }
 
 /// The idle layout as a play puts it: the mascot and the clock pushed to the
@@ -1043,6 +1052,8 @@ pub struct Renderer {
     icons: IconSet,
     /// Bata's face strokes, built on `d2d`.
     robot: RobotPainter,
+    /// `set_mascot_alpha`.
+    mascot_alpha: f32,
     surface: Option<Surface>,
     target: Option<Target>,
     /// Most recently used first; at most `ART_SLOTS`.
@@ -1688,6 +1699,7 @@ impl Renderer {
                 ui_font: UiFont::Sans,
                 icons,
                 robot,
+                mascot_alpha: 1.0,
                 surface: None,
                 target: None,
                 art: Vec::new(),
@@ -1792,6 +1804,11 @@ impl Renderer {
     /// font or the halo changed, the window moved).
     pub fn invalidate(&mut self) {
         self.last = None;
+    }
+
+    /// The mascot's opacity from the next frame on (`mascot3d::fade`).
+    pub fn set_mascot_alpha(&mut self, alpha: f32) {
+        self.mascot_alpha = alpha;
     }
 
     /// Holds Kaca's backdrop (`None` drops it): the bitmap made from the old
@@ -3599,7 +3616,9 @@ impl Renderer {
         let look = self.cat.get();
         let on_tint = self.notch_halo.get()
             && self.notch_grad.get().is_some_and(|g| {
-                notch_colour::needs_halo(look.head_rgb(), g.bottom, look.rim().is_some())
+                // The Black cat has its rim in the flat look only.
+                let rim = look.rim().is_some() && !look.style.is_3d();
+                notch_colour::needs_halo(look.drawn_head_rgb(), g.bottom, rim)
             });
         if on_tint {
             self.halo_scale.get()
@@ -3683,12 +3702,13 @@ impl Renderer {
                 self.regions.halo = Some(halo);
             }
         }
+        let solids = play.map_or(Vec::new(), |p| self.story_pictures(p, played.as_ref(), frame.cat));
         // A story's layers below the island's fill (`PAINT_ORDER`).
         let (behind, over) = layer_runs();
         if let (Some(p), Some(island)) = (play, &played) {
             let alpha = frame.transit.content_alpha.clamp(0.0, 1.0);
             for &pass in behind {
-                self.paint_parts(pass, island, shape, frame, p, alpha);
+                self.paint_parts(pass, island, shape, frame, p, &solids, alpha);
             }
         }
         let face_style = frame.notch_style == NotchStyle::Face;
@@ -4137,7 +4157,7 @@ impl Renderer {
                     Pass::Clock => {
                         self.paint_played_clock(style, shape, frame, p, island, content_alpha)
                     }
-                    _ => self.paint_parts(pass, island, shape, frame, p, content_alpha),
+                    _ => self.paint_parts(pass, island, shape, frame, p, &solids, content_alpha),
                 }
             }
         }
@@ -4187,7 +4207,9 @@ impl Renderer {
     /// layer's clip: `Back` to the window without the played `island`,
     /// `Dark` to the island, `Wrap` to the island (and its rect); `Inside`
     /// and `Front` are unclipped. Built for the frame, only while a play
-    /// runs; a part that fails to build is left out.
+    /// runs; a part that fails to build is left out. In a 3D look the
+    /// mascot's own parts are the pictures `solids` in their place.
+    #[allow(clippy::too_many_arguments)]
     fn paint_parts(
         &self,
         pass: Pass,
@@ -4195,9 +4217,10 @@ impl Renderer {
         shape: ShapeRect,
         frame: &Frame,
         play: &PlayFrame,
+        solids: &[StoryPicture],
         alpha: f32,
     ) {
-        let mut parts = play.parts.iter().filter(|p| p.layer.pass() == pass).peekable();
+        let mut parts = play.parts.iter().enumerate().filter(|(_, p)| p.layer.pass() == pass).peekable();
         if parts.peek().is_none() {
             return;
         }
@@ -4213,6 +4236,7 @@ impl Renderer {
         let at = Placing {
             clock: play_layout(l, shape, Some(play)).clock.zip(frame.clock.as_deref()),
             pose: frame.robot.map(|r| r.pose),
+            signs: false,
         };
         let unit = super::geometry::ROBOT_COMPACT / GRID;
         let outside;
@@ -4231,7 +4255,7 @@ impl Renderer {
             self.push_mask(m, 1.0);
         }
         let target = self.target.as_ref().expect("target ensured by paint");
-        for part in parts {
+        for (i, part) in parts {
             let cut = match part.layer {
                 Layer::Wrap(cut) => cut,
                 _ => None,
@@ -4244,13 +4268,60 @@ impl Renderer {
                     )
                 };
             }
-            self.paint_part(part, alpha, unit, &at);
+            if !frame.cat.style.is_3d() || !figures::solid(&part.draw) {
+                self.paint_part(part, alpha, unit, &at);
+            } else if let Some(s) = solids.iter().find(|s| s.cut.parts[0] == i) {
+                self.paint_story_picture(s, alpha);
+                // A head's flat signs are not in its picture.
+                for &i in &s.cut.parts {
+                    let p = &play.parts[i];
+                    self.paint_draw(&p.draw, p.alpha * alpha, unit, &Placing { signs: true, ..at });
+                }
+            }
             if cut.is_some() {
                 unsafe { target.rt.PopAxisAlignedClip() };
             }
         }
         if mask.is_some() {
             unsafe { target.rt.PopLayer() };
+        }
+    }
+
+    /// The pictures of the mascot's own parts of `play` in a 3D look; none
+    /// in Datar, or while the engine cannot draw.
+    fn story_pictures<'a>(&self, play: &'a PlayFrame, island: Option<&ID2D1Geometry>, look: CatLook) -> Vec<StoryPicture<'a>> {
+        if !look.style.is_3d() {
+            return Vec::new();
+        }
+        let Some(Ok(b)) = island.map(|i| unsafe { i.GetBounds(None) }) else {
+            return Vec::new();
+        };
+        let face = Rect { x: b.left, y: b.top, w: b.right - b.left, h: b.bottom - b.top };
+        let cuts = figures::pictures(&play.parts, face, self.scale);
+        if cuts.is_empty() {
+            return Vec::new();
+        }
+        let pictures = mascot3d::figures(&figures::shotlist(&cuts, look, self.scale)).unwrap_or_default();
+        cuts.into_iter().zip(pictures).map(|(cut, picture)| StoryPicture { cut, picture }).collect()
+    }
+
+    fn paint_story_picture(&self, s: &StoryPicture, alpha: f32) {
+        let target = self.target.as_ref().expect("target ensured by paint");
+        let clipped = s.cut.clip.is_some();
+        if s.cut.clip.is_some_and(|clip| !self.push_clip(clip)) {
+            return;
+        }
+        let size = D2D_SIZE_U { width: s.picture.w, height: s.picture.h };
+        let (r, k) = (s.cut.rect, self.scale);
+        let to = d2d_rect(Rect { w: size.width as f32 / k, h: size.height as f32 / k, ..r });
+        unsafe {
+            if let Ok(bitmap) = super::robot::picture_bitmap(&target.rt, &s.picture.bgra, size) {
+                let a = s.cut.alpha * alpha * self.mascot_alpha;
+                target.rt.DrawBitmap(&bitmap, Some(&to), a, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            }
+            if clipped {
+                target.rt.PopLayer();
+            }
         }
     }
 
@@ -4397,7 +4468,12 @@ impl Renderer {
                     pose: shot.pose(base),
                 };
                 self.with_transform(head_matrix(*pivot, shot), || {
-                    self.paint_robot_at(area, robot, alpha)
+                    if at.signs {
+                        let a = alpha * self.mascot_alpha;
+                        self.robot.paint_signs(&target.rt, &target.brush, area, robot.expr, robot.pose, a, self.cat.get());
+                    } else {
+                        self.paint_robot_at(area, robot, alpha)
+                    }
                 });
             }
             Draw::Digit { index, at: to, rot_deg, home } => {
@@ -4427,31 +4503,43 @@ impl Renderer {
                 });
             }
             Draw::Clipped { clip, items } => {
-                // Its own layer: the back layer's mask and a figure's fade
-                // may already be pushed on the shared ones.
-                let mask = super::robot::path_filled(&self.d2d, clip, D2D1_FILL_MODE_WINDING)
-                    .and_then(|m| m.cast::<ID2D1Geometry>());
-                let Ok(mask) = mask else {
+                if !self.push_clip(clip) {
                     return;
-                };
-                let params = D2D1_LAYER_PARAMETERS {
-                    contentBounds: layer_bounds(Some(path_box(clip, 0.0))),
-                    geometricMask: ManuallyDrop::new(Some(mask)),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    opacityBrush: ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS_NONE,
-                };
-                unsafe { target.rt.PushLayer(&params, &target.clip) };
-                // The layer keeps its own reference while pushed.
-                drop(ManuallyDrop::into_inner(params.geometricMask));
+                }
                 for item in items {
                     self.paint_draw(item, alpha, unit, at);
                 }
                 unsafe { target.rt.PopLayer() };
             }
+            // Drawn with its neighbours as one picture (`story_pictures`).
+            Draw::Solid { .. } => {}
         }
+    }
+
+    /// Cuts everything until `PopLayer` to `clip`; false, with nothing
+    /// pushed, if it cannot be built.
+    fn push_clip(&self, clip: &[super::robot::Seg]) -> bool {
+        // Its own layer: the back layer's mask and a figure's fade may
+        // already be pushed on the shared ones.
+        let target = self.target.as_ref().expect("target ensured by paint");
+        let mask = super::robot::path_filled(&self.d2d, clip, D2D1_FILL_MODE_WINDING)
+            .and_then(|m| m.cast::<ID2D1Geometry>());
+        let Ok(mask) = mask else {
+            return false;
+        };
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: layer_bounds(Some(path_box(clip, 0.0))),
+            geometricMask: ManuallyDrop::new(Some(mask)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe { target.rt.PushLayer(&params, &target.clip) };
+        // The layer keeps its own reference while pushed.
+        drop(ManuallyDrop::into_inner(params.geometricMask));
+        true
     }
 
     /// `paint` with `m` applied before the transform already set.
@@ -4905,7 +4993,7 @@ impl Renderer {
         let look = self.cat.get();
         let strength = self.halo_strength();
         let edge = match (self.glass_behind.get(), self.glass_polarity.get()) {
-            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.head_rgb(), behind) => {
+            (Some(behind), Some(p)) if notch_colour::needs_glass_edge(look.drawn_head_rgb(), behind) => {
                 Some((p.ink(), GLASS_EDGE_ALPHA))
             }
             _ if strength > 0.0 => Some((0x000000, GLASS_EDGE_ALPHA * strength)),
@@ -4918,7 +5006,7 @@ impl Renderer {
             area,
             robot.expr,
             robot.pose,
-            alpha,
+            alpha * self.mascot_alpha,
             look,
         );
         self.robot.set_edge(None);
@@ -11031,6 +11119,51 @@ mod tests {
         assert!(lift > 0x30, "a light edge round the coat: {lift} over {edged:02X?} vs {bare:02X?}");
     }
 
+    /// Draws `shot` until the 3D shapes it asks for are ready; `None` without
+    /// a graphics card.
+    fn once_ready<T>(mut shot: impl FnMut() -> T) -> Option<T> {
+        use crate::ui::mascot3d::{Status, status};
+        let start = std::time::Instant::now();
+        loop {
+            shot();
+            match status() {
+                Status::Ready => return Some(shot()),
+                Status::Unsupported => {
+                    eprintln!("skipped: no hardware GPU");
+                    return None;
+                }
+                _ => assert!(start.elapsed().as_secs() < 60, "the shapes never came"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_3d_coat_gets_the_glass_edge_its_own_colour_needs() {
+        use crate::theme::MascotLook;
+        // On white frost the flat terracotta reads (3.3:1) and goes without;
+        // both 3D ones are paler and do not.
+        let behind = mix(0xFFFFFF, glass::FROST_RGB, 0.25);
+        assert!(!notch_colour::needs_glass_edge(CatLook::default().head_rgb(), behind));
+        for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+            let look = CatLook { style, ..CatLook::default() };
+            let row = |glass| head_row(look, glass, behind);
+            let Some(edged) = once_ready(|| row(Some((behind, glass::Polarity::Frost)))) else { return };
+            let drop = edged.iter().zip(&row(None)).map(|(&e, &b)| b as i32 - e as i32).max().unwrap();
+            assert!(drop > 0x10, "{style:?}: a dark edge round the coat: {drop}");
+        }
+    }
+
+    #[test]
+    fn a_3d_black_cat_has_no_rim_to_save_it_on_gradasi() {
+        // The flat one draws its own rim; in 3D it has none.
+        use crate::theme::{CatColor, MascotLook};
+        let look = CatLook { color: CatColor::Black, style: MascotLook::LampuTidur, ..CatLook::default() };
+        let bottom = 0x5A5068;
+        let Some(edged) = once_ready(|| halo_shot(look, Expr::Idle, 0.0, Some(bottom))) else { return };
+        assert!(gap(&edged, &halo_shot(look, Expr::Idle, 0.0, None)).0 > 0x30, "a dark edge round the coat");
+    }
+
     #[test]
     fn glass_text_has_no_shadow() {
         let s = shape_for(Style::Notch, ShapeKind::Idle);
@@ -11443,7 +11576,7 @@ mod tests {
         // clock draws that character, under the same effect: no hop when it
         // takes over from the clock or hands back.
         let mut r = renderer();
-        let placing = Placing { clock: Some((clock_area(44.0), "14:32")), pose: None };
+        let placing = Placing { clock: Some((clock_area(44.0), "14:32")), pose: None, signs: false };
         for fx in [
             DigitFx::IDENTITY,
             DigitFx { ch: Some('5'), ..DigitFx::IDENTITY },
@@ -12333,7 +12466,7 @@ mod tests {
                 let paint = |r: &mut Renderer, accessory: CatAccessory, falk: bool| {
                     let look = CatLook { mascot: Mascot::Falk, falk: color, accessory, ..CatLook::default() };
                     r.cat.set(look);
-                    let fig = bird_at((s.x + s.w + 60.0, s.y + s.h + 55.0), rot, 1.0, 1.0, vec![bird(&pose, color)]);
+                    let fig = bird_at((s.x + s.w + 60.0, s.y + s.h + 55.0), rot, 1.0, 1.0, vec![bird(&pose, look)]);
                     let b = fig.bounds();
                     let parts = if falk { vec![Part { layer: Layer::Back, draw: fig, alpha: 1.0 }] } else { Vec::new() };
                     let play = PlayFrame { parts, ..play_frame(0.0) };
@@ -12413,7 +12546,7 @@ mod tests {
         // character exactly, in either typeface, at any scale.
         let mut r = renderer();
         let area = clock_area(44.0);
-        let placing = Placing { clock: Some((area, "14:32")), pose: None };
+        let placing = Placing { clock: Some((area, "14:32")), pose: None, signs: false };
         for ui in [UiFont::Sans, UiFont::Mono] {
             r.set_ui_font(ui).unwrap();
             for scale in [1.0, 1.5, 2.0] {
@@ -12444,7 +12577,7 @@ mod tests {
         let wide: Vec<u16> = "14:32".encode_utf16().collect();
         let line = r.layout(&wide, &r.fonts.clock, area.w, area.h).unwrap();
         let (_, _, c) = r.clock_char(&line, &wide, 4, area, None).unwrap();
-        let placing = Placing { clock: Some((area, "14:32")), pose: None };
+        let placing = Placing { clock: Some((area, "14:32")), pose: None, signs: false };
         for (dx, dy) in [(0.0, 0.0), (-20.0, 6.0)] {
             let moved = only(&mut r, 4, DigitFx { dx, dy, ..DigitFx::IDENTITY });
             let part = Draw::Digit { index: 4, at: (c.0 + dx, c.1 + dy), rot_deg: 0.0, home: c };
@@ -13078,5 +13211,518 @@ mod tests {
         // Whole frame: the green left band sits at the cover's left edge (cropped would be red).
         let left = rgb_at(&px, 1.0, art.x + 4.0, art.y + art.h / 2.0);
         assert!(near_rgb(left, 0x00FF00, 24), "{left:06X}");
+    }
+
+    /// Every mascot in both 3D looks on the closed island, a row each: Solid,
+    /// Tembus over a light wallpaper, frost and smoke glass, Jadi muka and the
+    /// shrunk pill, as `target/mascot3d/island-<percent>.png`.
+    #[test]
+    #[ignore = "writes picture sheets to target/mascot3d"]
+    fn mascot3d_island_sheet() {
+        use crate::theme::{CatAccessory, Mascot, MascotLook};
+        use crate::ui::geometry::{EYES_H, EYES_W};
+        use crate::ui::mascot3d::{Status, status};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot3d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let robot = Some(RobotFrame { expr: Expr::Idle, pose: Pose::default() });
+        for scale in [1.0f32, 2.0] {
+            let mut r = renderer();
+            r.scale = scale;
+            // One cell: the island and a little of what is round it.
+            let (cw, ch) = ((214.0 * scale) as usize, (56.0 * scale) as usize);
+            let mut rows = Vec::new();
+            for (mascot, accessory) in Mascot::ALL.iter().zip([CatAccessory::None, CatAccessory::Scarf, CatAccessory::Crown, CatAccessory::Glasses]) {
+                for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                    let look = CatLook { mascot: *mascot, accessory, style, ..CatLook::default() };
+                    let mut cell = |s: ShapeRect, fill: f32, behind: u32, glass: Option<GlassFrame>, tweak: &dyn Fn(&mut Frame)| {
+                        r.set_backdrop(glass.is_some().then(|| Arc::new(flat_backdrop(behind, 8, 1))));
+                        let dip = (crate::ui::geometry::WINDOW_W, s.y + s.h + 24.0);
+                        let px = with_frame_tweaked(None, Some("14:32".into()), robot, fill, |f| {
+                            f.cat = look;
+                            f.glass = glass;
+                            tweak(f);
+                        }, |frame| {
+                            r.palette = frame.palette;
+                            r.cat.set(frame.cat);
+                            painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+                        });
+                        let px = over(&px, behind);
+                        let x0 = ((s.x + s.w / 2.0 - 107.0) * scale) as usize;
+                        let mut out = Vec::new();
+                        for y in 0..ch.min(px.h) {
+                            let at = (y * px.w + x0) * 4;
+                            out.extend_from_slice(&px.bgra[at..at + cw * 4]);
+                        }
+                        out.resize(cw * ch * 4, 0x40);
+                        out
+                    };
+                    let s = shape(Style::Notch, 190.0, 34.0);
+                    let eyes = shape(Style::Notch, EYES_W, EYES_H);
+                    let mut ready = 0;
+                    let row = loop {
+                        let row = [
+                            cell(s, 1.0, 0x26303A, None, &|_| {}),
+                            cell(s, 0.3, 0xE9E4DA, None, &|_| {}),
+                            cell(s, 1.0, 0xE9E4DA, Some(GlassFrame { small_worst: 0xE9E4DA, ..on_glass(1.0, 0.25) }), &|_| {}),
+                            cell(s, 1.0, 0x26303A, Some(GlassFrame { small_worst: 0x26303A, ..on_smoke(1.0, 0.3) }), &|_| {}),
+                            cell(s, 1.0, 0x26303A, None, &|f| face_frame(View::Idle, look)(f)),
+                            cell(eyes, 1.0, 0x26303A, None, &|f| (f.eyes, f.peek_mix) = (true, 1.0)),
+                        ];
+                        match status() {
+                            // The first ready row may have begun without the shapes.
+                            Status::Ready if ready > 0 => break row,
+                            Status::Ready => ready += 1,
+                            Status::Unsupported => return eprintln!("skipped: no hardware GPU"),
+                            _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+                        }
+                    };
+                    rows.push(row);
+                }
+            }
+            let mut sheet = Vec::new();
+            for row in &rows {
+                for y in 0..ch {
+                    for cell in row {
+                        sheet.extend_from_slice(&cell[y * cw * 4..(y + 1) * cw * 4]);
+                    }
+                }
+            }
+            let (w, h) = ((cw * rows[0].len()) as u32, (ch * rows.len()) as u32);
+            let png = crate::screenshot::win::encode_png(w, h, &sheet).expect("a PNG");
+            std::fs::write(dir.join(format!("island-{}.png", scale * 100.0)), png).unwrap();
+        }
+    }
+
+    thread_local! {
+        /// How long the last `story_frame` painted, without what it does with
+        /// the pixels.
+        static PAINTING: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+    }
+
+    /// The idle island with `story` at `beat` as the app paints it, `behind` it
+    /// one colour, cut to `crop` dip; `None` while the 3D shapes are not ready.
+    #[allow(clippy::too_many_arguments)]
+    fn story_frame(
+        r: &mut Renderer,
+        story: crate::ui::play::trigger::Story,
+        look: CatLook,
+        (style, w, h): (Style, f32, f32),
+        beat: Beat,
+        clock: bool,
+        fill: f32,
+        behind: u32,
+        crop: Rect,
+    ) -> Option<Px> {
+        use crate::ui::play::stories;
+        let stage = stories::Stage::idle(style, shape(style, w, h), beat, look, clock);
+        shot_frame(r, stories::shot(story, &stage), look, (style, w, h), beat, clock, fill, behind, crop)
+    }
+
+    /// `story_frame` of any `shot`.
+    #[allow(clippy::too_many_arguments)]
+    fn shot_frame(
+        r: &mut Renderer,
+        shot: Shot,
+        look: CatLook,
+        (style, w, h): (Style, f32, f32),
+        beat: Beat,
+        clock: bool,
+        fill: f32,
+        behind: u32,
+        crop: Rect,
+    ) -> Option<Px> {
+        use crate::ui::mascot3d::{Status, status};
+        let s = shape(style, w, h);
+        let play = PlayFrame::of(shot, beat);
+        let robot = Some(RobotFrame { expr: Expr::Idle, pose: Pose::default() });
+        r.cat.set(look);
+        let clock = clock.then(|| "14:01".to_owned());
+        let px = with_frame_tweaked(Some(play), clock, robot, fill, |f| f.cat = look, |frame| {
+            painted(r, (crate::ui::geometry::WINDOW_W, crop.y + crop.h), |r| {
+                let from = Instant::now();
+                r.paint_island(style, s, frame).unwrap();
+                // Direct2D draws most of it only now.
+                unsafe { r.target.as_ref().unwrap().rt.Flush(None, None) }.unwrap();
+                PAINTING.set(from.elapsed());
+            })
+        });
+        // A moment without a mascot asks for nothing.
+        if look.style.is_3d() && !matches!(status(), Status::Ready | Status::Off) {
+            return None;
+        }
+        let px = over(&px, behind);
+        let at = |v: f32| (v * r.scale).round() as usize;
+        let (x, y, cw, ch) = (at(crop.x), at(crop.y), at(crop.w), at(crop.h));
+        let rows = (y..y + ch).flat_map(|j| &px.bgra[(j * px.w + x) * 4..(j * px.w + x + cw) * 4]);
+        Some(Px { w: cw, h: ch, bgra: rows.copied().collect() })
+    }
+
+    /// Energy Saver or a panel in the middle of a 3D story: everything fades
+    /// by a frame's step, and the slot's head comes back solid, in every
+    /// frame it shows in.
+    #[test]
+    fn a_3d_story_cut_short_eases_home() {
+        use crate::theme::{Mascot, MascotLook};
+        use crate::ui::play::stories::{self, Slot, Stage, fades_by_frames, ready_in, wind_down_frames};
+        use crate::ui::play::trigger::{ALL, Story};
+        let size = (Style::Notch, 190.0, 34.0);
+        let one = |story: Story| {
+            let mut r = renderer();
+            for (part, style) in [(0.3, MascotLook::BuluAsli), (0.5, MascotLook::LampuTidur), (0.7, MascotLook::BuluAsli)] {
+                let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
+                let stage = |beat| Stage::idle(size.0, shape(size.0, size.1, size.2), beat, look, true);
+                let frames = wind_down_frames(story, story.secs() * part, 0.0, |beat| stories::shot(story, &stage(beat)));
+                if let Err(why) = fades_by_frames(&frames) {
+                    panic!("{story:?} {style:?} cut at {part}: {why}");
+                }
+                for (ms, beat, shot) in &frames {
+                    let alpha = match shot.slot {
+                        Slot::App => 1.0,
+                        Slot::Story(m) => m.alpha,
+                        Slot::Empty => 0.0,
+                    };
+                    if alpha < 0.3 {
+                        continue;
+                    }
+                    let mut slot = stage(*beat).room().robot.expect("a slot");
+                    // Where a head that walks is.
+                    if let Slot::Story(m) = shot.slot {
+                        (slot.x, slot.y) = (slot.x + m.dx, (slot.y + m.dy).max(0.0));
+                    }
+                    let mut paint = |look| story_frame(&mut r, story, look, size, *beat, true, 1.0, 0x5B6470, slot);
+                    let flat = paint(CatLook { style: MascotLook::Datar, ..look }).expect("flat");
+                    // Too little of a head still down in the floor to tell by:
+                    // the rest is the island and what is behind it.
+                    let (island, behind) = (&flat.bgra[..3], [0x70, 0x64, 0x5B]);
+                    let head = flat.bgra.chunks_exact(4).filter(|px| px[..3] != *island && px[..3] != behind).count();
+                    if head * 8 < flat.w * flat.h {
+                        continue;
+                    }
+                    let Some(solid) = once_ready(|| paint(look)) else { return };
+                    let solid = solid.expect("drawn when ready");
+                    // The shading of a solid head takes more colours; an empty
+                    // slot has fewer.
+                    let colours = |px: &Px| px.bgra.chunks_exact(4).collect::<std::collections::HashSet<_>>().len();
+                    let (a, b) = (colours(&solid), colours(&flat));
+                    assert!(a > b, "{story:?} {style:?} cut at {part} +{ms} ms: {a} colours, flat {b}");
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            for &m in Mascot::ALL {
+                s.spawn(move || ALL.into_iter().filter(|s| s.mascot() == m && ready_in(*s, MascotLook::BuluAsli)).for_each(one));
+            }
+        });
+    }
+
+    /// The signs beside a story's head (thinking dots, a note, z, a heart)
+    /// are the flat ones in the 3D looks too.
+    #[test]
+    fn a_3d_storys_head_keeps_its_signs() {
+        use crate::theme::MascotLook;
+        use crate::ui::play::stories::{self, Slot, Stage, ready_in};
+        use crate::ui::play::trigger::{ALL, Story};
+        let size = (Style::Notch, 190.0, 34.0);
+        let crop = Rect { x: crate::ui::geometry::WINDOW_W / 2.0 - 150.0, y: 0.0, w: 300.0, h: 130.0 };
+        fn heads(draw: &mut Draw, f: &mut dyn FnMut(&mut Expr)) {
+            match draw {
+                Draw::Head { shot, .. } => f(&mut shot.expr),
+                Draw::Group { items, .. } | Draw::Clipped { items, .. } => items.iter_mut().for_each(|d| heads(d, f)),
+                _ => {}
+            }
+        }
+        fn faces(shot: &mut Shot, f: &mut dyn FnMut(&mut Expr)) {
+            if let Slot::Story(m) = &mut shot.slot {
+                f(&mut m.expr);
+            }
+            shot.parts.iter_mut().for_each(|p| heads(&mut p.draw, f));
+        }
+        let one = |story: Story| {
+            let mut r = renderer();
+            r.scale = 2.0;
+            let flat = CatLook { mascot: story.mascot(), style: MascotLook::Datar, ..CatLook::default() };
+            let at = |t: f32| {
+                let beat = Beat { spread: 1.0, alpha: 1.0, t, cut_at: None };
+                (beat, stories::shot(story, &Stage::idle(size.0, shape(size.0, size.1, size.2), beat, flat, true)))
+            };
+            // The middle moment of each face with a sign.
+            let mut signed: Vec<(Expr, Vec<f32>)> = Vec::new();
+            for t in (0..(story.secs() * 20.0) as u32).map(|i| i as f32 / 20.0) {
+                faces(&mut at(t).1, &mut |e| {
+                    if matches!(e, Expr::Music | Expr::Sing | Expr::Think | Expr::Sleep | Expr::Wave) {
+                        match signed.iter_mut().find(|(s, _)| s == e) {
+                            Some((_, ts)) => ts.push(t),
+                            None => signed.push((*e, vec![t])),
+                        }
+                    }
+                });
+            }
+            for (expr, ts) in signed {
+                let (beat, shot) = at(ts[ts.len() / 2]);
+                let mut paint = |shot, look| shot_frame(&mut r, shot, look, size, beat, true, 1.0, 0x5B6470, crop);
+                let with = paint(shot.clone(), flat).expect("flat");
+                let mut plain = shot;
+                faces(&mut plain, &mut |e| *e = Expr::Idle);
+                let without = paint(plain, flat).expect("flat");
+                // The cream of the sign on what is there without it.
+                let cream = |px: &[u8]| px[..3].iter().zip([0xE4u8, 0xED, 0xF4]).all(|(a, b)| a.abs_diff(b) < 40);
+                let signs: Vec<usize> = (0..with.w * with.h).map(|i| i * 4).filter(|&i| cream(&with.bgra[i..]) && !cream(&without.bgra[i..])).collect();
+                assert!(!signs.is_empty(), "{story:?} {expr:?} at {} s: no sign to look for", beat.t);
+                for style in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                    let look = CatLook { style, ..flat };
+                    let stage = Stage::idle(size.0, shape(size.0, size.1, size.2), beat, look, true);
+                    let Some(solid) = once_ready(|| paint(stories::shot(story, &stage), look)) else { return };
+                    let solid = solid.expect("drawn when ready");
+                    let kept = signs.iter().filter(|&&i| cream(&solid.bgra[i..])).count();
+                    assert_eq!(kept, signs.len(), "{story:?} {style:?} {expr:?} at {} s", beat.t);
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            let all: Vec<_> = ALL.into_iter().filter(|s| ready_in(*s, MascotLook::BuluAsli)).map(|story| (story, s.spawn(move || one(story)))).collect();
+            let lost: Vec<_> = all.into_iter().filter_map(|(story, t)| t.join().is_err().then_some(story)).collect();
+            assert!(lost.is_empty(), "{lost:?} lose a sign");
+        });
+    }
+
+    /// Every frame of the 3D stories, 20 a second at 200%, in the three looks,
+    /// as `target/mascot3d/stories/<story>-<look>/0000.png` and up.
+    /// `VALE_STORY=SyalEkor` writes that story alone.
+    #[test]
+    #[ignore = "writes pictures to target/mascot3d/stories"]
+    fn mascot3d_story_frames() {
+        use crate::theme::MascotLook;
+        use crate::ui::mascot3d::{Status, status};
+        use crate::ui::play::{state::Play, stories::ready_in, trigger::ALL};
+        let only = std::env::var("VALE_STORY").ok();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot3d/stories");
+        let crop = Rect { x: crate::ui::geometry::WINDOW_W / 2.0 - 150.0, y: 0.0, w: 300.0, h: 130.0 };
+        let write = &|story: crate::ui::play::trigger::Story, style: MascotLook, file: &str| {
+            let dir = dir.join(format!("{story:?}-{file}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
+            let mut r = renderer();
+            r.scale = 2.0;
+            let start = Instant::now();
+            let mut i = 0;
+            while i as f32 / 20.0 <= story.secs() {
+                let beat = Play::start(story, start).beat(start + std::time::Duration::from_secs_f32(i as f32 / 20.0));
+                let Some(px) = story_frame(&mut r, story, look, (Style::Notch, 190.0, 34.0), beat, true, 1.0, 0x5B6470, crop) else {
+                    assert_ne!(status(), Status::Unsupported);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                };
+                let png = crate::screenshot::win::encode_png(px.w as u32, px.h as u32, &px.bgra).expect("a PNG");
+                std::fs::write(dir.join(format!("{i:04}.png")), png).unwrap();
+                i += 1;
+            }
+        };
+        for story in ALL {
+            if !ready_in(story, MascotLook::BuluAsli) || only.as_ref().is_some_and(|o| *o != format!("{story:?}")) {
+                continue;
+            }
+            std::thread::scope(|s| {
+                for (style, file) in [(MascotLook::Datar, "datar"), (MascotLook::BuluAsli, "bulu"), (MascotLook::LampuTidur, "lampu")] {
+                    s.spawn(move || write(story, style, file));
+                }
+            });
+        }
+    }
+
+    /// A whole frame of each story at 100% and 200% in the three looks,
+    /// painted as the app paints it, 20 moments a second. Run it as `mascot3d_speed`.
+    #[test]
+    #[ignore = "measures; run alone in release"]
+    fn mascot3d_story_frame_speed() {
+        use crate::theme::MascotLook;
+        use crate::ui::play::{state::Play, stories::ready_in, trigger::ALL};
+        println!("{:<13} {:<10} {:>5} {:>7} {:>7} {:>7}", "whole frame", "look", "scale", "median", "p95", "most");
+        let crop = Rect { x: 0.0, y: 0.0, w: 1.0, h: 130.0 };
+        for story in ALL.into_iter().filter(|s| ready_in(*s, MascotLook::BuluAsli)) {
+            for (style, scale) in [MascotLook::Datar, MascotLook::BuluAsli, MascotLook::LampuTidur].into_iter().flat_map(|l| [(l, 1.0), (l, 2.0)]) {
+                let look = CatLook { mascot: story.mascot(), style, ..CatLook::default() };
+                let mut r = renderer();
+                r.scale = scale;
+                let start = Instant::now();
+                let mut took = Vec::new();
+                for i in 0..(story.secs() * 20.0) as u32 {
+                    let beat = Play::start(story, start).beat(start + std::time::Duration::from_secs_f32(i as f32 / 20.0));
+                    let mut paint = || {
+                        let px = story_frame(&mut r, story, look, (Style::Notch, 190.0, 34.0), beat, true, 1.0, 0x5B6470, crop);
+                        px.map(|_| PAINTING.get().as_secs_f64() * 1000.0)
+                    };
+                    // The flat look never gets the 3D shapes ready.
+                    if i == 0 && style.is_3d() && once_ready(&mut paint).is_none() {
+                        return;
+                    }
+                    took.push(paint().expect("ready"));
+                }
+                took.sort_by(f64::total_cmp);
+                let at = |k: usize| took[k * (took.len() - 1) / 100];
+                println!("{:<13} {:<10} {:>4}% {:>7.2} {:>7.2} {:>7.2}", format!("{story:?}"), style.name(), scale * 100.0, at(50), at(95), at(100));
+            }
+        }
+    }
+
+    /// Eight moments of every 3D story in the three looks, on the Pill, at
+    /// 100%, without the clock, on Tembus and in other coats, as
+    /// `target/mascot3d/stories/<story>-<case>.png`. `VALE_STORY` as above.
+    #[test]
+    #[ignore = "writes pictures to target/mascot3d/stories"]
+    fn mascot3d_story_cases() {
+        use crate::theme::{CatAccessory, CatColor, MascotLook, OctopusColor};
+        use crate::ui::mascot3d::{Status, status};
+        use crate::ui::play::{state::Play, stories::ready_in, trigger::ALL};
+        let only = std::env::var("VALE_STORY").ok();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot3d/stories");
+        std::fs::create_dir_all(&dir).unwrap();
+        let crop = Rect { x: crate::ui::geometry::WINDOW_W / 2.0 - 120.0, y: 0.0, w: 240.0, h: 110.0 };
+        let plain = CatLook::default();
+        let other = CatLook { color: CatColor::Calico, octopus: OctopusColor::Blue, accessory: CatAccessory::Scarf, ..plain };
+        let dark = CatLook { color: CatColor::Black, octopus: OctopusColor::Purple, accessory: CatAccessory::Headphone, ..plain };
+        let start = Instant::now();
+        for story in ALL {
+            if !ready_in(story, MascotLook::BuluAsli) || only.as_ref().is_some_and(|o| *o != format!("{story:?}")) {
+                continue;
+            }
+            for (case, style, scale, clock, fill, look) in [
+                ("pill", Style::Pill, 2.0, true, 1.0, plain),
+                ("noclock", Style::Notch, 2.0, false, 1.0, plain),
+                ("notch-100", Style::Notch, 1.0, true, 1.0, plain),
+                ("pill-100", Style::Pill, 1.0, false, 1.0, plain),
+                ("tembus", Style::Notch, 2.0, true, 0.4, plain),
+                ("coat", Style::Notch, 2.0, true, 1.0, other),
+                ("dark", Style::Pill, 2.0, true, 1.0, dark),
+            ] {
+                let clock = clock || story.needs_clock();
+                let mut r = renderer();
+                r.scale = scale;
+                let mut sheet = Vec::new();
+                for look3 in [MascotLook::Datar, MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                    let look = CatLook { mascot: story.mascot(), style: look3, ..look };
+                    let cells: Vec<Px> = (1..=8)
+                        .map(|i| loop {
+                            let t = std::time::Duration::from_secs_f32(story.secs() * i as f32 / 9.0);
+                            let beat = Play::start(story, start).beat(start + t);
+                            if let Some(px) = story_frame(&mut r, story, look, (style, 190.0, 34.0), beat, clock, fill, 0x8FA6B8, crop) {
+                                break px;
+                            }
+                            assert_ne!(status(), Status::Unsupported);
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        })
+                        .collect();
+                    // Two rows of four.
+                    for row in cells.chunks(4) {
+                        for y in 0..row[0].h {
+                            row.iter().for_each(|c| sheet.extend_from_slice(&c.bgra[y * c.w * 4..(y + 1) * c.w * 4]));
+                        }
+                    }
+                }
+                let w = (4.0 * crop.w * scale) as u32;
+                let png = crate::screenshot::win::encode_png(w, sheet.len() as u32 / 4 / w, &sheet).expect("a PNG");
+                std::fs::write(dir.join(format!("{story:?}-{case}.png")), png).unwrap();
+            }
+        }
+    }
+
+    /// The flat mascots as they were before the 3D looks, kept as raw pixels
+    /// in `target/mascot-baseline`: every coat, face and blink, every
+    /// accessory and every story, byte for byte. `VALE_BASELINE=write` writes
+    /// them, else they are read and compared.
+    #[test]
+    #[ignore = "needs target/mascot-baseline, written on this PC"]
+    fn datar_is_unchanged() {
+        use crate::theme::{CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, OctopusColor};
+        use crate::ui::play::state::Play;
+        use crate::ui::play::stories;
+        use crate::ui::play::trigger::Story;
+
+        let write = std::env::var("VALE_BASELINE").is_ok_and(|v| v == "write");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot-baseline");
+        if write {
+            std::fs::create_dir_all(&dir).unwrap();
+        } else {
+            assert!(dir.is_dir(), "no baseline: run with VALE_BASELINE=write on the commit before the change");
+        }
+        let check = |case: String, px: &Px| {
+            let file = dir.join(format!("{case}.bgra"));
+            if write {
+                std::fs::write(&file, &px.bgra).unwrap();
+            } else {
+                let was = std::fs::read(&file).unwrap_or_else(|e| panic!("{case}: {e}"));
+                assert!(was == px.bgra, "{case} differs from the baseline");
+            }
+        };
+
+        let cat = CatLook::default();
+        let mut coats = Vec::new();
+        coats.extend(CatColor::ALL.iter().map(|&c| (c.name(), CatLook { color: c, ..cat })));
+        coats.extend(FalkColor::ALL.iter().map(|&c| (c.name(), CatLook { mascot: Mascot::Falk, falk: c, ..cat })));
+        coats.extend(OctopusColor::ALL.iter().map(|&c| (c.name(), CatLook { mascot: Mascot::Octopus, octopus: c, ..cat })));
+        coats.extend(CorgiColor::ALL.iter().map(|&c| (c.name(), CatLook { mascot: Mascot::Corgi, corgi: c, ..cat })));
+
+        let mut r = renderer();
+        r.scale = 1.0;
+        for size in [26.0f32, 96.0] {
+            // Room for the extras beside the head.
+            let pad = (size * 0.3).ceil();
+            let area = Rect { x: pad, y: pad, w: size, h: size };
+            let mut head = |look: CatLook, expr: Expr, blink: bool| {
+                painted(&mut r, (size + 2.0 * pad, size + 2.0 * pad), |r| {
+                    let rt: ID2D1RenderTarget = r.target.as_ref().unwrap().rt.cast().unwrap();
+                    let brush = unsafe { rt.CreateSolidColorBrush(&color(0, 1.0), None) }.unwrap();
+                    r.robot.paint(&rt, &brush, area, expr, Pose { blink, ..Pose::default() }, 1.0, look);
+                })
+            };
+            for &(coat, look) in &coats {
+                let mascot = look.mascot.name();
+                for expr in Expr::ALL {
+                    for blink in [false, true] {
+                        check(format!("{mascot}-{coat}-{expr:?}-{blink}-{size}"), &head(look, expr, blink));
+                    }
+                }
+            }
+            for &mascot in Mascot::ALL {
+                for &accessory in CatAccessory::ALL {
+                    let look = CatLook { mascot, accessory, ..cat };
+                    let case = format!("{}-wears-{}-{size}", mascot.name(), accessory.name());
+                    check(case, &head(look, Expr::Idle, false));
+                }
+            }
+        }
+
+        const STORIES: [Story; 13] = [
+            Story::PetakUmpet,
+            Story::BantalAngka,
+            Story::PianoEkor,
+            Story::SyalEkor,
+            Story::PenasaranJam,
+            Story::PelukPulau,
+            Story::Bungee,
+            Story::Kelelawar,
+            Story::MalingAngka,
+            Story::TerbangKeliling,
+            Story::Zoomies,
+            Story::AmbilAngka,
+            Story::PantatLubang,
+        ];
+        let s = shape(Style::Notch, 190.0, 34.0);
+        let dip = (crate::ui::geometry::WINDOW_W, s.y + s.h + 120.0);
+        let robot = Some(RobotFrame { expr: Expr::Idle, pose: Pose::default() });
+        let start = Instant::now();
+        for story in STORIES {
+            let look = CatLook { mascot: story.mascot(), ..cat };
+            r.cat.set(look);
+            for i in 0..20 {
+                let t = story.secs() * i as f32 / 19.0;
+                let beat = Play::start(story, start).beat(start + std::time::Duration::from_secs_f32(t));
+                let stage = stories::Stage::idle(Style::Notch, s, beat, look, true);
+                let play = PlayFrame::of(stories::shot(story, &stage), beat);
+                let px = with_frame_all(Some(play), Some("14:01".into()), robot, 1.0, |frame| {
+                    painted(&mut r, dip, |r| r.paint_island(Style::Notch, s, frame).unwrap())
+                });
+                check(format!("{story:?}-{i:02}"), &px);
+            }
+        }
     }
 }

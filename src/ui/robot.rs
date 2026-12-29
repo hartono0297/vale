@@ -25,20 +25,24 @@ use chrono::NaiveDateTime;
 // `named_enum!` below names these unqualified.
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE, D2D1_FILL_MODE_ALTERNATE,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE,
+    D2D1_FILL_MODE_ALTERNATE, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND,
-    D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, ID2D1Factory,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+    D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND,
+    D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap, ID2D1Factory,
     ID2D1Geometry, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::Result as WinResult;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::cat_style::{CatLook, Placed, RIM_WIDTH, anchors, solid};
 use super::geometry::{EYES_H, Rect, ShapeRect, shape_contains};
 use super::mascot::MascotShape;
+use super::mascot3d;
 use super::peek_face::{BEAK_PATH, PeekFace, PeekMark, mark_boxes, peek_face};
 use crate::config::Style;
 use crate::greeting::{self, DayPeriod, GreetMark};
@@ -911,6 +915,17 @@ const FACE_THINK: (f32, (f32, f32)) = (0.7, (6.38, 33.82));
 /// The heart on a face: raspberry (the bow's), where it reads.
 const FACE_HEART_RGB: u32 = 0xD23F6A;
 
+/// The ink of the marks beside the eyes on a face filled with `fill`.
+fn face_ink(fill: u32) -> u32 {
+    use super::notch_colour::{CREAM, INK, contrast};
+    if contrast(INK, fill) >= 4.5 { INK } else { CREAM }
+}
+
+/// The heart's colour on a face filled with `fill`: at least 3:1.
+pub(crate) fn face_heart(fill: u32) -> u32 {
+    if super::notch_colour::contrast(FACE_HEART_RGB, fill) >= 3.0 { FACE_HEART_RGB } else { face_ink(fill) }
+}
+
 /// The marks of `expr` on the face notch: its eyes as `face(expr, blink)`
 /// draws them; the z's, the wave's heart and the thought dots smaller and
 /// beside the eyes, never above them; no music note (the face nods
@@ -1005,7 +1020,11 @@ pub fn face_coat(look: CatLook) -> Vec<(PeekMark, FaceBoxKind)> {
 pub fn face_notch_marks(look: CatLook) -> Vec<PeekMark> {
     let mut v = peek_face(look, 0).face_marks;
     if look.mascot == Mascot::Corgi {
-        v.push(PeekMark::CorgiMouth { rgb: crate::ui::mascot::corgi_ink(look.corgi).nose });
+        let nose = v.iter().find_map(|m| match *m {
+            PeekMark::CorgiNose { rgb } => Some(rgb),
+            _ => None,
+        });
+        v.extend(nose.map(|rgb| PeekMark::CorgiMouth { rgb }));
     }
     v
 }
@@ -1461,29 +1480,13 @@ impl RobotPainter {
         if area.w <= 0.0 {
             return;
         }
+        if look.style.is_3d() {
+            self.paint_solid(rt, brush, area, expr, pose, alpha, look);
+            return;
+        }
         let face = face(expr, pose.blink);
         let k = area.w / GRID;
-        // The look turns and slides the whole cat; its marks slide a little
-        // further. The dance's squash comes first (in the grid, round the
-        // head's base), its nod goes with the placement (in dip).
-        let (ox, oy) = SQUASH_ORIGIN;
-        let (sx, sy) = (1.0 + SQUASH_W * pose.squash, 1.0 - SQUASH_H * pose.squash);
-        let squash = Matrix3x2 {
-            M11: sx,
-            M12: 0.0,
-            M21: 0.0,
-            M22: sy,
-            M31: ox * (1.0 - sx),
-            M32: oy * (1.0 - sy),
-        };
-        let shape = squash
-            * Matrix3x2::rotation_around(face.tilt + pose.tilt_deg, Vector2::new(32.0, 40.0))
-            * Matrix3x2::translation(0.0, face.bob)
-            * Matrix3x2::scale(k, k);
-        let place = Matrix3x2::translation(
-            area.x + pose.head_dx_dip,
-            area.y - pose.lift_px - pose.bounce_px - pose.hop_px + pose.nod_dip,
-        );
+        let (shape, place) = placement(area, &face, &pose);
         let local = shape * place;
         let color = |rgb: u32, a: f32| {
             let ch = |s: u32| ((rgb >> s) & 0xFF) as f32 / 255.0;
@@ -1501,11 +1504,6 @@ impl RobotPainter {
                 right: x + w,
                 bottom: y + h,
             },
-            radiusX: r,
-            radiusY: r,
-        };
-        let circle = |cx: f32, cy: f32, r: f32| D2D1_ELLIPSE {
-            point: Vector2::new(cx, cy),
             radiusX: r,
             radiusY: r,
         };
@@ -1610,12 +1608,7 @@ impl RobotPainter {
             }
             // 4. The face marks.
             // The dancing note's marks move on their own, in dip, and fade.
-            let notes =
-                Matrix3x2::translation(pose.eye_dx_dip / k + face.eye_shift.0, face.eye_shift.1)
-                    * shape
-                    * Matrix3x2::translation(0.0, pose.note_dy_dip)
-                    * place
-                    * previous;
+            let notes = notes_place(&face, &pose, k, shape, place) * previous;
             let note_alpha = 1.0 - pose.note_fade.clamp(0.0, 1.0);
             for part in &face.parts {
                 let note = is_note(part);
@@ -1639,21 +1632,8 @@ impl RobotPainter {
                             brush,
                         );
                     }
-                    Part::Dot { cx, cy, r, ink } => {
-                        brush.SetColor(&color(look.ink_rgb(ink), fade));
-                        rt.FillEllipse(&circle(cx, cy, r), brush);
-                    }
-                    Part::Stroke(line) => {
-                        if let Some(g) = self.path(Shape::Line(line)) {
-                            brush.SetColor(&color(look.ink_rgb(line.ink()), line.alpha() * fade));
-                            rt.DrawGeometry(&g, brush, line.width(), &self.round);
-                        }
-                    }
-                    Part::Heart { x, y } => {
-                        if let Some(g) = self.path(Shape::Heart(x, y)) {
-                            brush.SetColor(&color(CREAM, 1.0));
-                            rt.FillGeometry(&g, brush, None);
-                        }
+                    Part::Dot { .. } | Part::Stroke(_) | Part::Heart { .. } => {
+                        self.paint_mark(rt, brush, part, &|ink, a| color(look.ink_rgb(ink), a * fade));
                     }
                     // The falk yawns with its beak.
                     Part::Mouth { cx, cy, r } => {
@@ -1720,6 +1700,225 @@ impl RobotPainter {
         }
     }
 
+    /// A dot, a line or the heart, in the target's transform; `color` gives
+    /// an ink at an alpha.
+    fn paint_mark(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        part: &Part,
+        color: &dyn Fn(Ink, f32) -> D2D1_COLOR_F,
+    ) {
+        unsafe {
+            match *part {
+                Part::Dot { cx, cy, r, ink } => {
+                    brush.SetColor(&color(ink, 1.0));
+                    let dot = D2D1_ELLIPSE { point: Vector2::new(cx, cy), radiusX: r, radiusY: r };
+                    rt.FillEllipse(&dot, brush);
+                }
+                Part::Stroke(line) => {
+                    if let Some(g) = self.path(Shape::Line(line)) {
+                        brush.SetColor(&color(line.ink(), line.alpha()));
+                        rt.DrawGeometry(&g, brush, line.width(), &self.round);
+                    }
+                }
+                Part::Heart { x, y } => {
+                    if let Some(g) = self.path(Shape::Heart(x, y)) {
+                        brush.SetColor(&color(Ink::Cream, 1.0));
+                        rt.FillGeometry(&g, brush, None);
+                    }
+                }
+                Part::Pill { .. } | Part::Mouth { .. } => {}
+            }
+        }
+    }
+
+    /// `paint` in a 3D look: the picture `mascot3d` draws, placed where the
+    /// flat mascot would be, and the flat cream signs beside it. Nothing at
+    /// all until the picture is ready.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_solid(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        area: Rect,
+        expr: Expr,
+        pose: Pose,
+        alpha: f32,
+        look: CatLook,
+    ) {
+        let (_, place) = placement(area, &face(expr, pose.blink), &pose);
+        let (mut previous, mut dpi) = (Matrix3x2::default(), (96.0, 96.0));
+        unsafe {
+            rt.GetTransform(&mut previous);
+            rt.GetDpi(&mut dpi.0, &mut dpi.1);
+        }
+        let world = place * previous;
+        let dip = 96.0 / dpi.0;
+        let scale = world.M11.hypot(world.M12) / dip;
+        // Upright and evenly scaled, the picture goes pixel on pixel, drawn
+        // for the part of a pixel it is off by; else it is turned with the
+        // target.
+        let even = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        let upright = even(world.M12, 0.0) && even(world.M21, 0.0) && even(world.M11, world.M22);
+        // Eighths of a pixel, so a slow slide does not ask for a new picture
+        // at every step.
+        let eighth = |v: f32| (v / dip * 8.0).round() / 8.0;
+        let at = if upright { (eighth(world.M31), eighth(world.M32)) } else { (0.0, 0.0) };
+        let request = mascot3d::Request {
+            look,
+            expr,
+            pose,
+            unit_px: area.w * scale,
+            frac: (at.0 - at.0.floor(), at.1 - at.1.floor()),
+            stage: None,
+        };
+        let Some(picture) = mascot3d::picture(&request) else { return };
+        let (left, top) = (at.0.floor() + picture.origin.0 as f32, at.1.floor() + picture.origin.1 as f32);
+        // From the picture's pixels to the target.
+        let to_target = if upright {
+            Matrix3x2::scale(dip, dip)
+        } else {
+            Matrix3x2::scale(1.0 / scale, 1.0 / scale) * world
+        };
+        let draw = |px: &[u8], pad: u32, a: f32| -> WinResult<()> {
+            let size = D2D_SIZE_U { width: picture.w + 2 * pad, height: picture.h + 2 * pad };
+            let (x, y) = (left - pad as f32, top - pad as f32);
+            let to = D2D_RECT_F { left: x, top: y, right: x + size.width as f32, bottom: y + size.height as f32 };
+            let mode = if upright {
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+            } else {
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+            };
+            unsafe {
+                let bitmap = picture_bitmap(rt, px, size)?;
+                rt.DrawBitmap(&bitmap, Some(&to), a, mode, None);
+            }
+            Ok(())
+        };
+        unsafe { rt.SetTransform(&to_target) };
+        if let Some((rgb, a)) = self.edge.get() {
+            let (px, pad) = edge_pixels(&picture, rgb, GLASS_EDGE_DIP * scale);
+            // Without the memory for it the mascot goes without an edge.
+            let _ = draw(&px, pad, a * alpha);
+        }
+        let _ = draw(&picture.bgra, 0, alpha);
+        self.signs(rt, brush, area, expr, pose, alpha, look, &previous);
+        unsafe { rt.SetTransform(&previous) };
+    }
+
+    /// Settings' big preview in a 3D look: the mascot on its lit floor, `bg`
+    /// behind it, filling the rounded `tile`. Nothing until the picture is
+    /// ready.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_stage(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        tile: Rect,
+        radius: f32,
+        bg: u32,
+        expr: Expr,
+        pose: Pose,
+        alpha: f32,
+        look: CatLook,
+    ) {
+        let (mut previous, mut dpi) = (Matrix3x2::default(), (96.0, 96.0));
+        unsafe {
+            rt.GetTransform(&mut previous);
+            rt.GetDpi(&mut dpi.0, &mut dpi.1);
+        }
+        let px = |dip: f32| (dip * dpi.0 / 96.0).round().max(1.0) as u32;
+        let (w, h) = (px(tile.w), px(tile.h));
+        let request = mascot3d::Request {
+            look,
+            expr,
+            pose,
+            unit_px: h as f32 * STAGE_HEAD,
+            frac: (0.0, 0.0),
+            stage: Some(mascot3d::Stage { w, h, bg }),
+        };
+        let Some(picture) = mascot3d::picture(&request) else { return };
+        let fill = || -> WinResult<()> {
+            unsafe {
+                let bitmap = picture_bitmap(rt, &picture.bgra, D2D_SIZE_U { width: w, height: h })?;
+                let paint = rt.CreateBitmapBrush(&bitmap, None, None)?;
+                paint.SetTransform(
+                    &(Matrix3x2::scale(tile.w / w as f32, tile.h / h as f32)
+                        * Matrix3x2::translation(tile.x, tile.y)),
+                );
+                paint.SetOpacity(alpha);
+                let rect = D2D_RECT_F { left: tile.x, top: tile.y, right: tile.x + tile.w, bottom: tile.y + tile.h };
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &paint);
+            }
+            Ok(())
+        };
+        if fill().is_err() {
+            return;
+        }
+        // The stage looks a little below the head's centre.
+        let side = tile.h * STAGE_HEAD;
+        let head = Rect {
+            x: tile.x + (tile.w - side) / 2.0,
+            y: tile.y + (tile.h - side) / 2.0 - side * 0.04,
+            w: side,
+            h: side,
+        };
+        self.signs(rt, brush, head, expr, pose, alpha, look, &previous);
+        unsafe { rt.SetTransform(&previous) };
+    }
+
+    /// The signs of a story's head filling `area`, whose picture is drawn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_signs(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        area: Rect,
+        expr: Expr,
+        pose: Pose,
+        alpha: f32,
+        look: CatLook,
+    ) {
+        let mut previous = Matrix3x2::default();
+        unsafe { rt.GetTransform(&mut previous) };
+        self.signs(rt, brush, area, expr, pose, alpha, look, &previous);
+        unsafe { rt.SetTransform(&previous) };
+    }
+
+    /// The flat cream signs beside a 3D head filling `area`, as `paint` has
+    /// them. Leaves the target's transform changed.
+    #[allow(clippy::too_many_arguments)]
+    fn signs(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        area: Rect,
+        expr: Expr,
+        pose: Pose,
+        alpha: f32,
+        look: CatLook,
+        previous: &Matrix3x2,
+    ) {
+        let face = face(expr, pose.blink);
+        let k = area.w / GRID;
+        let (shape, place) = placement(area, &face, &pose);
+        let slide = Matrix3x2::translation(
+            pose.eye_dx_dip / k + face.eye_shift.0 + pose.glance_x,
+            face.eye_shift.1 + pose.glance_y,
+        );
+        let marks = slide * shape * place * *previous;
+        let notes = notes_place(&face, &pose, k, shape, place) * *previous;
+        let note_alpha = 1.0 - pose.note_fade.clamp(0.0, 1.0);
+        let color = |ink: Ink, a: f32| solid(look.ink_rgb(ink), a * alpha);
+        for part in face.parts.iter().filter(|p| !is_eye(p)) {
+            let note = is_note(part);
+            unsafe { rt.SetTransform(if note { &notes } else { &marks }) };
+            let fade = if note { note_alpha } else { 1.0 };
+            self.paint_mark(rt, brush, part, &|ink, a| color(ink, a * fade));
+        }
+    }
+
     /// The laptop, in the cat's grid: base, lid, the screen's lit edge and
     /// the logo dot, in fixed colours (not the coat's). `fixed` is the grid's
     /// transform (scaled, placed, not tilted).
@@ -1768,6 +1967,42 @@ impl RobotPainter {
     }
 }
 
+/// The head's share of the height of Settings' stage.
+const STAGE_HEAD: f32 = 0.8;
+
+/// Premultiplied BGRA pixels as a bitmap of `rt`.
+pub(super) unsafe fn picture_bitmap(rt: &ID2D1RenderTarget, px: &[u8], size: D2D_SIZE_U) -> WinResult<ID2D1Bitmap> {
+    let props = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+    };
+    unsafe { rt.CreateBitmap(size, Some(px.as_ptr().cast()), size.width * 4, &props) }
+}
+
+/// A 3D eye on the mini face, over its pill `(x, y, w, h)`: the glow `low`
+/// near the bottom, then the big highlight up left and the small one down
+/// right, where the 3D eyes have them. Leaves the brush's colour changed.
+unsafe fn shine_eye(rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, alpha: f32, (x, y, w, h): (f32, f32, f32, f32), low: u32) {
+    // Centre and radii as shares of the pill, colour, strength.
+    let spots = [
+        (0.50, 0.76, 0.40, 0.21, low, 0.5),
+        (0.50, 0.81, 0.30, 0.14, low, 1.0),
+        (0.33, 0.27, 0.155, 0.15, 0xFFFFFF, 1.0),
+        (0.67, 0.71, 0.07, 0.07, 0xFFFFFF, 0.9),
+    ];
+    for (cx, cy, rx, ry, rgb, a) in spots {
+        let spot = D2D1_ELLIPSE { point: Vector2::new(x + w * cx, y + h * cy), radiusX: w * rx, radiusY: h * ry };
+        unsafe {
+            brush.SetColor(&solid(rgb, alpha * a));
+            rt.FillEllipse(&spot, brush);
+        }
+    }
+}
+
 impl RobotPainter {
     /// Only the two open eyes of the idle face, in `face.eye` (the mascot's
     /// dark, or the Black cat's amber), then `face.face_marks` (cheeks, beak),
@@ -1811,6 +2046,10 @@ impl RobotPainter {
                         },
                         brush,
                     );
+                    if let Some(low) = face.glow {
+                        shine_eye(rt, brush, alpha, (x, y, w, h), low);
+                        brush.SetColor(&solid(face.eye, alpha));
+                    }
                 }
             }
             self.fill_marks(rt, brush, alpha, &face.face_marks);
@@ -1866,22 +2105,13 @@ impl RobotPainter {
         look: CatLook,
         alpha: f32,
     ) -> WinResult<()> {
-        use super::notch_colour::{CREAM as CREAM_TEXT, INK, contrast};
         let u = face_unit(scale);
         if u.is_nan() || u <= 0.0 {
             return Ok(());
         }
         let face = peek_face(look, 0);
-        let ink = if contrast(INK, face.fill) >= 4.5 {
-            INK
-        } else {
-            CREAM_TEXT
-        };
-        let heart = if contrast(FACE_HEART_RGB, face.fill) >= 3.0 {
-            FACE_HEART_RGB
-        } else {
-            ink
-        };
+        let ink = face_ink(face.fill);
+        let heart = face_heart(face.fill);
         let (sx, sy) = face_slide(pose, scale);
         let grid = |dx: f32, dy: f32| {
             Matrix3x2::scale(u, u)
@@ -1923,6 +2153,9 @@ impl RobotPainter {
                             },
                             brush,
                         );
+                        if let Some(low) = face.glow {
+                            shine_eye(rt, brush, alpha, (x, y, w, h), low);
+                        }
                     }
                     Part::Dot { cx, cy, r, .. } => {
                         brush.SetColor(&solid(rgb, alpha));
@@ -2646,6 +2879,78 @@ pub fn note_lift_dip(rest_top_room_dip: f32, rise: f32) -> f32 {
     } else {
         room
     }
+}
+
+/// Where a pose puts the mascot: its grid (squash, tilt, bob) into dip, and
+/// that into `area`.
+fn placement(area: Rect, face: &Face, pose: &Pose) -> (Matrix3x2, Matrix3x2) {
+    // The look turns and slides the whole cat; its marks slide a little
+    // further. The dance's squash comes first (in the grid, round the
+    // head's base), its nod goes with the placement (in dip).
+    let (ox, oy) = SQUASH_ORIGIN;
+    let (sx, sy) = (1.0 + SQUASH_W * pose.squash, 1.0 - SQUASH_H * pose.squash);
+    let squash = Matrix3x2 {
+        M11: sx,
+        M12: 0.0,
+        M21: 0.0,
+        M22: sy,
+        M31: ox * (1.0 - sx),
+        M32: oy * (1.0 - sy),
+    };
+    let k = area.w / GRID;
+    let shape = squash
+        * Matrix3x2::rotation_around(face.tilt + pose.tilt_deg, Vector2::new(32.0, 40.0))
+        * Matrix3x2::translation(0.0, face.bob)
+        * Matrix3x2::scale(k, k);
+    let place = Matrix3x2::translation(
+        area.x + pose.head_dx_dip,
+        area.y - pose.lift_px - pose.bounce_px - pose.hop_px + pose.nod_dip,
+    );
+    (shape, place)
+}
+
+/// The dancing note's grid into the target's: its marks move on their own,
+/// in dip.
+fn notes_place(face: &Face, pose: &Pose, k: f32, shape: Matrix3x2, place: Matrix3x2) -> Matrix3x2 {
+    Matrix3x2::translation(pose.eye_dx_dip / k + face.eye_shift.0, face.eye_shift.1)
+        * shape
+        * Matrix3x2::translation(0.0, pose.note_dy_dip)
+        * place
+}
+
+/// `picture`'s silhouette `reach` pixels wider all round, in one colour, and
+/// how many pixels it is padded by on each side.
+fn edge_pixels(picture: &mascot3d::Picture, rgb: u32, reach: f32) -> (Vec<u8>, u32) {
+    let pad = reach.ceil() as usize;
+    let (w, wide) = (picture.w as usize, picture.w as usize + 2 * pad);
+    let own: Vec<f32> = picture.bgra.chunks_exact(4).map(|px| f32::from(px[3])).collect();
+    // The silhouette laid over itself at every step within reach.
+    let mut most = vec![0.0f32; wide * (picture.h as usize + 2 * pad)];
+    for (dx, dy) in (0..=2 * pad).flat_map(|y| (0..=2 * pad).map(move |x| (x, y))) {
+        let off = |d: usize| d as f32 - pad as f32;
+        let k = (reach + 0.5 - off(dx).hypot(off(dy))).clamp(0.0, 1.0);
+        if k == 0.0 {
+            continue;
+        }
+        for (row, into) in own.chunks_exact(w).zip(most[dy * wide..].chunks_mut(wide)) {
+            for (a, m) in row.iter().zip(&mut into[dx..]) {
+                if a * k > *m {
+                    *m = a * k;
+                }
+            }
+        }
+    }
+    // Next to all are 0 or 255, in runs.
+    let (mut last, mut px) = (0.0, [0; 4]);
+    let mut out = Vec::with_capacity(most.len() * 4);
+    for a in most {
+        if a != last {
+            let [b, g, r] = [0, 8, 16].map(|s| (((rgb >> s) & 0xFF) as f32 * a / 255.0).round() as u8);
+            (last, px) = (a, [b, g, r, a.round() as u8]);
+        }
+        out.extend(px);
+    }
+    (out, pad as u32)
 }
 
 /// A mark of the floating music note: its stem and beam and its cream heads.
@@ -3376,6 +3681,179 @@ mod tests {
 
     fn face_px(img: &[u32], x: u32, y: u32) -> u32 {
         img[(y * 128 + x) as usize]
+    }
+
+    /// 96 x 72 px of `paint` on nothing, the head 26 px wide at (35, 27).
+    fn solid_render(look: CatLook, expr: Expr, pose: Pose, edge: Option<(u32, f32)>) -> Vec<u8> {
+        solid_canvas(|painter, rt, brush| {
+            painter.set_edge(edge);
+            let area = Rect { x: 35.0, y: 27.0, w: 26.0, h: 26.0 };
+            painter.paint(rt, brush, area, expr, pose, 1.0, look);
+        })
+    }
+
+    /// 96 x 72 px of what `draw` paints on nothing.
+    fn solid_canvas(draw: impl FnOnce(&RobotPainter, &ID2D1RenderTarget, &ID2D1SolidColorBrush)) -> Vec<u8> {
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1CreateFactory,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+        use windows::Win32::Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+            WICBitmapCacheOnLoad,
+        };
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        };
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let factory: ID2D1Factory =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).expect("factory");
+            let painter = RobotPainter::new(&factory).expect("painter");
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .expect("wic");
+            let bitmap = wic
+                .CreateBitmap(96, 72, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)
+                .expect("bitmap");
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
+            let rt = factory.CreateWicBitmapRenderTarget(&bitmap, &props).expect("target");
+            rt.BeginDraw();
+            rt.Clear(None);
+            let brush = rt.CreateSolidColorBrush(&solid(0, 1.0), None).expect("brush");
+            draw(&painter, &rt, &brush);
+            rt.EndDraw(None, None).expect("end draw");
+            let mut out = vec![0u8; 96 * 72 * 4];
+            bitmap.CopyPixels(std::ptr::null(), 96 * 4, &mut out).expect("pixels");
+            out
+        }
+    }
+
+    /// `solid_render` once the 3D shapes are ready; `None` without a graphics
+    /// card.
+    fn solid_ready(look: CatLook, expr: Expr, pose: Pose, edge: Option<(u32, f32)>) -> Option<Vec<u8>> {
+        use crate::ui::mascot3d::{Status, status};
+        let start = Instant::now();
+        loop {
+            let px = solid_render(look, expr, pose, edge);
+            match status() {
+                Status::Ready if px.iter().any(|b| *b != 0) => return Some(px),
+                Status::Unsupported => {
+                    eprintln!("skipped: no hardware GPU");
+                    return None;
+                }
+                _ => {}
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "the 3D mascot never came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The strongest alpha within reach, pixel by pixel.
+    #[test]
+    fn the_edge_is_the_picture_grown_by_its_reach() {
+        let (w, h) = (23i32, 17i32);
+        // A soft blob and stray pixels up to every border.
+        let alpha = |x: i32, y: i32| match (x * 7 + y * 13) % 11 {
+            0 => 255,
+            1 => (x * 31 + y * 57) % 256,
+            _ => (300 - 9 * ((x - 11).pow(2) + (y - 8).pow(2))).clamp(0, 255),
+        };
+        let bgra = (0..w * h).flat_map(|i| [9, 9, 9, alpha(i % w, i / w) as u8]).collect();
+        let picture = mascot3d::Picture { w: w as u32, h: h as u32, origin: (0, 0), bgra };
+        for reach in [0.5f32, 1.0, 1.25, 2.0, 3.0] {
+            let (px, pad) = edge_pixels(&picture, 0xF2_E6_C0, reach);
+            let p = pad as i32;
+            assert_eq!((p, px.len() as i32), (reach.ceil() as i32, (w + 2 * p) * (h + 2 * p) * 4));
+            for (i, px) in px.chunks(4).enumerate() {
+                let (x, y) = (i as i32 % (w + 2 * p) - p, i as i32 / (w + 2 * p) - p);
+                let mut a = 0.0f32;
+                for (u, v) in (0..h).flat_map(|v| (0..w).map(move |u| (u, v))) {
+                    let k = (reach + 0.5 - ((u - x) as f32).hypot((v - y) as f32)).clamp(0.0, 1.0);
+                    a = a.max(alpha(u, v) as f32 * k);
+                }
+                let part = |c: f32| (c * a / 255.0).round() as u8;
+                assert_eq!(px, [part(192.0), part(230.0), part(242.0), a.round() as u8], "{x}, {y} at {reach}");
+            }
+        }
+    }
+
+    const FUR: crate::theme::MascotLook = crate::theme::MascotLook::BuluAsli;
+
+    #[test]
+    fn a_3d_look_never_paints_flat_art() {
+        for mascot in Mascot::ALL {
+            // Asleep, so the cream z's have to wait too. The first paint
+            // always comes before the shapes.
+            let look = CatLook { mascot: *mascot, style: FUR, ..CatLook::default() };
+            let px = solid_render(look, Expr::Sleep, Pose::default(), Some((0, 0.55)));
+            assert!(px.iter().all(|b| *b == 0), "{mascot:?} painted while preparing");
+        }
+    }
+
+    #[test]
+    fn the_stage_fills_its_rounded_tile() {
+        let look = CatLook { style: FUR, ..CatLook::default() };
+        let Some(_) = solid_ready(look, Expr::Idle, Pose::default(), None) else { return };
+        let tile = Rect { x: 16.0, y: 4.0, w: 64.0, h: 64.0 };
+        let stage = |expr| {
+            solid_canvas(|painter, rt, brush| painter.paint_stage(rt, brush, tile, 12.0, 0x17120F, expr, Pose::default(), 1.0, look))
+        };
+        let px = stage(Expr::Idle);
+        let at = |px: &[u8], x: usize, y: usize| <[u8; 4]>::try_from(&px[(y * 96 + x) * 4..][..4]).unwrap();
+        assert_eq!(at(&px, 48, 5)[3], 255, "to the tile's top");
+        assert_eq!(at(&px, 17, 36)[3], 255, "and its side");
+        assert_eq!(at(&px, 16, 4)[3], 0, "round corners");
+        assert_eq!(at(&px, 10, 36)[3], 0, "nothing beside it");
+        assert!(at(&px, 48, 30)[2] > 0x60, "the orange head in the middle");
+        // The sleeping face has its z's, right of and above the head.
+        let asleep = stage(Expr::Sleep);
+        let cream = (4..30).flat_map(|y| (60..80).map(move |x| (x, y))).any(|(x, y)| at(&asleep, x, y)[0] > 0x90);
+        assert!(cream, "the z's");
+    }
+
+    #[test]
+    fn a_lifted_3d_mascot_is_the_same_picture_higher() {
+        let look = CatLook { style: FUR, ..CatLook::default() };
+        let Some(rest) = solid_ready(look, Expr::Idle, Pose::default(), None) else { return };
+        let lifted = Pose { lift_px: 3.0, ..Pose::default() };
+        let up = solid_render(look, Expr::Idle, lifted, None);
+        let row = 96 * 4;
+        assert_eq!(rest[3 * row..], up[..rest.len() - 3 * row]);
+    }
+
+    #[test]
+    fn a_3d_mascot_keeps_its_cream_signs_and_its_edge() {
+        let look = CatLook { style: FUR, ..CatLook::default() };
+        let Some(idle) = solid_ready(look, Expr::Idle, Pose::default(), None) else { return };
+        let count = |px: &[u8]| px.chunks(4).filter(|p| p[3] > 0).count();
+        // The thinking dots lie right of the head, above it, under a pixel in
+        // radius; the coat has little blue.
+        let dots = |px: &[u8]| {
+            (0..30).flat_map(|y| (58..70).map(move |x| (x, y))).any(|(x, y)| {
+                let i = (y * 96 + x) * 4;
+                px[i + 3] > 100 && px[i] > 80
+            })
+        };
+        assert!(!dots(&idle));
+        assert!(dots(&solid_render(look, Expr::Think, Pose::default(), None)));
+        let edged = solid_render(look, Expr::Idle, Pose::default(), Some((0xFFFFFF, 0.55)));
+        assert!(count(&edged) > count(&idle) + 40, "{} and {}", count(&edged), count(&idle));
+        let inside = (40 * 96 + 48) * 4;
+        assert_eq!(edged[inside..inside + 4], idle[inside..inside + 4], "the edge is under the coat");
     }
 
     #[test]

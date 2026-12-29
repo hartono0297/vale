@@ -5,7 +5,7 @@ use super::settings_layout::{
     CLIENT_H, CLIENT_W, Measure, SearchHit, Section, State, layout_in,
 };
 use super::settings::TransferView;
-use crate::i18n::{Lang, text};
+use crate::i18n::{Key, Lang, text};
 
 /// What one row says in one language.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +92,14 @@ fn has(hay: &str, w: &str) -> bool {
     hay.to_lowercase().contains(w)
 }
 
+/// The "Gaya" row, for the looks it offers: its texts name none of them.
+fn is_look(label: &str, w: &str) -> bool {
+    [Lang::Id, Lang::En].iter().any(|l| {
+        label == text(*l, Key::MascotLookLabel)
+            && ["3D", text(*l, Key::MascotLookFur), text(*l, Key::MascotLookLamp)].iter().any(|t| has(t, w))
+    })
+}
+
 fn matches(e: &Entry, ws: &[String]) -> bool {
     ws.iter().all(|w| {
         texts_of(e).any(|t| {
@@ -99,6 +107,7 @@ fn matches(e: &Entry, ws: &[String]) -> bool {
                 || t.desc.as_deref().is_some_and(|d| has(d, w))
                 || t.card.as_deref().is_some_and(|c| has(c, w))
                 || has(&t.section, w)
+                || is_look(&t.label, w)
         })
     })
 }
@@ -273,6 +282,21 @@ mod tests {
             entry(5, "Zen mode", None, None),
         ];
         assert_eq!(find(&ix, "zen"), [4, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn search_finds_the_mascots_look() {
+        for lang in [Lang::Id, Lang::En] {
+            let ix = index(lang);
+            let want = text(lang, Key::MascotLookLabel);
+            for query in ["gaya", "style", "3D", "bulu asli", "night light"] {
+                let hits = find(&ix, query);
+                assert!(
+                    hits.iter().any(|&i| shown_label(&ix, i) == want && ix[i].section == Section::Cat),
+                    "{lang:?} {query}"
+                );
+            }
+        }
     }
 
     #[test]

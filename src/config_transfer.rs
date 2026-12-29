@@ -66,6 +66,7 @@ pub const EXPORTED: &[&str] = &[
     "falk_color",
     "octopus_color",
     "corgi_color",
+    "mascot_look",
     "mascot_play",
     "mascot_hours",
     "cat_accessory",
@@ -491,6 +492,20 @@ mod tests {
     fn the_corgi_coat_travels_with_the_mascot() {
         let cfg = Config { corgi_color: crate::theme::CorgiColor::Merle, ..Config::default() };
         assert_eq!(general_settings(&cfg)["corgi_color"], "Merle");
+    }
+
+    #[test]
+    fn the_mascot_look_travels_and_a_bad_one_keeps_the_targets() {
+        use crate::theme::MascotLook;
+        let theirs = Config { mascot_look: MascotLook::LampuTidur, ..Config::default() };
+        let mut file = file_of(&theirs);
+        assert_eq!(file.settings["mascot_look"], "LampuTidur");
+        assert_eq!(apply(&Config::default(), &file).unwrap().mascot_look, MascotLook::LampuTidur);
+        let mine = Config { mascot_look: MascotLook::BuluAsli, ..Config::default() };
+        file.settings["mascot_look"] = json!("Vinil");
+        assert_eq!(apply(&mine, &file).unwrap().mascot_look, MascotLook::BuluAsli);
+        file.settings.remove("mascot_look");
+        assert_eq!(apply(&mine, &file).unwrap().mascot_look, MascotLook::BuluAsli);
     }
 
     fn obj(v: Value) -> Map<String, Value> {

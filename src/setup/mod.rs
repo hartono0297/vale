@@ -97,12 +97,17 @@ pub fn open(args: OpenArgs) -> bool {
     window::open(args)
 }
 
+/// The mascots' look or their shapes changed (`mascot3d`): an open window
+/// draws them again.
+pub fn mascot_changed() {
+    window::mascot_changed();
+}
+
 /// Closes the window without an event (the island is ending).
 pub fn close() {
     window::close();
 }
 
-#[cfg(debug_assertions)]
 pub fn is_open() -> bool {
     window::hwnd().is_some()
 }

@@ -3046,6 +3046,7 @@ mod tests {
             octopus: OctopusColor::Blue,
             corgi: Default::default(),
             accessory: CatAccessory::Bow,
+            style: Default::default(),
         };
         assert_eq!(peek_look(chosen), CatLook { accessory: CatAccessory::None, ..chosen });
         let octopus = CatLook { mascot: Mascot::Octopus, ..chosen };

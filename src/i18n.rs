@@ -1348,6 +1348,15 @@ keys! {
     MascotFalk => "Falk", "Cockatiel";
     MascotOctopus => "Gurita", "Octopus";
     MascotCorgi => "Corgi", "Corgi";
+    // Settings → Maskot → Gaya: how every mascot is drawn.
+    MascotLookLabel => "Gaya", "Style";
+    MascotLookFlat => "Datar", "Flat";
+    MascotLookFur => "Bulu asli", "Real fur";
+    MascotLookLamp => "Lampu tidur", "Night light";
+    MascotLookDesc => "Berlaku untuk semua maskot", "Applies to every mascot";
+    MascotLookPreparing => "Menyiapkan...", "Preparing...";
+    MascotLookUnsupported => "PC ini tidak bisa menggambar 3D sekarang, jadi maskotnya datar.",
+        "This PC can't draw 3D right now, so the mascot is flat.";
     FalkColorLutino => "Lutino", "Lutino";
     FalkColorGrey => "Kuning", "Yellow";
     FalkColorWhiteFace => "Muka putih", "White face";

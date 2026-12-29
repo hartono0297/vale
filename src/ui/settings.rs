@@ -70,12 +70,13 @@ use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 use super::frame_clock::{FrameClock, WM_APP_FRAME};
 use super::hotkey_rec::{RecHook, WM_APP_HOTKEY_REC, WM_APP_HOTKEY_REC_DONE};
+use super::mascot3d;
 use super::robot::{Motion, sleep_step};
 use super::settings_controls::{Gfx, Scene, ease};
 use super::tooltip::{self, Tip, TipSpec, on_screen};
 use super::settings_layout::{
     CLIENT_H, CLIENT_W, CanvasPress, CardId, CatFace, Control, DragView, EditView, Field,
-    GUIDE_URL, GoogleState, Group, Hit, Layout, List, MonitorRow, REPO_URL, ROW_H, RejectMsg,
+    GUIDE_URL, GoogleState, Group, Hit, Layout, List, LookNote, MonitorRow, REPO_URL, ROW_H, RejectMsg,
     ReorderRow, Section, SliderId, State, TileForm, Tone, TranscriptView, UpdateRow,
     MonitorPick, SearchHit, SearchView, battery_step, canvas_drag, canvas_press, card_scroll, hit_tip, monitor_tip,
     scroll_to_row, search_scroll_for, row_order, whats_new_target,
@@ -104,8 +105,8 @@ use crate::pages::PanelPages;
 use crate::pomodoro::PomoSettings;
 use crate::sources::battery::battery_present;
 use crate::theme::{
-    self, Accent, CatAccessory, CatColor, Coat, CorgiColor, FalkColor, Mascot, MascotPlay,
-    OctopusColor, Surface, WindowPalette, WindowTheme,
+    self, Accent, CatAccessory, CatColor, Coat, CorgiColor, FalkColor, Mascot, MascotLook,
+    MascotPlay, OctopusColor, Surface, WindowPalette, WindowTheme,
 };
 use crate::tiles::{CustomKind, CustomProblem, CustomTile, LABEL_MAX, ShortcutTiles, TARGET_MAX};
 use crate::captions::prefs::CaptionPrefs;
@@ -203,6 +204,8 @@ pub enum Action {
     /// Settings → Maskot: the mascot, each mascot's own coat, the accessory
     /// (shared by all four), "Ikuti kursor" and "Mengecil jadi mata".
     Mascot(Mascot),
+    /// "Gaya": every mascot flat or in one of the 3D looks.
+    MascotLook(MascotLook),
     CatColor(CatColor),
     FalkColor(FalkColor),
     OctopusColor(OctopusColor),
@@ -648,6 +651,7 @@ pub struct Model {
     pub cat_color: CatColor,
     /// Which mascot, and the falk's and octopus's coats.
     pub mascot: Mascot,
+    pub mascot_look: MascotLook,
     pub falk_color: FalkColor,
     pub octopus_color: OctopusColor,
     pub corgi_color: CorgiColor,
@@ -709,6 +713,7 @@ impl Model {
     pub fn apply(&mut self, action: Action) -> bool {
         match action {
             Action::Mascot(v) => self.mascot = v,
+            Action::MascotLook(v) => self.mascot_look = v,
             Action::CatColor(v) => self.cat_color = v,
             Action::FalkColor(v) => self.falk_color = v,
             Action::OctopusColor(v) => self.octopus_color = v,
@@ -763,6 +768,7 @@ impl Model {
             sleep_reminder: cfg.sleep_reminder,
             cat_color: cfg.cat_color,
             mascot: cfg.mascot,
+            mascot_look: cfg.mascot_look,
             falk_color: cfg.falk_color,
             octopus_color: cfg.octopus_color,
             corgi_color: cfg.corgi_color,
@@ -808,6 +814,10 @@ const TIMER_TILE_NOTE: usize = 4;
 const TIMER_DRAG_SCROLL: usize = 5;
 /// One-shot: the ring round an opened search result goes.
 const TIMER_SEARCH_RING: usize = 6;
+/// One-shot: a 3D look that is still not ready says so (`mascot3d::preparing`,
+/// from 300 ms on).
+const TIMER_LOOK: usize = 7;
+const LOOK_MS: u32 = 320;
 const SEARCH_RING_MS: u32 = 1200;
 const DRAG_SCROLL_MS: u32 = 16;
 /// A tick after a stall scrolls for at most this long.
@@ -1747,6 +1757,32 @@ pub fn update(model: Model) {
     relayout_and_place();
 }
 
+/// The mascots' look or their shapes changed (`mascot3d`): "Gaya" says how
+/// far it is and every mascot in the window is drawn again.
+pub fn mascot_changed() {
+    with(|st| {
+        if mascot3d::status() == mascot3d::Status::Preparing {
+            unsafe {
+                SetTimer(Some(st.hwnd), TIMER_LOOK, LOOK_MS, None);
+            }
+        }
+    });
+    relayout_and_place();
+}
+
+/// What "Gaya" says now, with `look` chosen.
+fn look_note(look: MascotLook) -> LookNote {
+    if !look.is_3d() {
+        LookNote::None
+    } else if mascot3d::status() == mascot3d::Status::Unsupported {
+        LookNote::Unsupported
+    } else if mascot3d::preparing(Instant::now()) {
+        LookNote::Preparing
+    } else {
+        LookNote::None
+    }
+}
+
 /// What the title bar is styled from: `(light, caption colour, caption text)`.
 type StyleKey = (bool, u32, u32);
 
@@ -1949,6 +1985,9 @@ impl Settings {
             sleep_reminder: m.sleep_reminder,
             cat_color: m.cat_color,
             mascot: m.mascot,
+            mascot_look: m.mascot_look,
+            look_shown: mascot3d::shown(),
+            look_note: look_note(m.mascot_look),
             falk_color: m.falk_color,
             octopus_color: m.octopus_color,
             corgi_color: m.corgi_color,
@@ -2175,6 +2214,10 @@ impl Settings {
                     .iter()
                     .position(|v| *v == m.robot_motion)
                     .unwrap_or(0) as f32,
+                Group::MascotLook => MascotLook::ALL
+                    .iter()
+                    .position(|v| *v == m.mascot_look)
+                    .unwrap_or(0) as f32,
                 Group::MascotPlay => crate::ui::settings_layout::MASCOT_PLAY_ORDER
                     .iter()
                     .position(|v| *v == m.mascot_play)
@@ -2237,6 +2280,7 @@ impl Settings {
             Group::CliStart,
             Group::Shell,
             Group::Motion,
+            Group::MascotLook,
             Group::MascotPlay,
             Group::MascotHours,
             Group::ShotIgnore,
@@ -2566,6 +2610,7 @@ impl Settings {
             octopus: self.model.octopus_color,
             corgi: self.model.corgi_color,
             accessory: self.model.cat_accessory,
+            style: mascot3d::shown(),
         };
         let island = theme::island(
             self.model.accent,
@@ -3119,6 +3164,7 @@ impl Settings {
             Hit::Greeting => post(Action::Greeting(!m.greeting)),
             Hit::SleepReminder => post(Action::SleepReminder(!m.sleep_reminder)),
             Hit::Mascot(v) if v != m.mascot => post(Action::Mascot(v)),
+            Hit::MascotLook(v) if v != m.mascot_look => post(Action::MascotLook(v)),
             Hit::CatColor(v) if v != m.cat_color => post(Action::CatColor(v)),
             Hit::FalkColor(v) if v != m.falk_color => post(Action::FalkColor(v)),
             Hit::OctopusColor(v) if v != m.octopus_color => post(Action::OctopusColor(v)),
@@ -3521,6 +3567,7 @@ impl Settings {
             | Hit::Accent(_)
             | Hit::Surface(_)
             | Hit::Mascot(_)
+            | Hit::MascotLook(_)
             | Hit::CatColor(_)
             | Hit::FalkColor(_)
             | Hit::OctopusColor(_)
@@ -4911,6 +4958,7 @@ fn on_timer(id: usize) {
             TIMER_HOOK_NOTE => st.hook_note = None,
             TIMER_TILE_NOTE => st.tile_note = None,
             TIMER_SEARCH_RING => st.ring = None,
+            TIMER_LOOK => {}
             _ => return,
         }
         st.relayout();
@@ -5346,7 +5394,8 @@ unsafe extern "system" fn edit_proc(
 /// (`off`, `offer`, `offer-failed`, `list`, `downloading`, `installed`,
 /// `problem`: Fitur's
 /// Transkrip card, made up) set the start. `DI_SETTINGS_CARD=transcript`
-/// opens Fitur scrolled to that card. An argument `search:<query>` fills the
+/// opens Fitur scrolled to that card. `DI_LOOK` (`bulu`, `lampu`) starts in
+/// that 3D look. An argument `search:<query>` fills the
 /// search field.
 ///
 /// The window's place is kept in `vale-settings-demo-window.json` in the temp
@@ -5573,6 +5622,7 @@ pub fn run_demo(args: &[String]) {
             Action::Greeting(v) => m.greeting = v,
             Action::SleepReminder(v) => m.sleep_reminder = v,
             Action::Mascot(_)
+            | Action::MascotLook(_)
             | Action::CatColor(_)
             | Action::FalkColor(_)
             | Action::OctopusColor(_)
@@ -5734,9 +5784,16 @@ pub fn run_demo(args: &[String]) {
                     })
                 });
                 if let Some(model) = model {
+                    mascot3d::choose(model.mascot_look, model.mascot, model.robot);
                     update(model);
+                    mascot_changed();
                 }
             }
+            return LRESULT(0);
+        }
+        if msg == mascot3d::WM_APP_MASCOT3D {
+            mascot3d::arrived();
+            mascot_changed();
             return LRESULT(0);
         }
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -5771,6 +5828,11 @@ pub fn run_demo(args: &[String]) {
     let configured = calendar != CalStatus::NotConfigured;
     HOTKEYS_FAILED.set(env("DI_HOTKEYS") == "failed");
     let mut cfg = Config::default();
+    cfg.mascot_look = match env("DI_LOOK").as_str() {
+        "bulu" => MascotLook::BuluAsli,
+        "lampu" => MascotLook::LampuTidur,
+        _ => MascotLook::Datar,
+    };
     cfg.surface = Surface::from_name(&env("DI_SURFACE")).unwrap_or_default();
     if env("DI_TILES") == "1" {
         // Two own tiles among the built-in ones, as the Pintasan card shows.
@@ -5856,6 +5918,7 @@ pub fn run_demo(args: &[String]) {
         },
         ..Model::from_config(&cfg)
     };
+    mascot3d::choose(model.mascot_look, model.mascot, model.robot);
     theme::set_system_light(theme::read_system_light());
     theme::set_current(theme::Theme {
         accent,
@@ -5893,6 +5956,7 @@ pub fn run_demo(args: &[String]) {
             eprintln!("settings-demo: cannot create the owner window");
             return;
         };
+        mascot3d::set_notify(owner.0 as isize);
         let opened = if env("DI_SETTINGS_CARD") == "transcript" {
             open_card(owner, model, CardId::Transcript)
         } else {
@@ -5957,6 +6021,8 @@ pub fn run_demo(args: &[String]) {
         }
         let _ = DestroyWindow(owner);
     }
+    // Direct3D objects freed as late as the thread's own end crash the exit.
+    mascot3d::release();
 }
 
 #[cfg(test)]
@@ -5978,6 +6044,95 @@ mod tests {
             selected,
             scroll: 0.0,
         }
+    }
+
+    /// The Maskot page in both languages, themes and scales, in every look,
+    /// and once while its shapes are being made, as
+    /// `target/mascot3d/settings-<case>.png`.
+    #[test]
+    #[ignore = "writes picture sheets to target/mascot3d"]
+    fn mascot3d_settings_sheet() {
+        use crate::ui::mascot3d::{Status, status};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mascot3d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut st = state_on(Section::Cat);
+        // Down to the accessory tiles.
+        st.client.1 = 1000.0;
+        let mut shoot = |name: &str, look: MascotLook, mascot: Mascot, lang: Lang, window: WindowTheme, scale: f32| {
+            (st.model.mascot_look, st.model.mascot, st.model.lang) = (look, mascot, lang);
+            // Neckwear is what the stage's floor and paws make room for.
+            st.model.cat_accessory = match mascot {
+                Mascot::Cat => CatAccessory::None,
+                Mascot::Falk => CatAccessory::Bandana,
+                Mascot::Octopus => CatAccessory::Crown,
+                Mascot::Corgi => CatAccessory::Scarf,
+            };
+            crate::i18n::set_lang(lang);
+            mascot3d::choose(look, mascot, true);
+            st.relayout();
+            let m = &st.model;
+            let cat = super::super::cat_style::CatLook {
+                mascot,
+                color: m.cat_color,
+                falk: m.falk_color,
+                octopus: m.octopus_color,
+                corgi: m.corgi_color,
+                accessory: m.cat_accessory,
+                style: mascot3d::shown(),
+            };
+            let island = theme::island(m.accent, m.surface.resolve(m.coat(), m.robot));
+            let scene = Scene {
+                layout: &st.layout,
+                p: theme::window(m.accent, window, false),
+                island,
+                style: m.style,
+                notch: super::super::geometry::NotchSize::from_px(m.notch_width, m.notch_height),
+                notch_alpha: 1.0,
+                glass: None,
+                glass_live: false,
+                accent: m.accent,
+                notch_style: m.notch_style,
+                notch_tint: super::super::notch_colour::tint(cat, m.robot, island.accent),
+                robot: m.robot,
+                cat,
+                coat: m.coat(),
+                cat_face: CatFace::Idle,
+                lang,
+                hover: None,
+                pressed: None,
+                nav_pos: Section::Cat.index() as f32,
+                section: Section::Cat,
+                searching: false,
+                ring: None,
+                content_alpha: 1.0,
+                content_dy: 0.0,
+                segments: Vec::new(),
+                toggles: Vec::new(),
+                focused: None,
+            };
+            let size = ((st.client.0 * scale) as u32, (st.client.1 * scale) as u32);
+            let px = st.gfx.picture(size, 96.0 * scale, &scene);
+            let png = crate::screenshot::win::encode_png(size.0, size.1, &px).expect("a PNG");
+            std::fs::write(dir.join(format!("settings-{name}.png")), png).unwrap();
+        };
+        use {Lang::*, MascotLook::*, WindowTheme::*};
+        shoot("datar-id-dark", Datar, Mascot::Cat, Id, Dark, 1.0);
+        // Asked for by the first picture, and said after 300 ms.
+        mascot3d::release();
+        shoot("start", LampuTidur, Mascot::Cat, Id, Dark, 1.0);
+        std::thread::sleep(std::time::Duration::from_millis(330));
+        shoot("preparing-en", LampuTidur, Mascot::Cat, En, Light, 1.0);
+        if status() == Status::Unsupported {
+            return eprintln!("skipped: no hardware GPU");
+        }
+        // The four mascots of the tiles come one after another.
+        for _ in 0..200 {
+            shoot("bulu-id-dark", BuluAsli, Mascot::Cat, Id, Dark, 1.0);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        shoot("bulu-en-light", BuluAsli, Mascot::Corgi, En, Light, 1.0);
+        shoot("lampu-id-light", LampuTidur, Mascot::Octopus, Id, Light, 1.0);
+        shoot("lampu-en-dark-200", LampuTidur, Mascot::Falk, En, Dark, 2.0);
     }
 
     /// A window state on `section`, with a hidden message-only window behind it.

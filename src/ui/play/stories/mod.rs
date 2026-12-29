@@ -22,10 +22,12 @@ use std::f32::consts::{PI, TAU};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::config::Style;
-use crate::theme::Mascot;
+use crate::theme::{Mascot, MascotLook};
 use crate::ui::cat_style::CatLook;
 use crate::ui::geometry::{IdleLayout, ROBOT_COMPACT, Rect, ShapeRect, shoulder_depth};
 use crate::ui::mascot::CrestPose;
+use crate::ui::mascot3d::figures;
+use crate::ui::mascot3d::scene::Piece;
 use crate::ui::play::shape::{Deform, outline, turn_about};
 use crate::ui::play::state::{Beat, spread_offsets, wind_progress};
 use crate::ui::play::trigger::Story;
@@ -51,6 +53,15 @@ pub fn ready(story: Story) -> bool {
             | Story::AmbilAngka
             | Story::PantatLubang
     )
+}
+
+/// `ready` with the mascot in `style`: a 3D look plays the stories that have
+/// their figures.
+pub fn ready_in(story: Story, style: MascotLook) -> bool {
+    match style {
+        MascotLook::Datar => ready(story),
+        MascotLook::BuluAsli | MascotLook::LampuTidur => ready(story) && figures::ready(story),
+    }
 }
 
 /// What a story plays on: the island, where the play stands, the mascot's
@@ -270,6 +281,11 @@ pub enum Draw {
     /// `items` cut to `clip`'s figures (filled nonzero): what falls outside
     /// it is not drawn (the Calico cat's patches on its body).
     Clipped { clip: Vec<Seg>, items: Vec<Draw> },
+    /// A piece of the mascot in a 3D look, in place of its flat art: a part
+    /// holds only these and heads, or none, and is drawn with its neighbours
+    /// as one picture (`figures::pictures`). A cat's body and paw are on the
+    /// mascot's 64 grid. `bounds` is the box its ink stays in.
+    Solid { piece: Piece, bounds: Rect },
 }
 
 /// The head's ink on its 64-unit grid, whichever mascot, face but the typing
@@ -298,6 +314,7 @@ impl Draw {
         match self {
             Draw::Fill { path, .. } | Draw::Tint { path, .. } => path_box(path, 0.0),
             Draw::Stroke { path, width, .. } => path_box(path, width / 2.0),
+            Draw::Solid { bounds, .. } => *bounds,
             Draw::Ellipse { c, r, .. } => Rect {
                 x: c.0 - r.0,
                 y: c.1 - r.1,
@@ -625,8 +642,7 @@ fn island_box(style: Style, s: ShapeRect, d: &Deform) -> Rect {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn union(a: Rect, b: Rect) -> Rect {
+pub(crate) fn union(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
     Rect {
         x,
@@ -865,7 +881,66 @@ pub(crate) fn near_rest(shot: &Shot, tol: f32) -> Result<(), String> {
     }
 }
 
-/// The four tests every story passes, in its tests module:
+/// `solid`, a story's shot in a 3D look, tells what `flat` does at the same
+/// moment: the island, the clock, the slot, the halo and every layer's
+/// strength are the same, only the art is not. Nothing it draws leaves the
+/// window or is flat in a colour of the mascot.
+#[cfg(test)]
+pub(crate) fn same_timeline(flat: &Shot, solid: &Shot) -> Result<(), String> {
+    use crate::ui::geometry::{WINDOW_H, WINDOW_W};
+    fn leaves<'a>(d: &'a Draw, out: &mut Vec<&'a Draw>) {
+        match d {
+            Draw::Group { items, .. } | Draw::Clipped { items, .. } => items.iter().for_each(|i| leaves(i, out)),
+            d => out.push(d),
+        }
+    }
+    let bare = |s: &Shot| Shot { parts: Vec::new(), ..s.clone() };
+    if bare(flat) != bare(solid) {
+        return Err(format!("{:?} is not {:?}", bare(solid), bare(flat)));
+    }
+    let layers = |s: &Shot| {
+        let mut out: Vec<(Layer, f32)> = Vec::new();
+        for p in &s.parts {
+            match out.iter_mut().find(|(l, _)| *l == p.layer) {
+                Some((_, a)) => *a = a.max(p.alpha),
+                None => out.push((p.layer, p.alpha)),
+            }
+        }
+        out.sort_by_key(|(l, _)| PAINT_ORDER.iter().position(|q| *q == l.pass()));
+        out
+    };
+    if layers(flat) != layers(solid) {
+        return Err(format!("the layers {:?} are not {:?}", layers(solid), layers(flat)));
+    }
+    let b = solid.bounds();
+    if b.x < 0.0 || b.x + b.w > WINDOW_W || b.y + b.h > WINDOW_H {
+        return Err(format!("it leaves the window: {b:?}"));
+    }
+    for p in &solid.parts {
+        let mut all = Vec::new();
+        leaves(&p.draw, &mut all);
+        let figure = all.iter().filter(|d| matches!(d, Draw::Solid { .. } | Draw::Head { .. })).count();
+        if figure > 0 && figure < all.len() {
+            return Err(format!("a part is half solid, half flat: {p:?}"));
+        }
+        // What may stay flat (a note, a glint, the plop's ring) is not the
+        // mascot's: `STILL_FLAT`.
+        let own = all.iter().find(|d| match d {
+            Draw::Fill { rgb, .. } | Draw::Tint { rgb, .. } | Draw::Stroke { rgb, .. } => !STILL_FLAT.contains(rgb),
+            _ => false,
+        });
+        if let Some(d) = own {
+            return Err(format!("flat art of the mascot: {d:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// The colours a 3D story's flat signs have.
+#[cfg(test)]
+const STILL_FLAT: [u32; 2] = [crate::ui::robot::CREAM, piano_ekor::LIGHT];
+
+/// The tests every story passes, in its tests module:
 /// `story_contract_tests!(Story::X, shot)`, `shot` the story's
 /// `fn(&Stage) -> Shot`. It starts and ends exactly at rest; `alpha` 0 is
 /// rest at any moment; nothing leaves the window, wound down or not; the
@@ -969,6 +1044,36 @@ macro_rules! story_contract_tests {
                             let shot = contract_shot(style, w, h, Beat { spread: 1.0, alpha: 1.0, t, cut_at: None }, clock);
                             if let Err(why) = $crate::ui::play::stories::near_rest(&shot, 1e-3) {
                                 panic!("{style:?} {w}x{h} clock={clock} t={t}: {why}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn the_3d_story_keeps_the_flat_ones_timeline() {
+            use $crate::config::Style;
+            use $crate::theme::MascotLook;
+            use $crate::ui::play::state::Beat;
+            use $crate::ui::play::stories::{CONTRACT_SIZES, ready_in, same_timeline};
+            for look in [MascotLook::BuluAsli, MascotLook::LampuTidur] {
+                assert!(ready_in($story, look), "{:?} has no 3D figures", $story);
+                for style in [Style::Notch, Style::Pill] {
+                    for (w, h) in CONTRACT_SIZES {
+                        for clock in contract_clocks() {
+                            for alpha in [1.0, 0.5] {
+                                let mut i = 0;
+                                while i as f32 * 0.05 <= $story.secs() {
+                                    let t = i as f32 * 0.05;
+                                    let mut st = contract_stage(style, w, h, Beat { spread: alpha, alpha, t, cut_at: None }, clock);
+                                    let flat = $shot(&st);
+                                    st.look.style = look;
+                                    if let Err(why) = same_timeline(&flat, &$shot(&st)) {
+                                        panic!("{look:?} {style:?} {w}x{h} clock={clock} alpha={alpha} t={t}: {why}");
+                                    }
+                                    i += 1;
+                                }
                             }
                         }
                     }
@@ -1297,11 +1402,13 @@ mod tests {
     }
 
     #[test]
-    fn every_story_is_ready() {
+    fn every_story_is_ready_in_every_look() {
         // All thirteen have a timeline: each is in the pool and moves
         // something halfway through, its own mascot with the clock on.
         for story in crate::ui::play::trigger::ALL {
-            assert!(ready(story), "{story:?}");
+            for &style in MascotLook::ALL {
+                assert!(ready_in(story, style), "{story:?} in {style:?}");
+            }
             let look = CatLook { mascot: story.mascot(), ..Default::default() };
             let s = crate::ui::play::testing::shape(Style::Notch, 190.0, 34.0);
             let beat = Beat { spread: 1.0, alpha: 1.0, t: story.secs() / 2.0, cut_at: None };

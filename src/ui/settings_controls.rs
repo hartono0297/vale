@@ -43,6 +43,7 @@ use super::geometry::{
     shape_with_robot_sized, with_face_extra,
 };
 use super::icons::{Icon, IconSet};
+use super::mascot3d::coat::face_tint;
 use super::notch_colour::{
     CLOSED_T, TOP_STOP, bottom, effective_style, face_fill, face_palette, gradient_palette,
 };
@@ -58,7 +59,7 @@ use super::settings_layout::{
 use crate::config::{NotchStyle, Style, UiFont};
 use crate::i18n::{Key, Lang, text};
 use crate::theme;
-use crate::theme::{Accent, CatAccessory, CatColor, Coat, Mascot, Palette, Surface, WindowPalette};
+use crate::theme::{Accent, CatAccessory, CatColor, Coat, Mascot, MascotLook, Palette, Surface, WindowPalette};
 
 /// The Vale logo's fixed brand colours, whatever the accent: the terracotta
 /// cat head and its ears, the espresso pill eyes.
@@ -97,6 +98,22 @@ fn falk_dot(c: theme::FalkColor) -> CoatDot {
 fn corgi_dot(c: theme::CorgiColor) -> CoatDot {
     let ink = super::mascot::corgi_ink(c);
     CoatDot { rgb: ink.head, centre: None, patch: ink.patch.map(|p| (p, 0.32, -0.28, 0.42)) }
+}
+
+/// `dot` with the coat's colour as a 3D look draws it.
+fn tinted_dot(dot: CoatDot, coat: Coat, style: MascotLook) -> CoatDot {
+    let base = CatLook { style, ..CatLook::default() };
+    let look = match coat {
+        Coat::Cat(color) => CatLook { color, ..base },
+        Coat::Falk(falk) => CatLook { mascot: Mascot::Falk, falk, ..base },
+        Coat::Octopus(octopus) => CatLook { mascot: Mascot::Octopus, octopus, ..base },
+        Coat::Corgi(corgi) => CatLook { mascot: Mascot::Corgi, corgi, ..base },
+    };
+    match (face_tint(look), dot.centre) {
+        (None, _) => dot,
+        (Some(t), Some((_, k))) => CoatDot { centre: Some((t.fill, k)), ..dot },
+        (Some(t), None) => CoatDot { rgb: t.fill, ..dot },
+    }
 }
 
 /// A slider rail's thickness.
@@ -392,6 +409,49 @@ impl Gfx {
             *self.glass_sample.get_mut() = None;
         }
         result
+    }
+}
+
+#[cfg(test)]
+impl Gfx {
+    /// `scene` off screen, as BGRA pixels.
+    pub fn picture(&self, (w, h): (u32, u32), dpi: f32, scene: &Scene) -> Vec<u8> {
+        use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED;
+        use windows::Win32::Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+            WICBitmapCacheOnLoad,
+        };
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        };
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).expect("wic");
+            let bitmap = wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).expect("bitmap");
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: dpi,
+                dpiY: dpi,
+                ..Default::default()
+            };
+            let rt = self.d2d.CreateWicBitmapRenderTarget(&bitmap, &props).expect("target");
+            let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None).expect("brush");
+            let layer = rt.CreateLayer(None).expect("layer");
+            rt.BeginDraw();
+            rt.Clear(Some(&color(scene.p.bg, 1.0)));
+            let painter = Painter { rt: &rt, brush: &brush, layer: &layer, gfx: self, p: scene.p, alpha: 1.0 };
+            painter.sidebar(scene);
+            painter.content(scene);
+            rt.EndDraw(None, None).expect("end draw");
+            let mut out = vec![0u8; (w * h * 4) as usize];
+            bitmap.CopyPixels(std::ptr::null(), w * 4, &mut out).expect("pixels");
+            out
+        }
     }
 }
 
@@ -945,7 +1005,7 @@ impl Painter<'_> {
                     let p = self.dimmed(*enabled);
                     for (coat, r) in items {
                         let hover = *enabled && s.hover == Some(coat_hit(*coat));
-                        p.coat_swatch(*r, *coat, *coat == *selected, hover);
+                        p.coat_swatch(*r, *coat, *coat == *selected, hover, s.cat.style);
                     }
                 }
                 Control::AccessoryTiles {
@@ -1486,14 +1546,16 @@ impl Painter<'_> {
     }
 
     /// A coat dot of any mascot: the cat's as `cat_swatch`, the falk's as
-    /// `falk_dot`, the octopus's its coat, the corgi's as `corgi_dot`.
-    fn coat_swatch(&self, r: Rect, coat: Coat, selected: bool, hover: bool) {
+    /// `falk_dot`, the octopus's its coat, the corgi's as `corgi_dot`; in the
+    /// colour the coat has in `style`.
+    fn coat_swatch(&self, r: Rect, coat: Coat, selected: bool, hover: bool, style: MascotLook) {
         let dot = match coat {
-            Coat::Cat(color) => return self.cat_swatch(r, color, selected, hover),
+            Coat::Cat(color) => return self.cat_swatch(r, color, selected, hover, style),
             Coat::Falk(c) => falk_dot(c),
             Coat::Octopus(c) => CoatDot { rgb: super::mascot::octopus_rgb(c), centre: None, patch: None },
             Coat::Corgi(c) => corgi_dot(c),
         };
+        let dot = tinted_dot(dot, coat, style);
         let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         let ring = r.w / 2.0 + SWATCH_RING_GAP + SWATCH_RING_W / 2.0;
         self.choice_ring(cx, cy, ring, selected, hover);
@@ -1549,21 +1611,23 @@ impl Painter<'_> {
 
     /// A coat dot: the cat's head colour (Calico a conic of cream, orange and
     /// dark, Black its rim).
-    fn cat_swatch(&self, r: Rect, color: CatColor, selected: bool, hover: bool) {
+    fn cat_swatch(&self, r: Rect, color: CatColor, selected: bool, hover: bool, style: MascotLook) {
         let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         let ring = r.w / 2.0 + SWATCH_RING_GAP + SWATCH_RING_W / 2.0;
         self.choice_ring(cx, cy, ring, selected, hover);
         let look = CatLook {
             color,
             accessory: CatAccessory::None,
+            style,
             ..CatLook::default()
         };
         let radius = r.w / 2.0;
+        let head = look.drawn_head_rgb();
         if let Some(rim) = look.rim() {
             self.circle(cx, cy, radius, rim, 1.0);
-            self.circle(cx, cy, radius - 1.6, look.head_rgb(), 1.0);
+            self.circle(cx, cy, radius - 1.6, head, 1.0);
         } else {
-            self.circle(cx, cy, radius, look.head_rgb(), 1.0);
+            self.circle(cx, cy, radius, head, 1.0);
         }
         if color == CatColor::Calico {
             // The site's conic chip: slice 0 is the cream disc already drawn;
@@ -1629,21 +1693,29 @@ impl Painter<'_> {
             h: CAT_TILE,
         };
         self.fill_round(tile, CARD_RADIUS, pal.surface, 1.0);
-        self.stroke_round(tile, CARD_RADIUS, self.p.border);
         let (expr, blink) = s.cat_face.expr();
         let pose = Pose {
             blink,
             ..Pose::default()
         };
-        let cat = Rect {
-            x: tile.x + (tile.w - 64.0) / 2.0,
-            y: tile.y + (tile.h - 64.0) / 2.0,
-            w: 64.0,
-            h: 64.0,
-        };
         // With the cat off it is faded like the controls that are off, as
         // the notch beside it drops the cat.
-        self.dimmed(s.robot).cat(cat, expr, pose, s.cat);
+        let p = self.dimmed(s.robot);
+        if s.cat.style.is_3d() {
+            p.gfx
+                .robot
+                .paint_stage(p.rt, p.brush, tile, CARD_RADIUS, pal.surface, expr, pose, p.alpha, s.cat);
+            self.stroke_round(tile, CARD_RADIUS, self.p.border);
+        } else {
+            self.stroke_round(tile, CARD_RADIUS, self.p.border);
+            let cat = Rect {
+                x: tile.x + (tile.w - 64.0) / 2.0,
+                y: tile.y + (tile.h - 64.0) / 2.0,
+                w: 64.0,
+                h: 64.0,
+            };
+            p.cat(cat, expr, pose, s.cat);
+        }
 
         // The screen sketch, with the notch at the top.
         let screen = Rect {
@@ -2873,6 +2945,27 @@ mod tests {
         assert!(contrast(k.rgb, 0xF2D35A) >= 3.0, "its centre stands off its ring");
         // A ring wide enough to read at the 22 px swatch: 3 px or more.
         assert!(crate::ui::settings_layout::SWATCH / 2.0 * (1.0 - KUNING_CENTRE) >= 3.0);
+    }
+
+    /// The coat's dot follows the look; its patches and Kuning's ring stay.
+    #[test]
+    fn coat_dots_take_the_3d_coats_colours() {
+        use crate::theme::{CorgiColor, FalkColor, OctopusColor};
+        let merle = corgi_dot(CorgiColor::Merle);
+        let kuning = falk_dot(FalkColor::Grey);
+        let blue = CoatDot { rgb: 0x123456, centre: None, patch: None };
+        for (dot, coat) in [(merle, Coat::Corgi(CorgiColor::Merle)), (kuning, Coat::Falk(FalkColor::Grey)), (blue, Coat::Octopus(OctopusColor::Blue))] {
+            assert_eq!(tinted_dot(dot, coat, MascotLook::Datar), dot);
+        }
+        let fur = |mascot| CatLook { mascot, style: MascotLook::BuluAsli, ..CatLook::default() };
+        let fill = |look| face_tint(look).unwrap().fill;
+        let got = tinted_dot(merle, Coat::Corgi(CorgiColor::Merle), MascotLook::BuluAsli);
+        assert_eq!(got, CoatDot { rgb: fill(CatLook { corgi: CorgiColor::Merle, ..fur(Mascot::Corgi) }), ..merle });
+        let got = tinted_dot(kuning, Coat::Falk(FalkColor::Grey), MascotLook::BuluAsli);
+        let face = fill(CatLook { falk: FalkColor::Grey, ..fur(Mascot::Falk) });
+        assert_eq!(got, CoatDot { centre: Some((face, KUNING_CENTRE)), ..kuning });
+        let got = tinted_dot(blue, Coat::Octopus(OctopusColor::Blue), MascotLook::BuluAsli);
+        assert_eq!(got.rgb, fill(CatLook { octopus: OctopusColor::Blue, ..fur(Mascot::Octopus) }));
     }
 
     #[test]

@@ -238,7 +238,7 @@ pub fn shot(stage: &Stage) -> Shot {
     let sq = 1.0 + ring(t, 1.6, -0.09, 3.0, 6.0);
     // The bird turns the head by its own 180; the face keeps the rest of the turn.
     let pose = bird_pose(t, MascotShot { rot_deg: f.rot_deg - 180.0, ..f }, swing);
-    let b = bird_parts(&pose, look.falk);
+    let b = bird_parts(&pose, look);
     let mut back = vec![b.tail];
     back.extend(b.body);
     out.parts.push(Part {

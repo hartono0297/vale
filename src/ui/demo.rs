@@ -74,6 +74,9 @@
 //!   coats of the four on their `auto` surface) and `maskot-ekstra` (the
 //!   falk's hop at its top, the octopus flushed, asleep coiled, the falk, the
 //!   octopus and the corgi waving, and the corgi's ear flap at its widest).
+//! - `DI_LOOK=bulu` (Bulu asli) or `DI_LOOK=lampu` (Lampu tidur) draws the
+//!   mascot in that 3D look in every scene but the stories', which are flat;
+//!   without it, or without a graphics card, it is flat.
 //! - The falk's Maling angka story, frozen at five moments, always with the
 //!   falk (its coat and `DI_CAT_ACCESSORY` as above): `bata-maling-angka-ketuk`
 //!   (2.46 s, the second tap), `-bawa` (4.1 s, the digit carried home),
@@ -338,7 +341,7 @@ use super::render::{
 };
 use super::play::shape::{Deform, Dent};
 use super::play::state::{Beat, spread_offsets};
-use super::mascot::{CrestPose, corgi_ink};
+use super::mascot::CrestPose;
 use super::play::art::cat::{CatPose, Paw, Tail, cat_at};
 use super::play::art::corgi::{BodyPose, Figure, figure_items};
 use super::play::art::falk::{BirdPose, WingPose, bird, bird_at, bird_parts};
@@ -375,8 +378,8 @@ use crate::reminders::{Reminder, Repeat};
 use crate::state::{IslandState, MolePhase};
 use crate::system::{Alert, Drive, GIB, ProcUsage, SampleKind, SystemSample, alert_notice};
 use crate::theme::{
-    self, Accent, CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, OctopusColor, Palette,
-    Surface,
+    self, Accent, CatAccessory, CatColor, CorgiColor, FalkColor, Mascot, MascotLook, OctopusColor,
+    Palette, Surface,
 };
 use crate::tiles::{CustomKind, CustomTile, ShortcutTiles};
 use crate::widgets::sticky::Sticky;
@@ -1218,6 +1221,7 @@ fn octopus_arms(style: Style, shape: ShapeRect, coat: OctopusColor) -> Vec<Part>
         let r = rim(style, shape, u);
         (r.x + r.nx * off, r.y + r.ny * off)
     };
+    let look = CatLook { mascot: Mascot::Octopus, octopus: coat, ..CatLook::default() };
     let mut parts = Vec::new();
     for (way, ang, wm, side) in [
         ([(0.68, -5.0), (0.78, 3.4), (0.86, 3.4), (0.92, 3.0), (0.95, 2.6)], 1.6, 1.0, 1),
@@ -1226,7 +1230,7 @@ fn octopus_arms(style: Style, shape: ShapeRect, coat: OctopusColor) -> Vec<Part>
         let way: Vec<_> = way.iter().map(|&(u, off)| hug(u, off)).collect();
         let d = catmull_rom(&way, 8);
         let path = curl(&along(&d, plen(&d), 30), ang, 9.0, 12, 0.0);
-        for draw in octopus::arm(&path, coat, side, wm, 0.0) {
+        for draw in octopus::arm(&path, look, side, wm, 0.0) {
             parts.push(Part { layer: Layer::Back, draw, alpha: 1.0 });
         }
     }
@@ -1269,6 +1273,7 @@ fn falk_scene(hang: bool, style: Style, shape: ShapeRect, coat: FalkColor) -> st
         tail_spread: 0.0,
         tuck: false,
     };
+    let look = CatLook { mascot: Mascot::Falk, falk: coat, ..CatLook::default() };
     let mut shot = stories::Shot::rest(style, shape);
     shot.slot = Slot::Empty;
     let part = |layer, draw| Part { layer, draw, alpha: 1.0 };
@@ -1277,7 +1282,7 @@ fn falk_scene(hang: bool, style: Style, shape: ShapeRect, coat: FalkColor) -> st
         let room = spread_offsets(idle_layout_lead(shape, true, true, 0.0), shape, 1.0);
         let slot = room.robot.expect("the idle island has a mascot slot");
         let at = (slot.x + slot.w / 2.0 + 6.0, bottom + 0.4);
-        let b = bird_parts(&pose, coat);
+        let b = bird_parts(&pose, look);
         let mut back = vec![b.tail];
         back.extend(b.body);
         let mut front = b.feet;
@@ -1287,7 +1292,7 @@ fn falk_scene(hang: bool, style: Style, shape: ShapeRect, coat: FalkColor) -> st
         shot.parts.push(part(Layer::Front, bird_at(at, 180.0, 1.0, 1.0, front)));
     } else {
         let at = (shape.x + shape.w + 48.0, bottom + 46.0);
-        shot.parts.push(part(Layer::Back, bird_at(at, 0.0, 1.0, 1.0, vec![bird(&pose, coat)])));
+        shot.parts.push(part(Layer::Back, bird_at(at, 0.0, 1.0, 1.0, vec![bird(&pose, look)])));
     }
     shot
 }
@@ -1396,7 +1401,7 @@ fn demo_play(
             let beat = Beat { spread: 0.0, ..beat };
             let u = ROBOT_COMPACT / GRID;
             let f = Figure { face: 1.0, grow: 1.0, pose: BodyPose::STAND, head_dy: 0.0, head: MascotShot::REST };
-            let (body, head) = figure_items(&f, corgi_ink(cat.corgi));
+            let (body, head) = figure_items(&f, cat);
             // Standing on the screen beside the island's right end, below its lip.
             let at = (shape.x + shape.w + 20.0, shape.y + shape.h + 6.0);
             let mut shot = stories::Shot::rest(style, shape);
@@ -2886,7 +2891,7 @@ pub fn run() {
 
 /// The mascot look the demo's env vars name (`get` reads one, "" if unset):
 /// `DI_MASCOT`, `DI_CAT_COLOR`, `DI_FALK_COLOR`, `DI_OCTOPUS_COLOR`, `DI_CORGI_COLOR`,
-/// `DI_CAT_ACCESSORY`; a missing or unknown value is the default.
+/// `DI_CAT_ACCESSORY`, `DI_LOOK`; a missing or unknown value is the default.
 fn demo_look(get: impl Fn(&str) -> String) -> CatLook {
     CatLook {
         mascot: Mascot::from_name(&get("DI_MASCOT")).unwrap_or_default(),
@@ -2895,6 +2900,37 @@ fn demo_look(get: impl Fn(&str) -> String) -> CatLook {
         octopus: OctopusColor::from_name(&get("DI_OCTOPUS_COLOR")).unwrap_or_default(),
         corgi: CorgiColor::from_name(&get("DI_CORGI_COLOR")).unwrap_or_default(),
         accessory: CatAccessory::from_name(&get("DI_CAT_ACCESSORY")).unwrap_or_default(),
+        style: match get("DI_LOOK").to_ascii_lowercase().as_str() {
+            "bulu" => MascotLook::BuluAsli,
+            "lampu" => MascotLook::LampuTidur,
+            _ => MascotLook::Datar,
+        },
+    }
+}
+
+/// Waits for every mascot's 3D shapes: the scenes run on this thread, so none
+/// would come between two of them. Without a graphics card the look is flat.
+fn wait_for_3d(cat: &mut CatLook) {
+    use crate::ui::mascot3d::{self, Status};
+    if !cat.style.is_3d() {
+        return;
+    }
+    for &mascot in Mascot::ALL {
+        let request = mascot3d::Request {
+            look: CatLook { mascot, ..*cat },
+            expr: Expr::Idle,
+            pose: Pose::default(),
+            unit_px: 26.0,
+            frac: (0.0, 0.0),
+            stage: None,
+        };
+        while mascot3d::picture(&request).is_none() {
+            if mascot3d::status() == Status::Unsupported {
+                cat.style = MascotLook::Datar;
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
 
@@ -3111,6 +3147,8 @@ pub fn run_cli() {
 
 fn run_scenes(scenes: &[Scene]) {
     run_scenes_with(scenes, None);
+    // Direct3D objects freed as late as the thread's own end crash the exit.
+    crate::ui::mascot3d::release();
 }
 
 /// The demo loop; `live` is `--demo-notice-close`'s state, which then decides
@@ -3163,7 +3201,8 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
     // `DI_MASCOT`, the three coats, `DI_CAT_ACCESSORY` and `DI_SURFACE` apply
     // to every scene; a surface left out (or `auto`) follows the mascot's
     // coat, as in the app.
-    let cat = demo_look(name);
+    let mut cat = demo_look(name);
+    wait_for_3d(&mut cat);
     let chosen_surface = Surface::from_name(&name("DI_SURFACE")).unwrap_or_default();
     let notch_style = NotchStyle::from_name(&name("DI_NOTCH_STYLE")).unwrap_or_default();
     let palette = theme::island(
@@ -3684,6 +3723,7 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                 },
                 _ => cat,
             };
+            let look = if scene.play == DemoPlay::No { look } else { CatLook { style: MascotLook::Datar, ..look } };
             let frame = Frame {
                 view: &view,
                 caption: scene.caption.filter(|_| match scene.view {
@@ -3988,7 +4028,7 @@ fn run_scenes_with(scenes: &[Scene], mut live: Option<LiveNoticeClose>) {
                     let clock = scene.clock.is_some() || clock_on;
                     let layout = idle_layout_lead(shape, scene.robot.is_some(), clock, lead);
                     let minute = scene.clock.and_then(|c| c.chars().last());
-                    demo_play(scene.play, style, shape, cat, layout, minute)
+                    demo_play(scene.play, style, shape, look, layout, minute)
                 }),
                 glass: if glass_share > 0.0
                     && !face
@@ -6557,6 +6597,9 @@ mod tests {
         assert_eq!(look.accessory, CatAccessory::Crown);
         let look = demo_look(env(&[("DI_MASCOT", "corgi"), ("DI_CORGI_COLOR", "merle")]));
         assert_eq!(look, CatLook { mascot: Mascot::Corgi, corgi: CorgiColor::Merle, ..CatLook::default() });
+        for (name, style) in [("bulu", MascotLook::BuluAsli), ("Lampu", MascotLook::LampuTidur), ("kaca", MascotLook::Datar)] {
+            assert_eq!(demo_look(env(&[("DI_LOOK", name)])), CatLook { style, ..CatLook::default() });
+        }
         // Unknown or missing values give the defaults.
         let look = demo_look(env(&[
             ("DI_MASCOT", "dragon"),

@@ -28,6 +28,7 @@ pub mod icons;
 pub mod live;
 pub mod live_mask;
 pub mod mascot;
+pub mod mascot3d;
 pub mod menu_pop;
 pub mod month_grid;
 pub mod motion;

@@ -466,3 +466,12 @@ alert clock runs 700 ms instead of 520). All off with Motion not Full, Energy
 Saver or Windows animations off. The crest sway and the arm sway ride the
 dance's `TIMER_EQ`; the octopus's typing arms ride `TIMER_TYPING`. Octopus
 arm paths are built per frame only while they move; still poses are cached.
+
+## The 3D mascots (2026-12-29, [[maskot-3d]])
+
+No timer, no frame thread. An idle 3D mascot is the last picture from the
+engine's cache: over 15 s at rest no picture is drawn and the graphics card
+works 0.2 ms a second, as with Datar. The graphics card draws only while a
+face, a pose or a story changes, on the frame clock that ran before. A worker
+thread lives only while it opens the card, makes shapes or gives memory back.
+With Datar chosen there is no device and no worker at all.

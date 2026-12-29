@@ -18,10 +18,11 @@
 //! the mantle's (`MascotShot::flush`). On the mantle the app keeps its spots
 //! and suckers unflushed; on the arm they follow the flush, as the mockup's.
 
-use crate::theme::OctopusColor;
+use crate::ui::cat_style::CatLook;
 use crate::ui::geometry::ROBOT_COMPACT;
 use crate::ui::mascot::{FLUSH_RGB, mix, octopus_rgb, shade, sucker_rgb};
-use crate::ui::play::art::tube::{LimbStyle, Suckers, limb};
+use crate::ui::mascot3d::scene::LimbKind;
+use crate::ui::play::art::tube::{LimbStyle, Suckers, limb, solid_limb};
 use crate::ui::play::stories::{Draw, HEAD_PIVOT, MascotShot};
 use crate::ui::robot::GRID;
 
@@ -41,9 +42,9 @@ const OROOT: [(f32, f32); 6] = [(-5.2, 4.9), (-3.3, 6.0), (-1.2, 6.4), (1.2, 6.4
 /// clamped) mixes the coat toward the app's flush colour as the painter does
 /// the mantle's (`MascotShot::flush`), the shade and the suckers with it
 /// as the mockup mixes its whole `octCols`. Nothing for a path shorter than
-/// 0.6.
-pub fn arm(path: &[(f32, f32)], coat: OctopusColor, side: i8, wm: f32, flush: f32) -> Vec<Draw> {
-    let col = mix(octopus_rgb(coat), FLUSH_RGB, flush.clamp(0.0, 1.0));
+/// 0.6. In a 3D look one solid arm of the same widths.
+pub fn arm(path: &[(f32, f32)], look: CatLook, side: i8, wm: f32, flush: f32) -> Vec<Draw> {
+    let col = mix(octopus_rgb(look.octopus), FLUSH_RGB, flush.clamp(0.0, 1.0));
     let style = LimbStyle {
         w0: 4.3,
         w1: 0.9,
@@ -53,6 +54,9 @@ pub fn arm(path: &[(f32, f32)], coat: OctopusColor, side: i8, wm: f32, flush: f3
         suckers: Some(Suckers { start: 1.5, every: 2.3, side: f32::from(side), rgb: sucker_rgb(col), inner: shade(col) }),
         ..LimbStyle::default()
     };
+    if look.style.is_3d() {
+        return solid_limb(path, &style, LimbKind::Arm { side, flush: flush.clamp(0.0, 1.0) });
+    }
     limb(path, &style, col)
 }
 
@@ -89,10 +93,14 @@ pub fn mantle(at: (f32, f32), rot_deg: f32, sx: f32, sy: f32, face: &MascotShot)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::OctopusColor;
+    use crate::theme::{Mascot, OctopusColor};
     use crate::ui::mascot::{CrestPose, FLUSH_RGB, mix, octopus_rgb, shade, sucker_rgb};
     use crate::ui::play::stories::head_matrix;
     use crate::ui::robot::{Expr, Seg};
+
+    fn in_coat(octopus: OctopusColor) -> CatLook {
+        CatLook { mascot: Mascot::Octopus, octopus, ..CatLook::default() }
+    }
 
     fn line(n: usize, len: f32) -> Vec<(f32, f32)> {
         (0..n).map(|i| (len * i as f32 / (n - 1) as f32, 0.0)).collect()
@@ -151,16 +159,16 @@ mod tests {
     #[test]
     fn an_arm_tapers_from_root_to_tip() {
         let p = line(41, 20.0);
-        let half = half_widths(&arm(&p, OctopusColor::Coral, 1, 1.0, 0.0));
+        let half = half_widths(&arm(&p, in_coat(OctopusColor::Coral), 1, 1.0, 0.0));
         // 4.3 wide at the root, 0.9 at the tip, narrowing all the way between.
         assert!((half[0] * 2.0 - 4.3).abs() < 1e-3, "{half:?}");
         assert!((half[half.len() - 1] * 2.0 - 0.9).abs() < 1e-3, "{half:?}");
         assert!(half.windows(2).all(|w| w[1] < w[0]), "{half:?}");
         // `wm` scales it whole.
-        let slim = half_widths(&arm(&p, OctopusColor::Coral, 1, 0.5, 0.0));
+        let slim = half_widths(&arm(&p, in_coat(OctopusColor::Coral), 1, 0.5, 0.0));
         assert!((slim[0] * 2.0 - 2.15).abs() < 1e-3 && (slim[slim.len() - 1] * 2.0 - 0.45).abs() < 1e-3, "{slim:?}");
         // Nothing is built from a path too short to be an arm.
-        assert!(arm(&[(0.0, 0.0), (0.2, 0.0)], OctopusColor::Coral, 1, 1.0, 0.0).is_empty());
+        assert!(arm(&[(0.0, 0.0), (0.2, 0.0)], in_coat(OctopusColor::Coral), 1, 1.0, 0.0).is_empty());
     }
 
     #[test]
@@ -171,7 +179,7 @@ mod tests {
         // below the centre line, side -1 above; the volume band takes the
         // other side of the arm.
         for (side, below) in [(1i8, true), (-1, false)] {
-            let d = arm(&p, OctopusColor::Blue, side, 1.0, 0.0);
+            let d = arm(&p, in_coat(OctopusColor::Blue), side, 1.0, 0.0);
             let (rims, dots) = (rings(&d, sucker_rgb(coat)), rings(&d, shade(coat)));
             assert_eq!(rims.len(), 7, "{rims:?}");
             assert_eq!(dots, rims, "each sucker has its dot at its centre");
@@ -201,7 +209,7 @@ mod tests {
     fn every_coat_colours_the_arm_like_the_head() {
         let mut bodies = Vec::new();
         for coat in OctopusColor::ALL {
-            let d = arm(&line(41, 20.0), *coat, 1, 1.0, 0.0);
+            let d = arm(&line(41, 20.0), in_coat(*coat), 1, 1.0, 0.0);
             let base = octopus_rgb(*coat);
             assert!(matches!(d[0], Draw::Fill { rgb, .. } if rgb == base), "{coat:?}");
             assert!(!rings(&d, sucker_rgb(base)).is_empty(), "{coat:?}: rims");
@@ -218,21 +226,21 @@ mod tests {
         let p = line(41, 20.0);
         for coat in OctopusColor::ALL {
             let base = octopus_rgb(*coat);
-            let plain = arm(&p, *coat, 1, 1.0, 0.0);
+            let plain = arm(&p, in_coat(*coat), 1, 1.0, 0.0);
             // Fully flushed, the arm is the colour the mantle gets (the
             // painter mixes the coat toward `FLUSH_RGB` by the pose's flush)
             // and its suckers and dots follow it.
-            let red = arm(&p, *coat, 1, 1.0, 1.0);
+            let red = arm(&p, in_coat(*coat), 1, 1.0, 1.0);
             assert!(matches!(red[0], Draw::Fill { rgb, .. } if rgb == mix(base, FLUSH_RGB, 1.0)), "{coat:?}");
             assert!(matches!(red[0], Draw::Fill { rgb, .. } if rgb == FLUSH_RGB), "{coat:?}");
             assert!(!rings(&red, sucker_rgb(FLUSH_RGB)).is_empty() && !rings(&red, shade(FLUSH_RGB)).is_empty(), "{coat:?}");
             // Half way is half way, and the shape does not change.
-            let half = arm(&p, *coat, 1, 1.0, 0.5);
+            let half = arm(&p, in_coat(*coat), 1, 1.0, 0.5);
             assert!(matches!(half[0], Draw::Fill { rgb, .. } if rgb == mix(base, FLUSH_RGB, 0.5)), "{coat:?}");
             assert_eq!(half_widths(&half), half_widths(&plain), "{coat:?}");
             // Out of range is clamped as the painter clamps it.
-            assert_eq!(arm(&p, *coat, 1, 1.0, 2.0), red, "{coat:?}");
-            assert_eq!(arm(&p, *coat, 1, 1.0, -1.0), plain, "{coat:?}");
+            assert_eq!(arm(&p, in_coat(*coat), 1, 1.0, 2.0), red, "{coat:?}");
+            assert_eq!(arm(&p, in_coat(*coat), 1, 1.0, -1.0), plain, "{coat:?}");
             // No flush, nothing changes: the coat's own tints.
             assert!(matches!(plain[0], Draw::Fill { rgb, .. } if rgb == base), "{coat:?}");
             assert!(!rings(&plain, sucker_rgb(base)).is_empty(), "{coat:?}");

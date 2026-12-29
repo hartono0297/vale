@@ -6,9 +6,10 @@
 
 use crate::theme::{CatColor, Mascot};
 use crate::ui::cat_style::{CatLook, PATCH_DARK, PATCH_ORANGE, RIM_WIDTH};
-use crate::ui::geometry::ROBOT_COMPACT;
+use crate::ui::geometry::{ROBOT_COMPACT, Rect};
 use crate::ui::mascot::mix;
-use crate::ui::play::art::tube::{LimbStyle, Stripes, along, catmull_rom, curl, limb, plen};
+use crate::ui::mascot3d::scene::{LimbKind, Piece};
+use crate::ui::play::art::tube::{LimbStyle, Stripes, along, catmull_rom, curl, limb, plen, solid_limb};
 use crate::ui::play::stories::{Draw, HEAD_PIVOT, MascotShot, circle_segs};
 use crate::ui::robot::{GRID, Seg};
 
@@ -19,6 +20,9 @@ pub const SEAT: (f32, f32) = (32.0, 86.0);
 
 /// The mockup's island fill, which `dk` mixes the coat toward (its `tint`).
 const NOTCH: u32 = 0x17120F;
+/// The 3D body's ink on its grid, and the 3D small paw's, fur included.
+const BODY_INK: Rect = Rect { x: 13.0, y: 47.0, w: 38.0, h: 40.0 };
+const PAW_INK: Rect = Rect { x: -4.5, y: -3.5, w: 9.0, h: 7.0 };
 /// The mockup's `CS` table, one coat (terracotta): the fur (the head's
 /// colour: legs, paws, tail), and the darker tones each coat takes in the
 /// same proportion to its own head colour.
@@ -147,8 +151,10 @@ fn tail_width(s: f32) -> f32 {
 
 /// The mockup's `catSlim`, in its order: the tail behind, the body, its
 /// side shade and haunches (Calico's patches over them), the front legs,
-/// the chin's shadow, the head, the paws.
+/// the chin's shadow, the head, the paws. In a 3D look: the tail, the body
+/// with its legs and paws at rest (no story moves one), the head.
 fn figure(pose: &CatPose, look: CatLook) -> Vec<Draw> {
+    let solid = look.style.is_3d();
     let c = Coat::of(look.head_rgb(), pose.dk);
     // The Black cat's rim darkens in the dark with the body. A stroke
     // `RIM_WIDTH` wide under the fill: 0.8 of it shows past the body.
@@ -164,7 +170,16 @@ fn figure(pose: &CatPose, look: CatLook) -> Vec<Draw> {
         let p = curl(&along(&d, plen(&d), 26), t.curl, 9.0, 10, (w * 0.6).to_radians());
         // The mockup's `tl.puff || 1`.
         let style = slim_tail(if t.puff == 0.0 { 1.0 } else { t.puff });
-        out.extend(striped(&p, &style, c.fur, c.shade, rim));
+        out.extend(if solid {
+            solid_limb(&p, &style, LimbKind::Tail { dk: pose.dk, over: false })
+        } else {
+            striped(&p, &style, c.fur, c.shade, rim)
+        });
+    }
+    if solid {
+        out.push(Draw::Solid { piece: Piece::CatBody { dk: pose.dk }, bounds: BODY_INK });
+        out.push(head(pose));
+        return out;
     }
     let (body, side, hips) = (svg(SL_BODY), svg(SL_SIDE), [svg(SL_HL), svg(SL_HR)]);
     if let Some(rgb) = rim {
@@ -195,21 +210,25 @@ fn figure(pose: &CatPose, look: CatLook) -> Vec<Draw> {
     }
     // The chin's shadow on the chest.
     out.push(Draw::Ellipse { c: (32.0, 55.6), r: (8.6, 2.3), rgb: c.side });
-    // The head: lowered as the cat crouches, turned about the neck.
+    out.push(head(pose));
+    for (x0, p) in LEG_X.iter().zip(&pose.paws) {
+        out.push(paw((x0 + p.dx, 84.0 + p.dy), c, p));
+    }
+    out
+}
+
+/// The head: lowered as the cat crouches, turned about the neck.
+fn head(pose: &CatPose) -> Draw {
     let (hx, hy, hr) = pose.head;
     let (sin, cos) = hr.to_radians().sin_cos();
     let v = (HEAD_PIVOT.0 - NECK.0, HEAD_PIVOT.1 - NECK.1);
-    out.push(Draw::Head {
+    Draw::Head {
         at: (
             NECK.0 + v.0 * cos - v.1 * sin + hx,
             NECK.1 + v.0 * sin + v.1 * cos + hy + 14.0 * (1.0 - pose.rise.unwrap_or(1.0 - pose.dk)),
         ),
         shot: MascotShot { rot_deg: pose.face.rot_deg + hr, ..pose.face },
-    });
-    for (x0, p) in LEG_X.iter().zip(&pose.paws) {
-        out.push(paw((x0 + p.dx, 84.0 + p.dy), c, p));
     }
-    out
 }
 
 /// The mockup's `slimTail`: the seated cat's long tail, `wm` times as wide,
@@ -230,6 +249,9 @@ pub fn slim_tail(wm: f32) -> LimbStyle {
 /// lift), centred on its grid's origin: a story places it, as Petak umpet's
 /// paw gripping the island's edge.
 pub fn small_paw(look: CatLook) -> Draw {
+    if look.style.is_3d() {
+        return Draw::Solid { piece: Piece::CatPaw, bounds: PAW_INK };
+    }
     paw((0.0, 0.0), Coat::of(look.head_rgb(), 0.0), &Paw::default())
 }
 
@@ -237,8 +259,20 @@ pub fn small_paw(look: CatLook) -> Draw {
 /// tube about `p` in the coat's fur, its stripes and tip in the coat's
 /// shade, the Black cat's rim round it. Never darkened by the island.
 pub fn tail(p: &[(f32, f32)], style: &LimbStyle, look: CatLook) -> Vec<Draw> {
+    if look.style.is_3d() {
+        return solid_limb(p, style, LimbKind::Tail { dk: 0.0, over: false });
+    }
     let head = look.head_rgb();
     striped(p, style, head, tone(head, SHADE), look.rim())
+}
+
+/// `tail` with its tip in the cat's mouth: in a 3D look over the face, which
+/// hides one behind it.
+pub fn bitten_tail(p: &[(f32, f32)], style: &LimbStyle, look: CatLook) -> Vec<Draw> {
+    if look.style.is_3d() {
+        return solid_limb(p, style, LimbKind::Tail { dk: 0.0, over: true });
+    }
+    tail(p, style, look)
 }
 
 /// `style`'s tube about `p` in `fur`, its stripes and tip in `shade`, and

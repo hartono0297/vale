@@ -36,24 +36,27 @@
 //! (`FALK_BEAK`) is one colour on every coat, so the feet are too.
 
 use crate::theme::FalkColor;
+use crate::ui::cat_style::CatLook;
 use crate::ui::geometry::ROBOT_COMPACT;
 use crate::ui::mascot::{falk_ink, mix};
+use crate::ui::mascot3d::figures::falk::Bird;
+use crate::ui::mascot3d::scene::Piece;
 use crate::ui::play::art::tube::{LimbStyle, catmull_rom, limb, smooth};
 use crate::ui::play::stories::{Draw, HEAD_PIVOT, MascotShot};
 use crate::ui::robot::{GRID, Seg};
 
 type Pt = (f32, f32);
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn lerp2(a: Pt, b: Pt, t: f32) -> Pt {
+pub fn lerp2(a: Pt, b: Pt, t: f32) -> Pt {
     (lerp(a.0, b.0, t), lerp(a.1, b.1, t))
 }
 
 /// `l` from `o` heading `deg` (clockwise from +x).
-fn toward(o: Pt, deg: f32, l: f32) -> Pt {
+pub fn toward(o: Pt, deg: f32, l: f32) -> Pt {
     let (sin, cos) = deg.to_radians().sin_cos();
     (o.0 + cos * l, o.1 + sin * l)
 }
@@ -100,16 +103,16 @@ impl WingPose {
 
 /// The mockup's Lutino tones (`FK`, `WC`), from the body the others relate to.
 const LUTINO_BODY: u32 = 0xF1E4A2;
-const BELLY: u32 = 0xF8F0CE;
-const TAIL: u32 = 0xEFE3AA;
-const RIM: u32 = 0xDCC67F;
+pub const BELLY: u32 = 0xF8F0CE;
+pub const TAIL: u32 = 0xEFE3AA;
+pub const RIM: u32 = 0xDCC67F;
 const UNDER: u32 = 0xE2CE86;
-const PRIM: u32 = 0xF8F1D2;
+pub const PRIM: u32 = 0xF8F1D2;
 const PRIM2: u32 = 0xF4EAC2;
 const SEC: u32 = 0xF3E7B0;
 const SEC2: u32 = 0xF0E2A4;
 const COV: u32 = 0xEEDC93;
-const FOOT: u32 = 0xC99289;
+pub const FOOT: u32 = 0xC99289;
 
 /// One coat's colours for the wings and body (see the table above): the
 /// body, the belly, the tail plumes, the toes, the rim every feather sits on,
@@ -153,7 +156,7 @@ pub fn falk_coat(coat: FalkColor) -> FalkCoat {
 /// `body` moved toward black or white, keeping its hue, as far in lightness
 /// as `lutino` moves from `LUTINO_BODY`: darker, the body at the same share
 /// of its lightness; lighter, the same share of the way to white.
-fn tone(body: u32, lutino: u32) -> u32 {
+pub fn tone(body: u32, lutino: u32) -> u32 {
     let (lb, lt) = (lightness(LUTINO_BODY), lightness(lutino));
     if lt <= lb { mix(0, body, lt / lb) } else { mix(body, 0xFFFFFF, (lt - lb) / (255.0 - lb)) }
 }
@@ -189,6 +192,14 @@ pub fn plume(root: Pt, deg: f32, len: f32, w: f32) -> Vec<Seg> {
     ]
 }
 
+/// A wing's bones on `side`: the shoulder, the wrist where `now` puts it, and
+/// the hand's end as `before` had it.
+pub fn bones(side: i8, shoulder: Pt, now: WingPose, before: WingPose) -> (Pt, Pt, Pt) {
+    let m = |a: f32| if side > 0 { a } else { 180.0 - a };
+    let wr = toward(shoulder, m(now.arm), lerp(5.0, 10.5, now.ext));
+    (shoulder, wr, toward(wr, m(before.arm + before.hand), lerp(3.5, 8.5, before.ext)))
+}
+
 /// The mockup's `wing`: the wing on `side` (+1 right, -1 left) from
 /// `shoulder`, as `now` has it, its hand and primaries as `before` had it
 /// (a story passes its pose about 70 ms earlier, so the tip trails the arm).
@@ -198,10 +209,9 @@ pub fn plume(root: Pt, deg: f32, len: f32, w: f32) -> Vec<Seg> {
 /// as a tube.
 pub fn wing(side: i8, shoulder: Pt, now: WingPose, before: WingPose, coat: FalkColor) -> Vec<Draw> {
     let c = falk_coat(coat);
-    let (p, q, sh) = (now, before, shoulder);
+    let (p, q) = (now, before);
+    let (sh, wr, tip) = bones(side, shoulder, now, before);
     let m = |a: f32| if side > 0 { a } else { 180.0 - a };
-    let wr = toward(sh, m(p.arm), lerp(5.0, 10.5, p.ext));
-    let tip = toward(wr, m(q.arm + q.hand), lerp(3.5, 8.5, q.ext));
     // (root, heading, length, width)
     let prim: Vec<(Pt, f32, f32, f32)> = (0..5)
         .map(|j| {
@@ -255,7 +265,7 @@ pub fn wing(side: i8, shoulder: Pt, now: WingPose, before: WingPose, coat: FalkC
 }
 
 /// Where the right wing joins the body (the left mirrors it).
-const SHOULDER: Pt = (5.6, -15.5);
+pub const SHOULDER: Pt = (5.6, -15.5);
 /// Where the head's pivot (`HEAD_PIVOT`) sits, above the feet.
 const HEAD_AT: Pt = (0.0, -24.0);
 
@@ -295,34 +305,22 @@ pub struct BirdParts {
     pub wings_front: Vec<Draw>,
 }
 
-pub fn bird_parts(pose: &BirdPose, coat: FalkColor) -> BirdParts {
-    let c = falk_coat(coat);
-    let mut plumes = Vec::new();
-    for (a, len) in [(-1.4f32, 18.0), (1.4, 18.0), (0.0, 19.5)] {
-        let sign = if a > 0.0 { 1.0 } else if a < 0.0 { -1.0 } else { 0.0 };
-        let (root, deg) = ((a * 0.6, -3.0), 90.0 - a * 2.0 - pose.tail_spread * sign);
-        plumes.push(Draw::Fill { path: plume(root, deg, len + 0.6, 4.6), rgb: c.rim });
-        plumes.push(Draw::Fill { path: plume(root, deg, len, 3.6), rgb: c.tail });
-    }
+/// One solid piece of the bird in a 3D look.
+pub fn solid(bird: Bird) -> Draw {
+    Draw::Solid { piece: Piece::Bird(bird), bounds: bird.bounds() }
+}
+
+/// The bird in `look`: flat pieces, or solid ones in a 3D look.
+pub fn bird_parts(pose: &BirdPose, look: CatLook) -> BirdParts {
+    let (plumes, torso, feet, wl, wr) = if look.style.is_3d() { solids(pose) } else { flats(pose, look.falk) };
     let tail = Draw::Group { at: (0.0, -3.0), rot_deg: pose.tail_rot, scale: (1.0, 1.0), pivot: (0.0, -3.0), items: plumes };
-    let wl = wing(-1, (-SHOULDER.0, SHOULDER.1), pose.wl, pose.wl_before, coat);
-    let wr = wing(1, SHOULDER, pose.wr, pose.wr_before, coat);
-    let mut body = vec![
-        Draw::Ellipse { c: (0.0, -10.0), r: (7.6, 9.6), rgb: c.body },
-        Draw::Ellipse { c: (0.0, -6.6), r: (4.8, 6.2), rgb: c.belly },
-    ];
     // The wings lie over the body's sides (front view), under the head
     // unless they wrap in front of it.
-    let mut wings_front = Vec::new();
+    let (mut body, mut wings_front) = (torso, Vec::new());
     for (w, front) in [(wl, pose.wl_front), (wr, pose.wr_front)] {
         if front { wings_front.extend(w) } else { body.extend(w) }
     }
-    let toe = |x: f32| Draw::Stroke {
-        path: vec![Seg::Move(x - 1.7, -0.6), Seg::Quad(x, 2.4, x + 1.7, -0.6)],
-        rgb: c.foot,
-        width: 1.35,
-    };
-    let feet = if pose.tuck { Vec::new() } else { vec![toe(-2.6), toe(2.6)] };
+    let feet = if pose.tuck { Vec::new() } else { feet };
     let unit = ROBOT_COMPACT / GRID;
     let head = Draw::Group {
         at: HEAD_AT,
@@ -334,12 +332,49 @@ pub fn bird_parts(pose: &BirdPose, coat: FalkColor) -> BirdParts {
     BirdParts { tail, body, feet, head, wings_front }
 }
 
+/// The tail's plumes, the body, the feet, the left and the right wing.
+type Pieces = (Vec<Draw>, Vec<Draw>, Vec<Draw>, Vec<Draw>, Vec<Draw>);
+
+fn solids(pose: &BirdPose) -> Pieces {
+    let one = |bird| vec![solid(bird)];
+    (
+        one(Bird::Tail { spread: pose.tail_spread }),
+        one(Bird::Body),
+        one(Bird::Feet),
+        one(Bird::Wing { side: -1, now: pose.wl, before: pose.wl_before, front: pose.wl_front }),
+        one(Bird::Wing { side: 1, now: pose.wr, before: pose.wr_before, front: pose.wr_front }),
+    )
+}
+
+fn flats(pose: &BirdPose, coat: FalkColor) -> Pieces {
+    let c = falk_coat(coat);
+    let mut plumes = Vec::new();
+    for (a, len) in [(-1.4f32, 18.0), (1.4, 18.0), (0.0, 19.5)] {
+        let sign = if a > 0.0 { 1.0 } else if a < 0.0 { -1.0 } else { 0.0 };
+        let (root, deg) = ((a * 0.6, -3.0), 90.0 - a * 2.0 - pose.tail_spread * sign);
+        plumes.push(Draw::Fill { path: plume(root, deg, len + 0.6, 4.6), rgb: c.rim });
+        plumes.push(Draw::Fill { path: plume(root, deg, len, 3.6), rgb: c.tail });
+    }
+    let torso = vec![
+        Draw::Ellipse { c: (0.0, -10.0), r: (7.6, 9.6), rgb: c.body },
+        Draw::Ellipse { c: (0.0, -6.6), r: (4.8, 6.2), rgb: c.belly },
+    ];
+    let toe = |x: f32| Draw::Stroke {
+        path: vec![Seg::Move(x - 1.7, -0.6), Seg::Quad(x, 2.4, x + 1.7, -0.6)],
+        rgb: c.foot,
+        width: 1.35,
+    };
+    let wl = wing(-1, (-SHOULDER.0, SHOULDER.1), pose.wl, pose.wl_before, coat);
+    let wr = wing(1, SHOULDER, pose.wr, pose.wr_before, coat);
+    (plumes, torso, vec![toe(-2.6), toe(2.6)], wl, wr)
+}
+
 /// The whole bird in one `Group` on its local dip (origin between the
 /// feet), in the mockup's order: tail, body and the wings behind, feet,
 /// head, the wings in front. Only the demo and the tests draw it whole.
 #[cfg(any(test, debug_assertions))]
-pub fn bird(pose: &BirdPose, coat: FalkColor) -> Draw {
-    let p = bird_parts(pose, coat);
+pub fn bird(pose: &BirdPose, look: CatLook) -> Draw {
+    let p = bird_parts(pose, look);
     let mut items = vec![p.tail];
     items.extend(p.body);
     items.extend(p.feet);
@@ -397,6 +432,10 @@ mod tests {
             tail_spread: 0.0,
             tuck: false,
         }
+    }
+
+    fn in_coat(falk: FalkColor) -> CatLook {
+        CatLook { mascot: crate::theme::Mascot::Falk, falk, ..CatLook::default() }
     }
 
     fn items(d: &Draw) -> &[Draw] {
@@ -531,6 +570,31 @@ mod tests {
     }
 
     #[test]
+    fn folded_and_spread_wings_match_the_flat_reach() {
+        use crate::ui::mascot3d::figures::falk;
+        let c = falk_coat(FalkColor::Lutino);
+        let between = WingPose::mix(WingPose::FOLD, WingPose::SPREAD, 0.6);
+        for pose in [WingPose::FOLD, WingPose::SPREAD, WingPose::CROSS, WingPose::LOW, WingPose::FLARE] {
+            for (side, before) in [(1i8, pose), (-1, pose), (1, between), (-1, between)] {
+                let sh = (SHOULDER.0 * f32::from(side), SHOULDER.1);
+                let d = wing(side, sh, pose, before, FalkColor::Lutino);
+                // The tip is the outermost primary's, painted first.
+                let (_, want) = root_tip(fills(&d, &[c.prim])[0]);
+                let all = falk::wing(side, pose, before, false);
+                let near = all.iter().map(|q| (q.tip[0] - want.0).hypot(q.tip[1] - want.1)).fold(f32::MAX, f32::min);
+                assert!(near < 2.0, "{pose:?} side {side}: the tip is {near} dip from {want:?}");
+                // And no feather reaches further than the flat wing does.
+                let b = bounds(&d);
+                for q in &all {
+                    let ([x, y, _], pad) = (q.tip, 2.0);
+                    let inside = x > b.x - pad && x < b.x + b.w + pad && y > b.y - pad && y < b.y + b.h + pad;
+                    assert!(inside, "{pose:?} side {side}: {:?} is outside {b:?}", q.tip);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_primaries_use_the_pose_before() {
         let c = falk_coat(FalkColor::Lutino);
         let (now, then) = (WingPose::SPREAD, WingPose::mix(WingPose::SPREAD, WingPose::FOLD, 0.3));
@@ -569,7 +633,7 @@ mod tests {
             let d = wing(1, SH, WingPose::SPREAD, WingPose::SPREAD, *coat);
             assert!(matches!(&d[0], Draw::Fill { rgb, .. } if *rgb == c.under), "{coat:?}");
             assert!(matches!(&d[28], Draw::Fill { rgb, .. } if *rgb == ink.body), "{coat:?}");
-            let b = bird(&resting(), *coat);
+            let b = bird(&resting(), in_coat(*coat));
             assert!(
                 items(&b).iter().any(|x| matches!(x, Draw::Ellipse { c: (0.0, -10.0), rgb, .. } if *rgb == ink.body)),
                 "{coat:?}: the body"
@@ -689,7 +753,7 @@ mod tests {
     #[test]
     fn the_head_sits_on_the_body_in_one_group() {
         let unit = ROBOT_COMPACT / GRID;
-        let d = bird(&resting(), FalkColor::Lutino);
+        let d = bird(&resting(), in_coat(FalkColor::Lutino));
         let Draw::Group { at, rot_deg, scale, pivot, items: all } = &d else {
             panic!("not one group: {d:?}");
         };
@@ -718,10 +782,10 @@ mod tests {
                 .position(|x| matches!(x, Draw::Group { items, .. } if matches!(items.as_slice(), [Draw::Head { .. }])))
                 .expect("a head")
         };
-        let back = bird(&resting(), FalkColor::Lutino);
+        let back = bird(&resting(), in_coat(FalkColor::Lutino));
         let all = items(&back);
         assert_eq!((under(&all[..head(all)]), under(&all[head(all)..])), (2, 0));
-        let front = bird(&BirdPose { wl_front: true, ..resting() }, FalkColor::Lutino);
+        let front = bird(&BirdPose { wl_front: true, ..resting() }, in_coat(FalkColor::Lutino));
         let all = items(&front);
         assert_eq!((under(&all[..head(all)]), under(&all[head(all)..])), (1, 1));
     }
@@ -730,7 +794,7 @@ mod tests {
     fn a_tucked_bird_has_no_feet() {
         let c = falk_coat(FalkColor::Lutino);
         let feet = |p: &BirdPose| {
-            items(&bird(p, FalkColor::Lutino))
+            items(&bird(p, in_coat(FalkColor::Lutino)))
                 .iter()
                 .filter(|x| matches!(x, Draw::Stroke { rgb, width, .. } if *rgb == c.foot && *width == 1.35))
                 .count()
@@ -742,7 +806,7 @@ mod tests {
     #[test]
     fn the_tail_fans_and_turns_about_its_root() {
         let c = falk_coat(FalkColor::Lutino);
-        let tail = |p: &BirdPose| match &items(&bird(p, FalkColor::Lutino))[0] {
+        let tail = |p: &BirdPose| match &items(&bird(p, in_coat(FalkColor::Lutino)))[0] {
             Draw::Group { at, rot_deg, pivot, items, .. } => {
                 assert_eq!((*at, *pivot), ((0.0, -3.0), (0.0, -3.0)));
                 (*rot_deg, fills(items, &[c.tail]).iter().map(|p| heading(p)).collect::<Vec<_>>())
