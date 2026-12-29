@@ -12,5 +12,9 @@ filled the D: drive during the mascot work (2026-11-13/14). Run
 themselves (not fixed yet). On 2026-11-23 the main checkout's
 `target/test-tmp` had grown to 18 GB (751 folders) while three sessions built
 in parallel, D: hit 0 bytes free and builds failed with os error 112; deleting
-only the folders whose `<pid>` is no longer running freed it. The `app::record` test probing `Z:\no\such\drive`
-fails on a PC that has a Z: drive; that failure is the environment, not code.
+only the folders whose `<pid>` is no longer running freed it.
+
+Tests must not name a drive letter as "the drive that is not there". One of
+`app::record` used `Z:\no\such\drive`: on a PC with a network share on Z: it
+failed, and it made those folders on the share. Since 2026-12-29 it probes
+`\\?\Volume{00000000-0000-0000-0000-000000000000}\...`, which no PC has.

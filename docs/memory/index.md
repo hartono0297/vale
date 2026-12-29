@@ -171,7 +171,8 @@ One note per decision, gotcha or convention. Link each new note here.
 - [[play-ends-on-notch-press]]: a running mascot story ends only on a press on the idle notch (Hover modes: the press opens the panel); no hover dwell or notch peek during it; gotcha: "input without a cursor move" is not a key (sub-pixel and edge-pinned mice); `pointer_near` is the top 150 dip of the whole monitor, start-only (2026-11-15)
 - [[play-click-through]]: a playing island passes clicks with `WS_EX_TRANSPARENT` (HTTRANSPARENT only reaches the same thread), derived from the play slot at one place so it cannot stick
 - [[tabular-figures-long-text]]: `SetTypography` per digit run is quadratic, 60,000 characters of numbers froze the UI thread for 5 s; whole-document formats skip it for wrapping and drawing alike
-- [[test-tmp-leak]]: a full `cargo test` leaves ~513 MB in `target/test-tmp`; delete it after a run; the `app::record` missing-drive test fails on a PC with a Z: drive
+- [[real-time-tests]]: `recorder::` and `cli::` tests fail when the processor is full (a time limit, gaps in the sound): run them alone first, and the whole suite in two parts with `ui::` below normal priority
+- [[test-tmp-leak]]: a full `cargo test` leaves ~513 MB in `target/test-tmp`; delete it after a run; a test must not use a drive letter as the missing drive (Z: can be a network share)
 
 ## Conventions
 

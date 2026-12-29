@@ -11,7 +11,7 @@ Music with synced lyrics, calendar, clipboard history, volume mixer, file shelf,
   <a href="https://github.com/hartono0297/vale/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/hartono0297/vale?style=flat-square&color=c8644a"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/hartono0297/vale?style=flat-square&color=c8644a"></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-c8644a?style=flat-square">
-  <img alt="Rust, about 6 MB, no runtime" src="https://img.shields.io/badge/Rust-6%20MB-c8644a?style=flat-square">
+  <img alt="Rust, about 7 MB, no runtime" src="https://img.shields.io/badge/Rust-7%20MB-c8644a?style=flat-square">
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@ Music with synced lyrics, calendar, clipboard history, volume mixer, file shelf,
 
 ## Why Vale
 
-- **Native and tiny.** One exe of about 6 MB, written in Rust (Win32 and Direct2D). No browser engine, no runtime to install.
+- **Native and tiny.** One exe of about 7 MB, written in Rust (Win32 and Direct2D). No browser engine, no runtime to install.
 - **Made for Windows 11.** It reads Windows' own media sessions, notifications, audio and Explorer, so it works with Spotify, music in the browser, Teams and the apps you already use.
 - **Yours to shape.** Open it on hover, hover-and-stay or click; reorder or hide pages; pick the accent colour, the size of the closed notch (width and height), which monitor it sits on (Settings → Appearance → Notch, or the tray menu; with several screens, Identify numbers them), a solid, see-through or glass fill (see-through covers the open panel too, kept dark enough to read; Kaca: the panel, notices and closed notch, or only the panel and notices, become clear glass that shows whatever is behind them live through Windows' own blur, smoky with light text on a dark background and frosted with dark text on a light one, switching with a short fade as the background changes, with their own tint slider (while Kaca shows the whole island, it stays out of screenshots and screen recordings); it turns solid by itself under battery saver, high contrast or with Windows transparency off), the island's background (it follows the mascot, or one of five colours) and the notch colour (plain by default, a gradient that fades into your mascot's colour, or the notch turned into the mascot's face), your own shortcut tiles and hotkeys. Indonesian and English.
 - **Private.** Notes, reminders, clipboard, notification history and files stay on your PC. No account, no telemetry.
