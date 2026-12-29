@@ -336,8 +336,10 @@ pub fn begin_frame(animated: bool) {
     ENGINE.with_borrow_mut(|e| e.begin_frame(animated));
 }
 
-pub fn end_frame() {
-    ENGINE.with_borrow_mut(Engine::end_frame);
+/// True when a story that is over leaves something to `tidy`: only now, with
+/// the mascot back in its slot drawn, may the card go away for it.
+pub fn end_frame() -> bool {
+    ENGINE.with_borrow_mut(Engine::end_frame)
 }
 
 /// A story starts.
@@ -345,9 +347,9 @@ pub fn new_play() {
     ENGINE.with_borrow_mut(Engine::new_play);
 }
 
-/// The story is over. True when it leaves something to `tidy`.
-pub fn end_play() -> bool {
-    ENGINE.with_borrow_mut(Engine::end_play)
+/// The story is over.
+pub fn end_play() {
+    ENGINE.with_borrow_mut(Engine::end_play);
 }
 
 pub fn status() -> Status {
@@ -498,17 +500,17 @@ impl<M: Maker> Engine<M> {
         self.pace.begin(animated);
     }
 
-    fn end_frame(&mut self) {
+    fn end_frame(&mut self) -> bool {
         self.pace.end();
+        !self.playing && std::mem::take(&mut self.untidy)
     }
 
     fn new_play(&mut self) {
         self.playing = true;
     }
 
-    fn end_play(&mut self) -> bool {
+    fn end_play(&mut self) {
         self.playing = false;
-        std::mem::take(&mut self.untidy)
     }
 
     fn has(&self, m: Mascot) -> bool {
@@ -1037,17 +1039,20 @@ mod tests {
         // The card stays: a story has no kept picture to show without it.
         story_frames(&fake, &mut e, 1);
         assert_eq!(e.fade(fake.now()), 1.0);
-        assert!(e.end_play(), "still to do");
+        e.end_play();
+        assert!(e.end_frame(), "still to do");
         e.tidy();
         assert_eq!(fake.finish(), [Mascot::Cat]);
         e.arrived();
         // Also when the story draws nothing of its own.
         e.new_play();
         e.tidy();
-        assert!(e.end_play());
+        e.end_play();
+        assert!(e.end_frame());
         // Nothing closed during this one.
         e.new_play();
-        assert!(!e.end_play());
+        e.end_play();
+        assert!(!e.end_frame());
     }
 
     #[test]
@@ -1055,11 +1060,32 @@ mod tests {
         let (fake, mut e, _) = ready(BULU);
         e.new_play();
         story_frames(&fake, &mut e, 1);
-        assert!(e.end_play());
+        e.end_play();
+        assert!(e.end_frame());
         // One that moves the head in the slot alone took nothing.
         e.new_play();
         frames(&fake, &mut e, 1, true, &mut 0.0);
-        assert!(!e.end_play());
+        e.end_play();
+        assert!(!e.end_frame());
+    }
+
+    #[test]
+    fn the_mascot_is_back_in_its_slot_before_the_card_goes() {
+        let (fake, mut e, _) = ready(BULU);
+        e.new_play();
+        e.tidy();
+        // The story squashes the head for longer than pictures are kept.
+        for i in 0..=KEPT {
+            assert!(e.picture(&Request { unit_px: 27.0 + i as f32 / 100.0, ..notch() }).is_some());
+        }
+        // Cut short: the first frame without it.
+        e.end_play();
+        e.begin_frame(true);
+        let rest = e.picture(&notch()).expect("no gap");
+        assert!(e.end_frame());
+        e.tidy();
+        assert!(Rc::ptr_eq(&e.picture(&turned(BULU, 0.1)).expect("no gap"), &rest));
+        assert_eq!(e.fade(fake.now()), 1.0);
     }
 
     #[test]
@@ -1411,6 +1437,14 @@ mod tests {
         e.choose(DATAR, Mascot::Cat, true);
         e.release();
         assert!(fake.0.tasks.borrow().is_empty(), "nobody wants the card, but a worker is on it");
+    }
+
+    #[test]
+    fn join_returns_once_the_workers_are_done() {
+        let pc = Pc::default();
+        let work = [Mascot::Cat, Mascot::Corgi].map(|m| pc.start(Task::Shapes(m)));
+        pc.join();
+        assert!(work.iter().all(|w| w.try_recv().is_ok()));
     }
 
     #[test]
