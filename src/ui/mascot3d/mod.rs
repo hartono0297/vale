@@ -1440,6 +1440,14 @@ mod tests {
     }
 
     #[test]
+    fn join_returns_once_the_workers_are_done() {
+        let pc = Pc::default();
+        let work = [Mascot::Cat, Mascot::Corgi].map(|m| pc.start(Task::Shapes(m)));
+        pc.join();
+        assert!(work.iter().all(|w| w.try_recv().is_ok()));
+    }
+
+    #[test]
     fn release_closes_the_engine() {
         if !hardware() {
             return;
