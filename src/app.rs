@@ -3045,9 +3045,7 @@ impl App {
         if let Some(story) = out.finished {
             self.last_story = Some(story);
             self.last_play_at = Some(now);
-            if mascot3d::end_play() {
-                tidy_mascots();
-            }
+            mascot3d::end_play();
             // The notch peek may run again: its poll restarts if it stopped.
             self.sync_pointer_watch(now);
         }
@@ -9473,7 +9471,9 @@ impl App {
                 false
             }
         };
-        mascot3d::end_frame();
+        if mascot3d::end_frame() {
+            tidy_mascots();
+        }
         // Live: a region still wider than this frame narrows once frames
         // stop; a frame a broken tree kept off the screen is drawn again
         // later, and does not count as drawn meanwhile.
