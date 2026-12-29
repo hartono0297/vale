@@ -633,3 +633,17 @@ name length as music-art; the delta also holds the 5.11.1 What's new entry:
 | 66b10bb (cal-local branch) | 6,853,632 (+33,792, +33.0 KiB, +0.50 %) |
 
 No new crate or `windows` feature.
+
+## 3D mascots (2026-12-29)
+
+`cargo build --release --locked` in the maskot-3d worktree at a219377,
+[[maskot-3d]]; the base is the released exe:
+
+| Build | Bytes |
+|---|---|
+| v5.12.0 (GitHub release) | 6,844,928 |
+| a219377 (maskot-3d branch) | 7,342,592 (+497,664, +486.0 KiB, +7.27 %) |
+
+No new crate. One new `windows` feature, `Win32_Graphics_Direct3D_Fxc`, which
+only the tests use; Direct3D 11 was already in for the screen recording. The
+compiled shaders are 190 KB of it. The limit agreed on was 1.5 MB.

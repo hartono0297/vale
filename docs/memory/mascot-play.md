@@ -122,7 +122,20 @@ the sheet is `docs/design/maskot-corgi.html`.
   `bata-play-ambil-bow`, `bata-play-ambil-carry`, `bata-play-pantat-wiggle`,
   `bata-play-pantat-kick`, `bata-play-corgi-body`.
 
-Not verified live: none of the thirteen stories has been looked at on screen
-(captures need the owner at an unlocked PC); the right-click path in each
-open mode, typing during a play, a mascot or style change mid-play. See [[play-click-through]],
+The owner approved all thirteen on 2026-12-29, in the 3D looks on their own PC.
+Not verified live: the right-click path in each open mode, typing during a
+play, a mascot or style change mid-play. See [[play-click-through]],
 [[maskot-falk-gurita]], [[maskot-corgi]], [[native-menu-holds-panel]].
+
+## In 3D (2026-12-29)
+
+In a 3D look ([[maskot-3d]]) the same thirteen stories play with the same
+beats, layers, clips and endings; only the art differs. The art functions take
+the whole `CatLook` and return `Draw::Solid { piece, bounds }` instead of
+paths. `mascot3d::figures::pictures` puts neighbouring solids of one layer,
+clip and strength into one picture; a clock digit between two of them starts a
+new one, so a digit held by a paw stays between body and paw. `ready_in(story,
+look)` says whether a story has its figures, and the contract macro fails for
+one that has none. `story_contract_tests!` also checks that the 3D story keeps
+the flat one's timeline. A story starts only once the 3D mascot is ready, and
+its end gives the memory of its large targets back (`mascot3d::end_play`).

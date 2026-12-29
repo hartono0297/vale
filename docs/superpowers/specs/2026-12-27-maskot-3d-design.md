@@ -1,7 +1,7 @@
 ---
 tags: [spec, mascot, 3d, rendering, settings, power]
 date: 2026-12-27
-status: approved by the user 2026-12-27
+status: approved by the user 2026-12-27, built 2026-12-29
 ---
 
 # 3D mascots
@@ -240,6 +240,13 @@ the two pictures; crop each picture to its limbs; thinner fur and no bloom
 during stories; draw the mascot at 30 fps while the island moves at 60. If it
 still misses, stop and ask the user. Never swap to flat.
 
+**Result (2026-12-29).** Every story keeps the limit of 10 and 13 ms but one:
+Peluk pulau in Lampu tidur takes 10.9 ms median and 13.8 ms at the 95th
+percentile. At 100% the four heaviest stories run at 57 to 60 fps in the app.
+**At 200% the whole frame misses 16.7 ms in the two stories that go round the
+island:** Peluk pulau and Terbang keliling run at 50 to 56 fps there, with 22
+to 47% of their frames late. The user was told and approved all thirteen.
+
 ### Slow or missing graphics card
 
 - **No hardware GPU** (some virtual machines and Remote Desktop sessions), or
@@ -252,6 +259,9 @@ still misses, stop and ask the user. Never swap to flat.
   over 10 ms, Vale goes one step down for the session: half smoothing, then
   30 fps for the mascot. What a story draws does not count: it has half
   smoothing already and a new picture in every frame.
+- **The card is lost in the middle of a story** (a driver update, say): the
+  figure is left out until the next card is open, then it fades in. The
+  everyday mascot keeps its last picture meanwhile. Accepted as rare.
 
 ### Battery and motion settings
 
@@ -269,6 +279,16 @@ face, and no story plays. On battery without Energy Saver it moves as today.
 
 The size estimate before stories and accessories is under 1 MB: shaders are
 163 KB. The Direct3D probe used 14 to 18 MB.
+
+**Measured (2026-12-29),** the running app at 100%, private memory:
+
+| | 5.12.0 | Datar | A 3D look |
+|---|---|---|---|
+| Exe size | 6,844,928 bytes | 7,342,592 bytes | same file |
+| At rest | 31 to 32 MB | 31 to 33 MB | 47 to 54 MB |
+| During a story | not measured | 36 MB | 66 MB |
+| After five stories | not measured | 38 to 42 MB | 55 to 57 MB |
+| GPU work when idle | none | none | none |
 
 ## Order and release
 
